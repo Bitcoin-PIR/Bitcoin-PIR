@@ -1,9 +1,8 @@
-use crate::cli::{CliArgs, ServerRole};
+use crate::cli::CliArgs;
+use crate::front::{handle_shared, Engines, Frame};
 use crate::io::*;
-use crate::state::UnifiedServerData;
-use crate::unsafe_debug_log;
 use futures_util::{SinkExt, StreamExt};
-use runtime::protocol::*;
+use pir_runtime_core::protocol::*;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,8 +16,8 @@ use zeroize::Zeroizing;
 /// `--serve-queries`. Everything else (info, ping, attest, handshake,
 /// announce, catalog, DB proofs, HarmonyPIR hints, credits) is served
 /// by every role.
-pub(crate) fn is_query_bearing_variant(variant: u8) -> bool {
-    use runtime::onionpir::{
+pub fn is_query_bearing_variant(variant: u8) -> bool {
+    use pir_runtime_core::onionpir::{
         REQ_ONIONPIR_CHUNK_QUERY, REQ_ONIONPIR_INDEX_QUERY, REQ_ONIONPIR_MERKLE_DATA_SIBLING,
         REQ_ONIONPIR_MERKLE_DATA_TREE_TOP, REQ_ONIONPIR_MERKLE_INDEX_SIBLING,
         REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, REQ_REGISTER_KEYS,
@@ -41,14 +40,11 @@ pub(crate) fn is_query_bearing_variant(variant: u8) -> bool {
     )
 }
 
-pub(crate) async fn serve_connections(
-    args: &CliArgs,
-    role_name: String,
-    server: Arc<UnifiedServerData>,
-) {
-    let index_k = server.main_db().index.params.k;
-    let chunk_k = server.main_db().chunk.params.k;
-    let num_databases = server.state.databases.len();
+pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, server: Arc<E>) {
+    let front = server.front();
+    let index_k = front.main_db().index.params.k;
+    let chunk_k = front.main_db().chunk.params.k;
+    let num_databases = front.state.databases.len();
 
     // ── Accept WebSocket connections ────────────────────────────────────
 
@@ -63,25 +59,18 @@ pub(crate) async fn serve_connections(
     println!(
         "  Index: K={}, bins_per_table={}",
         index_k,
-        server.main_db().index.bins_per_table
+        front.main_db().index.bins_per_table
     );
     println!(
         "  Chunk: K={}, bins_per_table={}",
         chunk_k,
-        server.main_db().chunk.bins_per_table
+        front.main_db().chunk.bins_per_table
     );
     println!("  Databases: {}", num_databases);
-    println!(
-        "  OnionPIR: {}",
-        if server.has_any_onionpir() {
-            "enabled"
-        } else if args.role == ServerRole::Secondary {
-            "disabled (secondary role never loads OnionPIR)"
-        } else {
-            "disabled (no onion_*.bin files in any DB dir)"
-        }
-    );
-    if server.main_db().has_bucket_merkle() {
+    for line in server.listening_lines() {
+        println!("  {line}");
+    }
+    if front.main_db().has_bucket_merkle() {
         println!("  Merkle: available (per-bucket)");
     }
     println!();
@@ -158,6 +147,7 @@ pub(crate) async fn serve_connections(
             // REQ_CREDIT_PRESENT, charged per metered frame when credits are
             // required. Dies with the connection.
             let mut gas_balance = crate::credit_gate::GasBalanceV1::new();
+            let front = server.front();
 
             // Per-connection transport-level chunk reassembly state. A
             // client that sends a multi-MB message (OnionPIR RegisterKeys
@@ -367,7 +357,7 @@ pub(crate) async fn serve_connections(
                 // credential / db-catalog) always pass —
                 // they don't expose hint or query content, only metadata
                 // needed for clients to discover the server's capabilities.
-                if !server.serve_hints {
+                if !front.serve_hints {
                     match variant {
                         REQ_HARMONY_HINTS | REQ_HARMONY_HINTS_V2 | REQ_HARMONY_HINTS_V2_HALF => {
                             let resp = Response::Error(
@@ -380,7 +370,7 @@ pub(crate) async fn serve_connections(
                         _ => {}
                     }
                 }
-                if !server.serve_queries && is_query_bearing_variant(variant) {
+                if !front.serve_queries && is_query_bearing_variant(variant) {
                     let resp = Response::Error(
                         "server not configured to answer queries — start with --serve-queries (see deploy/systemd/*.service)".into(),
                     );
@@ -389,7 +379,7 @@ pub(crate) async fn serve_connections(
                 }
                 // An ORAM-only server holds no table files: of the query
                 // requests it answers Direct ORAM lookups only.
-                if server.oram_only
+                if front.oram_only
                     && is_query_bearing_variant(variant)
                     && variant != REQ_ORAM_LOOKUP
                 {
@@ -411,11 +401,11 @@ pub(crate) async fn serve_connections(
                 // low-priority slot; refused when none of that applies.
                 // Runs after the mode gates so a frame this host does not
                 // serve never costs anything.
-                let admission = server
+                let admission = front
                     .access
                     .admit(
                         metered_op,
-                        server.credit_meter.admission_gas(metered_op),
+                        front.credit_meter.admission_gas(metered_op),
                         &mut gas_balance,
                     )
                     .await;
@@ -429,31 +419,32 @@ pub(crate) async fn serve_connections(
                     crate::access_gate::Admission::FreeLane(ticket) => (false, Some(ticket)),
                     crate::access_gate::Admission::Free => (false, None),
                 };
-                let in_flight = server.credit_meter.begin();
+                let in_flight = front.credit_meter.begin();
                 let egress_before = sink.bytes_sent();
-                crate::dispatch::handle_variant(
+                let frame = Frame {
                     payload,
-                    &mut sink,
-                    &mut channel_session,
-                    Arc::clone(&server),
+                    sink: &mut sink,
+                    channel_session: &mut channel_session,
                     request_was_encrypted,
-                    &role_name,
+                    role_name: &role_name,
                     client_id,
                     peer,
-                    &mut gas_balance,
+                    gas_balance: &mut gas_balance,
                     client_supports_chunks,
-                    free_lane.as_ref().map(|ticket| ticket.pool()),
-                )
-                .await;
+                    free_pool: free_lane.as_ref().map(|ticket| ticket.pool()),
+                };
+                if let Some(frame) = handle_shared(&server, frame).await {
+                    Arc::clone(&server).handle(frame).await;
+                }
                 let egress_bytes = sink.bytes_sent().saturating_sub(egress_before);
-                server
+                front
                     .credit_meter
                     .finish(in_flight, variant, metered_op, egress_bytes);
                 if charged && metered_op.is_some() {
-                    gas_balance.charge_egress(server.credit_meter.egress_gas(egress_bytes));
+                    gas_balance.charge_egress(front.credit_meter.egress_gas(egress_bytes));
                 }
                 if let Some(ticket) = free_lane {
-                    ticket.finish(server.credit_meter.egress_gas(egress_bytes));
+                    ticket.finish(front.credit_meter.egress_gas(egress_bytes));
                 }
                 if gas_balance.presentation_failures()
                     >= crate::credit_gate::MAX_PRESENTATION_FAILURES_PER_CONNECTION

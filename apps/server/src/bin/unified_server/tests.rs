@@ -1068,11 +1068,11 @@ mod oram_only_tests {
         let root = db.manifest_root.unwrap();
         let databases = [db];
         assert_eq!(
-            state::attested_manifest_roots(&databases, false),
+            front::attested_manifest_roots(&databases, false),
             vec![root]
         );
         assert_eq!(
-            state::attested_manifest_roots(&databases, true),
+            front::attested_manifest_roots(&databases, true),
             vec![pir_core::attest::oram_only_manifest_root(&root)]
         );
     }

@@ -7,132 +7,118 @@ use std::path::PathBuf;
 /// OnionPIR files when they exist, `secondary` never does. Every other request
 /// is gated by `--serve-hints` / `--serve-queries`, not by the role.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum ServerRole {
+pub enum ServerRole {
     Primary,
     Secondary,
 }
 
-pub(crate) struct CliArgs {
+pub struct CliArgs {
     /// IP address to bind. The production-compatible default remains the
     /// dual-stack wildcard; local integration harnesses can explicitly bind
     /// 127.0.0.1 so the test listener is never exposed off-host.
-    pub(crate) bind_address: IpAddr,
-    pub(crate) port: u16,
-    pub(crate) data_dir: PathBuf,
-    pub(crate) role: ServerRole,
+    pub bind_address: IpAddr,
+    pub port: u16,
+    pub data_dir: PathBuf,
+    pub role: ServerRole,
     /// Path to databases.toml config file (overrides --data-dir).
-    pub(crate) config_path: Option<PathBuf>,
+    pub config_path: Option<PathBuf>,
     /// Directory containing the AMD VCEK chain PEMs. Expected files:
     ///   - cert_chain.pem  (ASK + ARK concatenated, as AMD KDS returns)
     ///   - vcek.pem        (the per-chip VCEK for the current TCB)
     ///
     /// If unset (or files missing), the AttestResult ships empty cert
     /// fields. Refresh the files after a TCB change.
-    pub(crate) vcek_dir: Option<PathBuf>,
+    pub vcek_dir: Option<PathBuf>,
     /// HarmonyPIR V2 hint pool size for database 0 (0 = no pool).
-    pub(crate) pool_size: usize,
+    pub pool_size: usize,
     /// Where the hint pool persists its entries (memory only when unset).
-    pub(crate) pool_dir: Option<PathBuf>,
+    pub pool_dir: Option<PathBuf>,
     /// The credit issuer's Ed25519 public keys (`--credit-issuer-pubkey
     /// FILE`, repeatable); its `/v2/redeem` answers must verify under one.
-    pub(crate) credit_issuer_pubkeys: Vec<PathBuf>,
+    pub credit_issuer_pubkeys: Vec<PathBuf>,
     /// Credit issuer base URL (`--credit-issuer-url URL`, https, or http on
     /// loopback for tests). Enables `REQ_CREDIT_PRESENT`: presentations are
     /// forwarded to `URL/v2/redeem`, whose signed answers must verify under
     /// a pinned `--credit-issuer-pubkey` key (docs/CREDITS.md).
-    pub(crate) credit_issuer_url: Option<String>,
+    pub credit_issuer_url: Option<String>,
     /// Name this server settles under at the issuer (`--credit-server-id
     /// ID`); defaults to the identity certificate's server id.
-    pub(crate) credit_server_id: Option<String>,
+    pub credit_server_id: Option<String>,
     /// Charge every metered frame to the connection's gas balance and
     /// refuse frames it cannot cover (`--require-credits`). Needs
     /// `--credit-issuer-url`. This is the default of the access policy;
     /// `--access` overrides it per backend.
-    pub(crate) require_credits: bool,
+    pub require_credits: bool,
     /// Per-backend access (`--access BACKEND=free|paid|best-effort[:N[:GAS_PER_HOUR]]`,
     /// repeatable; docs/CREDITS.md "Access policy").
-    pub(crate) access: Vec<(pir_credit::Backend, pir_credit::Access)>,
+    pub access: Vec<(pir_credit::Backend, pir_credit::Access)>,
     /// Threads of the low-priority pool best-effort free frames run on
     /// (`--free-threads N`).
-    pub(crate) free_threads: usize,
+    pub free_threads: usize,
     /// How long a free frame may wait for a best-effort slot
     /// (`--free-queue-wait-ms MS`).
-    pub(crate) free_queue_wait_ms: u64,
+    pub free_queue_wait_ms: u64,
     /// Operator-issued API keys (`--api-key-file FILE`, docs/CREDITS.md
     /// "API keys"): a connection that presents a listed key is unmetered.
-    pub(crate) api_key_file: Option<PathBuf>,
+    pub api_key_file: Option<PathBuf>,
     /// Hard cap on live TCP/WebSocket tasks. Connections over the cap are
     /// dropped before allocating a WebSocket parser.
-    pub(crate) max_connections: usize,
-    pub(crate) websocket_handshake_timeout_ms: u64,
-    pub(crate) connection_idle_timeout_ms: u64,
+    pub max_connections: usize,
+    pub websocket_handshake_timeout_ms: u64,
+    pub connection_idle_timeout_ms: u64,
     /// Whether this server answers HarmonyPIR hint requests
     /// (`--serve-hints`). pir1 serves hints and queries; the HarmonyPIR
     /// query server serves queries only, so it never sees a client's hints.
-    pub(crate) serve_hints: bool,
+    pub serve_hints: bool,
     /// Whether this server answers PIR query requests (`--serve-queries`):
     /// DPF batches, OnionPIR queries, the HarmonyPIR query phase, Merkle
     /// siblings and tree-tops.
-    pub(crate) serve_queries: bool,
+    pub serve_queries: bool,
     /// Serve Direct ORAM only (`--oram-only`). Each configured database is
     /// built from its V2 proof (geometry, chain anchor, exact `server-db`
     /// manifest) instead of its table files, which the host does not hold.
     /// Of the query requests only ORAM lookups are answered, and the
     /// attestation carries `pir_core::attest::oram_only_manifest_root` for
     /// each database instead of its manifest root.
-    pub(crate) oram_only: bool,
+    pub oram_only: bool,
     /// Path to the server's long-lived Ed25519 identity key (raw 32-byte
     /// seed). Combined with `--identity-cert-path` to build the
     /// REQ_ANNOUNCE bundle. If either is missing or fails to load,
     /// REQ_ANNOUNCE is disabled but the rest of the protocol runs
     /// normally. Generate one with `bpir-admin keygen`.
-    pub(crate) identity_key_path: Option<PathBuf>,
+    pub identity_key_path: Option<PathBuf>,
     /// Path to the operator-signed IdentityCert (raw bytes produced by
     /// `bpir-admin sign-identity`, encoded per
     /// `pir_identity::IdentityCert::encode`).
-    pub(crate) identity_cert_path: Option<PathBuf>,
+    pub identity_cert_path: Option<PathBuf>,
     /// Human-readable server identifier (e.g. "pir1", "pir2"). Bound
     /// into the announcement bundle; cross-checked against the cert
     /// loaded from `--identity-cert-path`. Required if either of the
     /// identity flags is set.
-    pub(crate) identity_server_id: Option<String>,
+    pub identity_server_id: Option<String>,
     /// Optional per-database direct-entry ORAM image directories.
     /// Repeatable as `--direct-oram-db <db_id>=<dir>`.
-    pub(crate) direct_oram_dbs: Vec<(u8, PathBuf)>,
+    pub direct_oram_dbs: Vec<(u8, PathBuf)>,
     /// Optional per-database trusted controller/auth state directories.
     /// Repeatable as `--direct-oram-trusted-state-db <db_id>=<dir>`.
-    pub(crate) direct_oram_trusted_state_dbs: Vec<(u8, PathBuf)>,
+    pub direct_oram_trusted_state_dbs: Vec<(u8, PathBuf)>,
     /// Public deterministic evictions drained after each direct ORAM read.
-    pub(crate) direct_oram_drain_per_access: u64,
+    pub direct_oram_drain_per_access: u64,
     /// Fixed direct ORAM access budget per ORAM lookup request.
-    pub(crate) direct_oram_access_budget: usize,
+    pub direct_oram_access_budget: usize,
     /// Whether direct ORAM metadata/payload page files are AEAD wrapped.
-    pub(crate) direct_oram_encrypted: bool,
+    pub direct_oram_encrypted: bool,
     /// 32-byte hex key for encrypted direct ORAM page files.
-    pub(crate) direct_oram_key_hex: Option<String>,
+    pub direct_oram_key_hex: Option<String>,
     /// 32-byte hex key for encrypted direct ORAM controller state.
-    pub(crate) direct_oram_state_key_hex: Option<String>,
+    pub direct_oram_state_key_hex: Option<String>,
     /// Public top-tree levels cached in trusted memory.
-    pub(crate) direct_oram_cache_levels: usize,
+    pub direct_oram_cache_levels: usize,
     /// Authenticate disk-backed direct ORAM page images with split Merkle stores.
-    pub(crate) direct_oram_auth_store: bool,
+    pub direct_oram_auth_store: bool,
 }
 
-/// `--oram-only` answers Direct ORAM and nothing else that would read table
-/// files the host does not hold.
-pub(crate) fn validate_oram_only_cli_v1(args: &CliArgs) -> Result<(), String> {
-    if !cfg!(feature = "cuckoo-oram") {
-        return Err("--oram-only needs a build with --features cuckoo-oram".into());
-    }
-    if args.config_path.is_none() {
-        return Err(
-            "--oram-only needs --config: each database's proof_v2_dir supplies its geometry".into(),
-        );
-    }
-    Ok(())
-}
-
-pub(crate) fn parse_direct_oram_db_arg(spec: &str) -> Result<(u8, PathBuf), String> {
+pub fn parse_direct_oram_db_arg(spec: &str) -> Result<(u8, PathBuf), String> {
     let Some((db_id_raw, dir_raw)) = spec.split_once('=') else {
         return Err("--direct-oram-db expects <db_id>=<dir>".into());
     };
@@ -146,9 +132,7 @@ pub(crate) fn parse_direct_oram_db_arg(spec: &str) -> Result<(u8, PathBuf), Stri
 }
 
 /// `BACKEND=MODE` for `--access`: `dpf=best-effort:2`, `onion=paid`, ...
-pub(crate) fn parse_access_arg(
-    spec: &str,
-) -> Result<(pir_credit::Backend, pir_credit::Access), String> {
+pub fn parse_access_arg(spec: &str) -> Result<(pir_credit::Backend, pir_credit::Access), String> {
     let (backend, mode) = spec
         .split_once('=')
         .ok_or_else(|| format!("--access expects BACKEND=MODE, got `{spec}`"))?;
@@ -161,7 +145,7 @@ pub(crate) fn parse_access_arg(
 
 /// The access policy: every backend paid with `--require-credits`, free
 /// otherwise, then the `--access` overrides (each backend at most once).
-pub(crate) fn access_policy(args: &CliArgs) -> Result<pir_credit::AccessPolicy, String> {
+pub fn access_policy(args: &CliArgs) -> Result<pir_credit::AccessPolicy, String> {
     let mut policy = pir_credit::AccessPolicy::uniform(if args.require_credits {
         pir_credit::Access::Paid
     } else {
@@ -177,7 +161,7 @@ pub(crate) fn access_policy(args: &CliArgs) -> Result<pir_credit::AccessPolicy, 
     Ok(policy)
 }
 
-pub(crate) fn parse_direct_oram_trusted_state_db_arg(spec: &str) -> Result<(u8, PathBuf), String> {
+pub fn parse_direct_oram_trusted_state_db_arg(spec: &str) -> Result<(u8, PathBuf), String> {
     let Some((db_id_raw, dir_raw)) = spec.split_once('=') else {
         return Err("--direct-oram-trusted-state-db expects <db_id>=<dir>".into());
     };
@@ -193,14 +177,14 @@ pub(crate) fn parse_direct_oram_trusted_state_db_arg(spec: &str) -> Result<(u8, 
     Ok((db_id, PathBuf::from(dir_raw)))
 }
 
-pub(crate) fn fatal_cli(msg: impl AsRef<str>) -> ! {
+pub fn fatal_cli(msg: impl AsRef<str>) -> ! {
     eprintln!("ERROR: {}", msg.as_ref());
     std::process::exit(2);
 }
 
 /// Flag reference printed by `--help`. Production values come from the
 /// reviewed run scripts and unit files, never from this text.
-pub(crate) const USAGE_V1: &str = "\
+pub const USAGE_V1: &str = "\
 unified_server - BitcoinPIR unified PIR server (DPF, OnionPIR, HarmonyPIR, Direct ORAM)
 
 usage: unified_server [FLAGS]           production flags come from the reviewed run
@@ -229,7 +213,7 @@ direct oram:   --direct-oram-db ID=DIR  --direct-oram-trusted-state-db ID=DIR
 /// `--help`/`-h` and `--version`/`-V` as the only argument print and exit 0
 /// before anything else runs; any other argument list goes to the parser,
 /// which still rejects unknown flags. Returns the text to print.
-pub(crate) fn informational_argument_v1(args: &[String]) -> Option<String> {
+pub fn informational_argument_v1(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
     }
@@ -243,7 +227,7 @@ pub(crate) fn informational_argument_v1(args: &[String]) -> Option<String> {
 /// One line: crate version, the git revision baked at build time, and the
 /// sha256 of the running executable (what the client pins), for install
 /// sanity checks.
-pub(crate) fn version_line_v1() -> String {
+pub fn version_line_v1() -> String {
     let digest = pir_runtime_core::attest::self_exe_sha256();
     let binary = if digest == [0u8; 32] {
         "unavailable".to_owned()
@@ -258,11 +242,11 @@ pub(crate) fn version_line_v1() -> String {
     )
 }
 
-pub(crate) fn parse_args() -> CliArgs {
+pub fn parse_args() -> CliArgs {
     parse_args_from(std::env::args().collect())
 }
 
-pub(crate) fn parse_args_from(args: Vec<String>) -> CliArgs {
+pub fn parse_args_from(args: Vec<String>) -> CliArgs {
     let mut bind_address = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
     let mut port = 8091u16;
     let mut data_dir = PathBuf::from("/Volumes/Bitcoin/data/checkpoints/940611");
@@ -550,6 +534,6 @@ pub(crate) fn parse_args_from(args: Vec<String>) -> CliArgs {
     }
 }
 
-pub(crate) fn unknown_cli_argument_v1(argument: &str) -> String {
+pub fn unknown_cli_argument_v1(argument: &str) -> String {
     format!("unknown argument: {argument}")
 }

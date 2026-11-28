@@ -21,19 +21,17 @@ use pir_credit::gas::{
     OramGeometry, SubTableGeometry, TableKind, GAS_UNIT,
 };
 use pir_credit::{Calibration, GasParams, MeterSample, MeterWindow};
-use runtime::onionpir::{
+use pir_runtime_core::onionpir::{
     OnionPirBatchQuery, RegisterKeysMsg, REQ_ONIONPIR_CHUNK_QUERY, REQ_ONIONPIR_INDEX_QUERY,
     REQ_ONIONPIR_MERKLE_DATA_SIBLING, REQ_ONIONPIR_MERKLE_DATA_TREE_TOP,
     REQ_ONIONPIR_MERKLE_INDEX_SIBLING, REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, REQ_REGISTER_KEYS,
 };
-use runtime::protocol::*;
-use runtime::table::{MappedDatabase, MappedSubTable, ServerState};
+use pir_runtime_core::protocol::*;
+use pir_runtime_core::table::{MappedDatabase, MappedSubTable, ServerState};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::onion::OnionPirInfo;
-
 /// How often the aggregate report is printed.
-pub(crate) const METER_REPORT_INTERVAL: Duration = Duration::from_secs(3600);
+pub const METER_REPORT_INTERVAL: Duration = Duration::from_secs(3600);
 
 fn sub_table_geometry(table: &MappedSubTable) -> SubTableGeometry {
     let groups = table.params.k as u64;
@@ -45,7 +43,7 @@ fn sub_table_geometry(table: &MappedSubTable) -> SubTableGeometry {
 }
 
 /// The cuckoo tables DPF rounds scan and HarmonyPIR hint sets cover.
-pub(crate) fn cuckoo_geometry(db: &MappedDatabase) -> CuckooGeometry {
+pub fn cuckoo_geometry(db: &MappedDatabase) -> CuckooGeometry {
     CuckooGeometry {
         index: sub_table_geometry(&db.index),
         chunk: sub_table_geometry(&db.chunk),
@@ -63,24 +61,19 @@ pub(crate) fn cuckoo_geometry(db: &MappedDatabase) -> CuckooGeometry {
 }
 
 /// Geometry of every loaded database: cuckoo tables from the server state,
-/// OnionPIR NTT sizes from the loaded OnionPIR info, ORAM slots per lookup
-/// from the direct ORAM tables (`db_id → padded slots`).
-pub(crate) fn database_geometries(
+/// OnionPIR NTT sizes per database (`onion[db_id]`, `None` where a database
+/// has no OnionPIR data), ORAM slots per lookup from the direct ORAM tables
+/// (`db_id → padded slots`).
+pub fn database_geometries(
     state: &ServerState,
-    onionpir_infos: &[Option<OnionPirInfo>],
+    onion: &[Option<OnionGeometry>],
     oram_slots: &BTreeMap<u8, u64>,
     oram_only: bool,
 ) -> BTreeMap<u8, DatabaseGeometry> {
     let mut out = BTreeMap::new();
     for (index, db) in state.databases.iter().enumerate() {
         let db_id = index as u8;
-        let onion = onionpir_infos
-            .get(index)
-            .and_then(|info| info.as_ref())
-            .map(|info| OnionGeometry {
-                index_ntt_bytes: info.index_ntt_bytes,
-                chunk_ntt_bytes: info.chunk_ntt_bytes,
-            });
+        let onion = onion.get(index).copied().flatten();
         let oram = oram_slots.get(&db_id).map(|slots| OramGeometry {
             slots_per_lookup: *slots,
         });
@@ -101,7 +94,7 @@ pub(crate) fn database_geometries(
 /// depends on, plus the database it addresses. `None` for unmetered
 /// variants and for frames the decoder rejects (dispatch answers those
 /// with the decode error).
-pub(crate) fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(MeteredOp, u8)> {
+pub fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(MeteredOp, u8)> {
     match variant {
         REQ_INDEX_BATCH
         | REQ_CHUNK_BATCH
@@ -168,7 +161,7 @@ pub(crate) fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(Meter
 /// Process CPU time (all threads) from the OS clock; zero where the clock
 /// is unavailable so the meter degrades to wall time only.
 #[cfg(unix)]
-pub(crate) fn process_cpu_time() -> Duration {
+pub fn process_cpu_time() -> Duration {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -182,19 +175,19 @@ pub(crate) fn process_cpu_time() -> Duration {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn process_cpu_time() -> Duration {
+pub fn process_cpu_time() -> Duration {
     Duration::ZERO
 }
 
 /// A request in flight: what [`CreditMeterV1::begin`] captured.
-pub(crate) struct InFlightRequest {
+pub struct InFlightRequest {
     started: Instant,
     cpu_at_start: Duration,
     in_flight: usize,
 }
 
 /// The server's gas table, parameters, and hourly meter.
-pub(crate) struct CreditMeterV1 {
+pub struct CreditMeterV1 {
     params: GasParams,
     table: GasTable,
     window: Mutex<MeterWindow>,
@@ -202,7 +195,7 @@ pub(crate) struct CreditMeterV1 {
 }
 
 impl CreditMeterV1 {
-    pub(crate) fn new(params: GasParams, databases: BTreeMap<u8, DatabaseGeometry>) -> Self {
+    pub fn new(params: GasParams, databases: BTreeMap<u8, DatabaseGeometry>) -> Self {
         Self {
             params,
             table: GasTable::new(Calibration::PIR1_2026_09, databases),
@@ -211,41 +204,41 @@ impl CreditMeterV1 {
         }
     }
 
-    pub(crate) fn from_loaded(
+    pub fn from_loaded(
         params: GasParams,
         state: &ServerState,
-        onionpir_infos: &[Option<OnionPirInfo>],
+        onion: &[Option<OnionGeometry>],
         oram_slots: &BTreeMap<u8, u64>,
         oram_only: bool,
     ) -> Self {
         Self::new(
             params,
-            database_geometries(state, onionpir_infos, oram_slots, oram_only),
+            database_geometries(state, onion, oram_slots, oram_only),
         )
     }
 
     #[cfg(test)]
-    pub(crate) fn table(&self) -> &GasTable {
+    pub fn table(&self) -> &GasTable {
         &self.table
     }
 
     /// Gas a metered frame must cover before dispatch (work plus base fee);
     /// `None` for unmetered frames and backends this database does not
     /// serve, which the gate lets through.
-    pub(crate) fn admission_gas(&self, op: Option<(MeteredOp, u8)>) -> Option<u64> {
+    pub fn admission_gas(&self, op: Option<(MeteredOp, u8)>) -> Option<u64> {
         let (op, db_id) = op?;
         let work = self.table.work_gas(db_id, op)?;
         Some(self.params.frame_gas(work))
     }
 
     /// Gas `response_bytes` of egress cost under the current parameters.
-    pub(crate) fn egress_gas(&self, response_bytes: u64) -> u64 {
+    pub fn egress_gas(&self, response_bytes: u64) -> u64 {
         self.params.egress_gas(response_bytes)
     }
 
     /// Gas a frame is priced at: work plus base fee plus egress, or 0 for
     /// unmetered frames and backends this database does not serve.
-    pub(crate) fn frame_gas(&self, op: Option<(MeteredOp, u8)>, egress_bytes: u64) -> u64 {
+    pub fn frame_gas(&self, op: Option<(MeteredOp, u8)>, egress_bytes: u64) -> u64 {
         let Some((op, db_id)) = op else { return 0 };
         let Some(work) = self.table.work_gas(db_id, op) else {
             return 0;
@@ -255,7 +248,7 @@ impl CreditMeterV1 {
             .saturating_add(self.params.egress_gas(egress_bytes))
     }
 
-    pub(crate) fn begin(&self) -> InFlightRequest {
+    pub fn begin(&self) -> InFlightRequest {
         let in_flight = self.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
         InFlightRequest {
             started: Instant::now(),
@@ -264,7 +257,7 @@ impl CreditMeterV1 {
         }
     }
 
-    pub(crate) fn finish(
+    pub fn finish(
         &self,
         request: InFlightRequest,
         variant: u8,
@@ -284,7 +277,7 @@ impl CreditMeterV1 {
         self.window.lock().unwrap().record(sample);
     }
 
-    pub(crate) fn due_lines(&self, now: Instant) -> Option<Vec<String>> {
+    pub fn due_lines(&self, now: Instant) -> Option<Vec<String>> {
         self.window.lock().unwrap().due(now)
     }
 
@@ -416,7 +409,7 @@ impl CreditMeterV1 {
     }
 
     /// Startup log lines: the parameters, then one line per database.
-    pub(crate) fn startup_lines(&self) -> Vec<String> {
+    pub fn startup_lines(&self) -> Vec<String> {
         let p = &self.params;
         let mut lines = vec![format!(
             "Gas meter: unit={GAS_UNIT} credit_sat={} gas_per_credit={} base_gas_per_frame={} egress_gas_per_mb={} (report every {}s)",
@@ -440,7 +433,7 @@ impl CreditMeterV1 {
 
     /// `,"gas":{...}` for `GET_INFO_JSON`: unit, parameters, and the work gas
     /// of every metered request kind per database (all public geometry).
-    pub(crate) fn info_json_fragment(&self) -> String {
+    pub fn info_json_fragment(&self) -> String {
         let p = &self.params;
         let mut json = format!(
             r#","gas":{{"unit":"{GAS_UNIT}","params":{{"credit_sat":{},"gas_per_credit":{},"base_gas_per_frame":{},"egress_gas_per_mb":{}}},"databases":{{"#,
@@ -466,20 +459,20 @@ impl CreditMeterV1 {
 
 /// Counts the bytes of every WebSocket message written through it, so the
 /// meter can attribute egress to the request being served.
-pub(crate) struct CountingSink<S> {
+pub struct CountingSink<S> {
     inner: S,
     bytes: Arc<AtomicU64>,
 }
 
 impl<S> CountingSink<S> {
-    pub(crate) fn new(inner: S) -> Self {
+    pub fn new(inner: S) -> Self {
         Self {
             inner,
             bytes: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    pub(crate) fn bytes_sent(&self) -> u64 {
+    pub fn bytes_sent(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
     }
 }

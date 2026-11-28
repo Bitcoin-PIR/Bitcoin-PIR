@@ -19,15 +19,15 @@ use pir_credit::issuer::{
     CREDIT_PRESENT_KIND_CASHU, ISSUER_API_VERSION, REDEEM_NONCE_LEN,
 };
 use pir_identity::IdentityCert;
-use runtime::protocol::MAX_CREDIT_PRESENT_PAYLOAD_LEN;
+use pir_runtime_core::protocol::MAX_CREDIT_PRESENT_PAYLOAD_LEN;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::cli::CliArgs;
-use crate::read_regular_file_bounded_v1;
+use crate::io::read_regular_file_bounded_v1;
 
 /// Whole-request budget (connect, TLS, write, read) for one issuer call.
-pub(crate) const ISSUER_TIMEOUT: Duration = Duration::from_secs(15);
+pub const ISSUER_TIMEOUT: Duration = Duration::from_secs(15);
 /// Largest issuer response body the client reads.
 const MAX_ISSUER_RESPONSE_BYTES: usize = 1024 * 1024;
 /// The credits contract lives under `/v2/`.
@@ -35,8 +35,8 @@ const REDEEM_PATH: &str = "/v2/redeem";
 const INFO_PATH: &str = "/v2/info";
 
 /// Everything credits need on this server.
-pub(crate) struct CreditsV1 {
-    pub(crate) issuer: CreditIssuerClientV1,
+pub struct CreditsV1 {
+    pub issuer: CreditIssuerClientV1,
 }
 
 /// A public-key file is 32 raw bytes or 64 hex characters plus whitespace.
@@ -44,7 +44,7 @@ const MAX_PUBLIC_KEY_FILE_BYTES: usize = 128;
 
 /// The issuer's Ed25519 key from `path`: 32 raw bytes, or 64 hex characters
 /// with surrounding whitespace.
-pub(crate) fn load_issuer_public_key(path: &Path) -> Result<VerifyingKey, String> {
+pub fn load_issuer_public_key(path: &Path) -> Result<VerifyingKey, String> {
     let bytes =
         read_regular_file_bounded_v1(path, MAX_PUBLIC_KEY_FILE_BYTES, "credit issuer public key")?;
     let invalid = |why: &str| format!("credit issuer public key {}: {why}", path.display());
@@ -69,7 +69,7 @@ impl CreditsV1 {
     /// `None` without `--credit-issuer-url`. With it, the issuer's answers
     /// need at least one pinned `--credit-issuer-pubkey` key and the redeem
     /// requests need the server identity to sign with.
-    pub(crate) fn from_cli(
+    pub fn from_cli(
         args: &CliArgs,
         identity: Option<(SigningKey, IdentityCert)>,
     ) -> Result<Option<Self>, String> {
@@ -105,7 +105,7 @@ impl CreditsV1 {
         }))
     }
 
-    pub(crate) fn startup_log_line(&self) -> String {
+    pub fn startup_log_line(&self) -> String {
         format!(
             "Credits: issuer={} server_id={} ({} issuer key(s) pinned); what each backend charges is the access policy below",
             self.issuer.url.display(),
@@ -116,7 +116,7 @@ impl CreditsV1 {
 }
 
 /// Structural check of a presentation before it costs the issuer a call.
-pub(crate) fn validate_presentation(kind: u8, payload: &[u8]) -> Result<(), String> {
+pub fn validate_presentation(kind: u8, payload: &[u8]) -> Result<(), String> {
     if kind != CREDIT_PRESENT_KIND_CASHU {
         return Err(format!(
             "unknown credit presentation kind {kind} (1 = Cashu token)"
@@ -133,7 +133,7 @@ pub(crate) fn validate_presentation(kind: u8, payload: &[u8]) -> Result<(), Stri
 
 /// `https://host[:port][/prefix]`, or `http://` on loopback for tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct IssuerUrl {
+pub struct IssuerUrl {
     https: bool,
     host: String,
     port: u16,
@@ -141,7 +141,7 @@ pub(crate) struct IssuerUrl {
 }
 
 impl IssuerUrl {
-    pub(crate) fn parse(url: &str) -> Result<Self, String> {
+    pub fn parse(url: &str) -> Result<Self, String> {
         let (https, rest) = if let Some(rest) = url.strip_prefix("https://") {
             (true, rest)
         } else if let Some(rest) = url.strip_prefix("http://") {
@@ -212,12 +212,12 @@ impl IssuerUrl {
 
 /// A parsed HTTP/1.1 response: status code and body.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HttpResponse {
-    pub(crate) status: u16,
-    pub(crate) body: Vec<u8>,
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
 }
 
-pub(crate) struct CreditIssuerClientV1 {
+pub struct CreditIssuerClientV1 {
     url: IssuerUrl,
     server_id: String,
     identity_key: SigningKey,
@@ -228,7 +228,7 @@ pub(crate) struct CreditIssuerClientV1 {
 }
 
 impl CreditIssuerClientV1 {
-    pub(crate) fn new(
+    pub fn new(
         url: IssuerUrl,
         server_id: String,
         identity_key: SigningKey,
@@ -249,7 +249,7 @@ impl CreditIssuerClientV1 {
     /// Forward `items` (`(kind, payload)`) to the issuer and return its
     /// verified answer. Transport failures are retried once with the same
     /// nonce; the issuer answers a repeated nonce from its store.
-    pub(crate) async fn redeem(&self, items: &[(u8, Vec<u8>)]) -> Result<RedeemResponseV1, String> {
+    pub async fn redeem(&self, items: &[(u8, Vec<u8>)]) -> Result<RedeemResponseV1, String> {
         let nonce: [u8; REDEEM_NONCE_LEN] = rand::random();
         let unix_time = crate::io::current_unix_seconds_v1()?;
         let request = self.build_redeem_request(&nonce, unix_time, items);
@@ -269,7 +269,7 @@ impl CreditIssuerClientV1 {
     }
 
     /// `GET /v2/info`, parsed and version-checked.
-    pub(crate) async fn fetch_info(&self) -> Result<IssuerInfoV2, String> {
+    pub async fn fetch_info(&self) -> Result<IssuerInfoV2, String> {
         let response = self.http("GET", INFO_PATH, None).await?;
         if response.status != 200 {
             return Err(format!("issuer info: HTTP {}", response.status));
@@ -288,7 +288,7 @@ impl CreditIssuerClientV1 {
         Ok(info)
     }
 
-    pub(crate) fn build_redeem_request(
+    pub fn build_redeem_request(
         &self,
         nonce: &[u8; REDEEM_NONCE_LEN],
         unix_time: u64,
@@ -320,7 +320,7 @@ impl CreditIssuerClientV1 {
     /// Accept a 200 whose body is a `RedeemResponseV1` signed by a pinned
     /// issuer key over this request's nonce; turn every other answer into
     /// the error the client sees.
-    pub(crate) fn verify_redeem_response(
+    pub fn verify_redeem_response(
         &self,
         nonce: &[u8; REDEEM_NONCE_LEN],
         response: &HttpResponse,
@@ -439,7 +439,7 @@ async fn exchange_on<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// Status code and body of one `Connection: close` HTTP/1.1 response
 /// (`Content-Length` or chunked transfer encoding).
-pub(crate) fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, String> {
+pub fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, String> {
     let header_end = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -532,7 +532,7 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse_args_from;
+    use crate::cli::parse_args_from;
     use pir_credit::issuer::REDEEM_RESPONSE_SIGNING_DOMAIN_V1;
     use tokio::net::TcpListener;
 

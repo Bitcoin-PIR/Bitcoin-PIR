@@ -41,7 +41,8 @@ reopening that decision).
 
 ## Layout
 
-`crates/protocol` (core primitives, server runtime), `crates/sdk`
+`crates/protocol` (core primitives, server runtime), `crates/server/common`
+(what every server binary shares), `crates/sdk`
 (core/client/wasm), `crates/trust`, `crates/directory/nostr` (Nostr
 service-directory codec), `apps/server`
 (unified_server), `apps/admin`, `apps/directory-relay`, `tools/db-builder`,

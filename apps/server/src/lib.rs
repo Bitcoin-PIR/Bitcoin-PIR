@@ -7,7 +7,6 @@
 //! role is deliberately thin: publishable server primitives are re-exported
 //! from `pir-runtime-core`, while deployment-only glue stays here.
 
-pub use pir_runtime_core::{config, db_proof, eval, protocol, table};
+pub use pir_runtime_core::{config, db_proof, eval, onionpir, protocol, table};
 
 pub mod hint_pool;
-pub mod onionpir;

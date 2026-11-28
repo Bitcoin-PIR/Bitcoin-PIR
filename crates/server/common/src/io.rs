@@ -1,6 +1,6 @@
 use futures_util::SinkExt;
-use runtime::protocol::*;
-use runtime::table::{DatabaseDescriptor, DatabaseType, MappedDatabase};
+use pir_runtime_core::protocol::*;
+use pir_runtime_core::table::{DatabaseDescriptor, DatabaseType, MappedDatabase};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 // Returns (ark, ask, vcek). Empty Vecs on any I/O or parse failure;
 // caller logs and continues — AttestResult ships empty cert fields and
 // the browser falls back to V2-binding-only mode.
-pub(crate) fn load_vcek_chain(dir: &Path) -> std::io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+pub fn load_vcek_chain(dir: &Path) -> std::io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     let chain_path = dir.join("cert_chain.pem");
     let vcek_path = dir.join("vcek.pem");
     let chain_bytes = std::fs::read(&chain_path)?;
@@ -46,7 +46,7 @@ pub(crate) fn load_vcek_chain(dir: &Path) -> std::io::Result<(Vec<u8>, Vec<u8>, 
 /// looking for `-----BEGIN` / `-----END` boundaries. AMD KDS returns
 /// the chain endpoint as ASK + ARK (in that order); callers swap to
 /// (ark, ask) at the call site.
-pub(crate) fn split_cert_chain_ask_then_ark(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+pub fn split_cert_chain_ask_then_ark(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let s = std::str::from_utf8(bytes).ok()?;
     // Find the END of the first block, including its line.
     let first_end = s.find("-----END")?;
@@ -71,7 +71,7 @@ pub(crate) fn split_cert_chain_ask_then_ark(bytes: &[u8]) -> Option<(Vec<u8>, Ve
 // dispatch arm and its unit test share one implementation — booting the
 // full binary needs a multi-GB checkpoint, so this is the closest seam
 // the production code path can be exercised at in-process.
-pub(crate) fn build_announce_response(announcement_bundle: &Option<Vec<u8>>) -> Response {
+pub fn build_announce_response(announcement_bundle: &Option<Vec<u8>>) -> Response {
     match announcement_bundle {
         Some(bytes) => Response::Announce(bytes.clone()),
         None => Response::Error(
@@ -80,7 +80,7 @@ pub(crate) fn build_announce_response(announcement_bundle: &Option<Vec<u8>>) -> 
     }
 }
 
-pub(crate) fn read_regular_file_bounded_v1(
+pub fn read_regular_file_bounded_v1(
     path: &std::path::Path,
     maximum: usize,
     label: &str,
@@ -112,7 +112,7 @@ pub(crate) fn read_regular_file_bounded_v1(
     Ok(bytes)
 }
 
-pub(crate) fn current_unix_seconds_v1() -> Result<u64, String> {
+pub fn current_unix_seconds_v1() -> Result<u64, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "system clock is before the Unix epoch".to_owned())?
@@ -130,7 +130,7 @@ pub(crate) fn current_unix_seconds_v1() -> Result<u64, String> {
 /// chunk-capable clients. `allow_chunk` is the per-connection
 /// `client_supports_chunks` flag — false for legacy / WASM DPF/Harmony
 /// clients, which never receive a large enough OnionPIR message anyway.
-pub(crate) async fn send_resp_chunked<S>(
+pub async fn send_resp_chunked<S>(
     sink: &mut S,
     session: Option<&mut pir_runtime_core::channel::Session>,
     payload: Vec<u8>,
@@ -197,7 +197,7 @@ where
     Ok(())
 }
 
-pub(crate) async fn send_resp<S>(
+pub async fn send_resp<S>(
     sink: &mut S,
     session: Option<&mut pir_runtime_core::channel::Session>,
     payload: Vec<u8>,
@@ -256,7 +256,7 @@ where
 /// Used by the HarmonyPIR hint paths (V1, V2, V2-half) to coalesce the
 /// per-group hint records into ~`HINT_BATCH_BYTES`-sized batches; see
 /// the call sites for the surrounding loops.
-pub(crate) async fn send_resp_batch<S>(
+pub async fn send_resp_batch<S>(
     sink: &mut S,
     mut session: Option<&mut pir_runtime_core::channel::Session>,
     records: Vec<Vec<u8>>,
@@ -322,14 +322,14 @@ where
 // the peer reassembles. These constants MUST stay in sync with
 // `crates/sdk/client/src/connection.rs` (CHUNK_MAGIC / CHUNK_SIZE) and
 // `web/src/onionpir_client.ts`.
-pub(crate) const CHUNK_MAGIC: u8 = 0xc7;
-pub(crate) const CHUNK_SIZE: usize = 256 * 1024;
-pub(crate) const CHUNK_HDR: usize = 1 + 2 + 2; // magic + seq + total
-pub(crate) const MAX_REASSEMBLED: usize = 16 * 1024 * 1024;
+pub const CHUNK_MAGIC: u8 = 0xc7;
+pub const CHUNK_SIZE: usize = 256 * 1024;
+pub const CHUNK_HDR: usize = 1 + 2 + 2; // magic + seq + total
+pub const MAX_REASSEMBLED: usize = 16 * 1024 * 1024;
 // Client uploads larger than this use BitcoinPIR's 256 KiB chunk envelope.
 // Keeping the WebSocket parser itself small bounds memory before application
 // admission logic sees the frame.
-pub(crate) const MAX_WS_MESSAGE_BYTES: usize = 512 * 1024;
+pub const MAX_WS_MESSAGE_BYTES: usize = 512 * 1024;
 
 /// Production WebSocket transport limits, shared between the listener and
 /// the regression tests that must prove responses survive them:
@@ -339,7 +339,7 @@ pub(crate) const MAX_WS_MESSAGE_BYTES: usize = 512 * 1024;
 /// therefore ride the shared CHUNK_MAGIC envelope — see
 /// `harmony_batch_response_at_live_scale_crosses_production_ws_limits`.
 #[allow(deprecated)]
-pub(crate) fn production_ws_config_v1() -> WebSocketConfig {
+pub fn production_ws_config_v1() -> WebSocketConfig {
     WebSocketConfig {
         max_send_queue: None,
         write_buffer_size: 128 * 1024,
@@ -352,8 +352,8 @@ pub(crate) fn production_ws_config_v1() -> WebSocketConfig {
 // Process-wide cap across all partially/completely reassembled client
 // requests.  This is independent of the connection count and signed grant
 // limits so many slow clients cannot each retain a 16 MiB buffer.
-pub(crate) const MAX_GLOBAL_REASSEMBLY_BYTES: usize = 64 * 1024 * 1024;
-pub(crate) const MAX_CHUNK_FRAMES: usize = MAX_REASSEMBLED.div_ceil(CHUNK_SIZE);
+pub const MAX_GLOBAL_REASSEMBLY_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_CHUNK_FRAMES: usize = MAX_REASSEMBLED.div_ceil(CHUNK_SIZE);
 
 /// Target accumulation size before flushing a coalesced HarmonyPIR hint
 /// batch as one WebSocket Binary message. Per-group hint records
@@ -368,9 +368,9 @@ pub(crate) const MAX_CHUNK_FRAMES: usize = MAX_REASSEMBLED.div_ceil(CHUNK_SIZE);
 ///
 /// Sized below 1 MiB so the message survives the Cloudflare WebSocket
 /// proxy (~1 MB ceiling — see docs/history/PIR1_REGISTER_KEYS_TRUNCATION.md).
-pub(crate) const HINT_BATCH_BYTES: usize = 768 * 1024;
+pub const HINT_BATCH_BYTES: usize = 768 * 1024;
 
-pub(crate) fn read_exact_secret_v1<const N: usize>(
+pub fn read_exact_secret_v1<const N: usize>(
     path: &std::path::Path,
     label: &str,
 ) -> Result<[u8; N], String> {
@@ -387,7 +387,7 @@ pub(crate) fn read_exact_secret_v1<const N: usize>(
 /// `server-db` manifest and must hash to the evidence's
 /// `server_db_manifest_sha256`; the configured type and heights must match
 /// the evidence, whose geometry and chain anchor the database then carries.
-pub(crate) fn load_oram_only_database_v1(
+pub fn load_oram_only_database_v1(
     db_id: u8,
     proof_v2_dir: &Path,
     descriptor: DatabaseDescriptor,
@@ -397,7 +397,7 @@ pub(crate) fn load_oram_only_database_v1(
     use pir_db_attest::{BuildEvidence, BuildKind};
 
     let label = format!("[DB:{}] --oram-only", descriptor.name);
-    let bundle = runtime::db_proof::load_database_proof_bundle(db_id, proof_v2_dir)
+    let bundle = pir_runtime_core::db_proof::load_database_proof_bundle(db_id, proof_v2_dir)
         .map_err(|error| format!("{label}: proof_v2_dir {}: {error}", proof_v2_dir.display()))?;
     let evidence = BuildEvidence::decode(&bundle.build_evidence)
         .map_err(|error| format!("{label}: build evidence: {error}"))?;
@@ -457,9 +457,6 @@ pub(crate) fn load_oram_only_database_v1(
     Ok(db)
 }
 
-pub(crate) fn load_runtime_database_v1(
-    base_dir: &Path,
-    descriptor: DatabaseDescriptor,
-) -> MappedDatabase {
+pub fn load_runtime_database_v1(base_dir: &Path, descriptor: DatabaseDescriptor) -> MappedDatabase {
     MappedDatabase::load(base_dir, descriptor)
 }

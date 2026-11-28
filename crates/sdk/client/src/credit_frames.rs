@@ -12,7 +12,7 @@
 use pir_credit::gas::{dpf_sibling_round, harmony_level, MeteredOp, TableKind};
 
 // Request opcodes, mirroring `pir_runtime_core::protocol` and
-// `runtime::onionpir`. Retired opcodes never appear here.
+// `pir_runtime_core::onionpir`. Retired opcodes never appear here.
 const REQ_INDEX_BATCH: u8 = 0x11;
 const REQ_CHUNK_BATCH: u8 = 0x21;
 const REQ_BUCKET_MERKLE_SIB_BATCH: u8 = 0x33;

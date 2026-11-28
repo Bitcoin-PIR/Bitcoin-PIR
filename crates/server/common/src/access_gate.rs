@@ -24,16 +24,16 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::credit_gate::GasBalanceV1;
 
 /// How long a free frame may wait for a slot before it is refused as busy.
-pub(crate) const DEFAULT_FREE_QUEUE_WAIT: Duration = Duration::from_secs(10);
+pub const DEFAULT_FREE_QUEUE_WAIT: Duration = Duration::from_secs(10);
 /// Threads in the shared low-priority pool that runs free frames' work.
-pub(crate) const DEFAULT_FREE_THREADS: usize = 1;
+pub const DEFAULT_FREE_THREADS: usize = 1;
 /// Free frames that may wait per slot before new ones are refused outright.
 const QUEUE_PER_SLOT: usize = 8;
 /// Nice value of the free-lane threads (Linux).
 const FREE_LANE_NICE: i32 = 10;
 
 /// What the gate decided for one frame.
-pub(crate) enum Admission {
+pub enum Admission {
     /// Unmetered, or the backend is free here: no charge, normal priority.
     Free,
     /// Charged to the connection's balance: normal priority.
@@ -45,7 +45,7 @@ pub(crate) enum Admission {
 }
 
 /// A slot on a best-effort lane, held while the frame runs.
-pub(crate) struct FreeLaneTicket {
+pub struct FreeLaneTicket {
     lane: Arc<FreeLane>,
     pool: Arc<rayon::ThreadPool>,
     _permit: OwnedSemaphorePermit,
@@ -53,13 +53,13 @@ pub(crate) struct FreeLaneTicket {
 
 impl FreeLaneTicket {
     /// The low-priority pool the frame's heavy work runs on.
-    pub(crate) fn pool(&self) -> Arc<rayon::ThreadPool> {
+    pub fn pool(&self) -> Arc<rayon::ThreadPool> {
         Arc::clone(&self.pool)
     }
 
     /// Account the response's egress against the free budget and release
     /// the slot.
-    pub(crate) fn finish(self, egress_gas: u64) {
+    pub fn finish(self, egress_gas: u64) {
         self.lane.free_gas.fetch_add(egress_gas, Ordering::Relaxed);
         if let Some(budget) = &self.lane.budget {
             budget.lock().unwrap().spend(egress_gas, Instant::now());
@@ -155,7 +155,7 @@ impl Drop for Waiting<'_> {
 }
 
 /// The server's policy plus the state of its best-effort lanes.
-pub(crate) struct AccessGateV1 {
+pub struct AccessGateV1 {
     policy: AccessPolicy,
     /// Whether this server takes credit presentations (an issuer is set).
     can_pay: bool,
@@ -196,7 +196,7 @@ fn lower_thread_priority() {
 impl AccessGateV1 {
     /// Build the gate. `can_pay` is whether credits are enabled (an issuer
     /// is configured); a paid backend needs it.
-    pub(crate) fn new(
+    pub fn new(
         policy: AccessPolicy,
         can_pay: bool,
         free_threads: usize,
@@ -252,16 +252,16 @@ impl AccessGateV1 {
         })
     }
 
-    pub(crate) fn policy(&self) -> &AccessPolicy {
+    pub fn policy(&self) -> &AccessPolicy {
         &self.policy
     }
 
-    pub(crate) fn queue_wait(&self) -> Duration {
+    pub fn queue_wait(&self) -> Duration {
         self.queue_wait
     }
 
     /// Startup log lines.
-    pub(crate) fn startup_lines(&self) -> Vec<String> {
+    pub fn startup_lines(&self) -> Vec<String> {
         let mut lines = vec![format!("Access: {}", self.policy)];
         if self.pool.is_some() {
             lines.push(format!(
@@ -288,7 +288,7 @@ impl AccessGateV1 {
 
     /// Decide one frame. `op` is the frame's metered kind and `cost` its
     /// admission gas (work plus base fee); `None` means unmetered here.
-    pub(crate) async fn admit(
+    pub async fn admit(
         &self,
         op: Option<(MeteredOp, u8)>,
         cost: Option<u64>,
@@ -378,7 +378,7 @@ impl AccessGateV1 {
     }
 
     /// Hourly lines, one per best-effort lane, when the interval has passed.
-    pub(crate) fn due_lines(&self, now: Instant, interval: Duration) -> Option<Vec<String>> {
+    pub fn due_lines(&self, now: Instant, interval: Duration) -> Option<Vec<String>> {
         let mut started = self.report_started.lock().unwrap();
         if now.saturating_duration_since(*started) < interval {
             return None;

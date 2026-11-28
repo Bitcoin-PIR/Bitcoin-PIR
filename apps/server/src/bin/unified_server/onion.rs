@@ -194,6 +194,16 @@ pub(crate) struct OnionPirInfo {
     pub(crate) chunk_ntt_bytes: u64,
 }
 
+impl OnionPirInfo {
+    /// What an INDEX / CHUNK query streams through, for the gas table.
+    pub(crate) fn geometry(&self) -> pir_credit::gas::OnionGeometry {
+        pir_credit::gas::OnionGeometry {
+            index_ntt_bytes: self.index_ntt_bytes,
+            chunk_ntt_bytes: self.chunk_ntt_bytes,
+        }
+    }
+}
+
 #[allow(clippy::type_complexity)]
 pub(crate) fn setup_onionpir_workers(
     args: &crate::cli::CliArgs,

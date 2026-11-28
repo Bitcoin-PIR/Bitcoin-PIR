@@ -6,21 +6,20 @@
 //! `unified_server --version` prints the crate version, git revision, and
 //! binary sha256. Production flags come from the reviewed run scripts.
 
-mod access_gate;
-mod api_keys;
-mod cli;
-mod credit_gate;
-mod credit_issuer;
-mod credit_meter;
 mod dispatch;
 mod harmony_hints;
-mod io;
 mod logging;
 mod onion;
 mod oram;
 mod scan_batch;
-mod serve;
 mod state;
+
+// The connection loop, access policy, credits and shared requests live in
+// pir-server-common; re-exported so `crate::io::…` and friends resolve.
+#[allow(unused_imports)]
+pub(crate) use pir_server_common::{
+    access_gate, api_keys, cli, credit_gate, credit_issuer, credit_meter, front, io, serve,
+};
 
 pub(crate) use cli::*;
 #[allow(unused_imports)]
@@ -36,14 +35,27 @@ pub(crate) use state::*;
 use runtime::config::ServerConfig;
 use runtime::db_proof::load_database_proof_bundle;
 use runtime::hint_pool;
-use runtime::table::{DatabaseDescriptor, DatabaseType, MappedDatabase, ServerState};
+use runtime::table::{DatabaseDescriptor, DatabaseType, MappedDatabase};
 
 use pir_core::params::{self, CHUNK_PARAMS, INDEX_PARAMS};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use zeroize::Zeroize;
+
+/// `--oram-only` answers Direct ORAM and nothing else that would read table
+/// files the host does not hold.
+fn validate_oram_only_cli_v1(args: &CliArgs) -> Result<(), String> {
+    if !cfg!(feature = "cuckoo-oram") {
+        return Err("--oram-only needs a build with --features cuckoo-oram".into());
+    }
+    if args.config_path.is_none() {
+        return Err(
+            "--oram-only needs --config: each database's proof_v2_dir supplies its geometry".into(),
+        );
+    }
+    Ok(())
+}
 
 // ─── Main ───────────────────────────────────────────────────────────────────
 
@@ -64,7 +76,7 @@ async fn main() {
     };
 
     if args.oram_only {
-        cli::validate_oram_only_cli_v1(&args).unwrap_or_else(|error| fatal_cli(error));
+        validate_oram_only_cli_v1(&args).unwrap_or_else(|error| fatal_cli(error));
     }
 
     // The channel key is generated fresh at every boot and never touches
@@ -297,157 +309,9 @@ async fn main() {
     println!("Data loaded in {:.2?}", total_start.elapsed());
     println!();
 
-    // ── Report the boot-fresh channel keypair ───────────────────────────
-    // The announcement commits to this public key. The secret never
-    // touches disk and remains owned by this process.
-    //
-    // Why on a non-SEV host (Hetzner) too? The channel layer is hosted
-    // identically; only the attestation backing differs. Clients still
-    // get an encrypted channel against pir1; they just don't get the
-    // chip-signed binding.
-    println!(
-        "  Channel pubkey: {}",
-        channel_pubkey
-            .iter()
-            .map(|b| format!("{:02x}", b))
-            .collect::<String>()
-    );
-
-    // ── Load AMD VCEK chain (optional) ───────────────────────────────────
-    // Operator places ARK + ASK + VCEK PEMs at --vcek-dir; server reads
-    // once at startup and ships them in every AttestResult so the
-    // browser can chain-validate the SNP report's signature back to
-    // AMD's known root without talking to kdsintf.amd.com directly
-    // (CORS-blocked from the browser).
-    let (ark_pem, ask_pem, vcek_pem) = match args.vcek_dir.as_ref() {
-        Some(dir) => match load_vcek_chain(dir) {
-            Ok((ark, ask, vcek)) => {
-                println!(
-                    "  VCEK chain: loaded from {} (ark={}B ask={}B vcek={}B)",
-                    dir.display(),
-                    ark.len(),
-                    ask.len(),
-                    vcek.len(),
-                );
-                (ark, ask, vcek)
-            }
-            Err(e) => {
-                eprintln!(
-                    "  VCEK chain: failed to load from {}: {} — AttestResult will ship empty cert fields, browser falls back to V2-binding-only verification",
-                    dir.display(),
-                    e
-                );
-                (Vec::new(), Vec::new(), Vec::new())
-            }
-        },
-        None => {
-            println!("  VCEK chain: not configured (--vcek-dir unset) — AttestResult ships empty cert fields");
-            (Vec::new(), Vec::new(), Vec::new())
-        }
-    };
-
-    // ── Build the operator-signed announcement bundle, if configured ─
-    // [HUMAN-decided 2026-05-21] When either file is missing or the
-    // cert / key disagree, log a warning and serve without announce
-    // (REQ_ANNOUNCE returns RESP_ERROR). Existing attest / handshake
-    // / query paths are unaffected.
-    // The identity key and certificate also sign credit redeem requests
-    // (docs/CREDITS.md); keep a copy before the announcement consumes them.
-    let mut credit_identity: Option<(ed25519_dalek::SigningKey, pir_identity::IdentityCert)> = None;
-    let announcement_bundle: Option<Vec<u8>> = {
-        match (
-            args.identity_key_path.as_ref(),
-            args.identity_cert_path.as_ref(),
-            args.identity_server_id.as_deref(),
-        ) {
-            (Some(key_path), Some(cert_path), Some(server_id)) => {
-                let identity_key = read_exact_secret_v1::<32>(key_path, "identity signing key")
-                    .map(|mut seed| {
-                        let key = ed25519_dalek::SigningKey::from_bytes(&seed);
-                        seed.zeroize();
-                        key
-                    });
-                match identity_key.and_then(|sk| {
-                    pir_runtime_core::identity::load_identity_cert(cert_path)
-                        .map(|cert| (sk, cert))
-                        .map_err(|error| error.to_string())
-                }) {
-                    Ok((sk, cert)) => {
-                        credit_identity = Some((sk.clone(), cert.clone()));
-                        // Manifest roots in db_id order — same as the V2
-                        // attest layout, so the bundle and the SEV report
-                        // commit to the same set.
-                        let manifest_roots =
-                            state::attested_manifest_roots(&all_databases, args.oram_only);
-                        let binary_sha256 = pir_runtime_core::attest::self_exe_sha256();
-                        let git_rev = pir_runtime_core::attest::GIT_REV;
-                        let issued_at = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs() as i64)
-                            .unwrap_or(0);
-                        match pir_runtime_core::identity::build_announcement_bundle(
-                            &sk,
-                            cert,
-                            server_id,
-                            channel_pubkey,
-                            binary_sha256,
-                            git_rev,
-                            manifest_roots,
-                            issued_at,
-                        ) {
-                            Ok(id) => {
-                                let id_short: String = id.cert.identity_pubkey[..8]
-                                    .iter()
-                                    .map(|b| format!("{:02x}", b))
-                                    .collect();
-                                println!(
-                                "  Identity announce: enabled (server_id={}, identity_pub={}…, issued_at={})",
-                                server_id, id_short, issued_at
-                            );
-                                Some(id.encoded_bundle)
-                            }
-                            Err(e) => {
-                                eprintln!(
-                                "  Identity announce: DISABLED — failed to build bundle: {}. REQ_ANNOUNCE will return RESP_ERROR; attest/handshake/queries still serve normally.",
-                                e
-                            );
-                                None
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!(
-                        "  Identity announce: DISABLED — {}. REQ_ANNOUNCE will return RESP_ERROR; attest/handshake/queries still serve normally.",
-                        e
-                    );
-                        None
-                    }
-                }
-            }
-            (None, None, None) => {
-                println!(
-                "  Identity announce: not configured (--identity-key-path / --identity-cert-path / --identity-server-id unset)"
-            );
-                None
-            }
-            _ => {
-                eprintln!(
-                "  Identity announce: DISABLED — all three of --identity-key-path, --identity-cert-path, --identity-server-id must be set together (or none of them)."
-            );
-                None
-            }
-        }
-    };
-
-    // ── Assemble ServerState ────────────────────────────────────────────
-    let state = ServerState {
-        databases: all_databases,
-        server_static_pub: channel_pubkey,
-        ark_pem,
-        ask_pem,
-        vcek_pem,
-        announcement_bundle,
-    };
+    // ── Channel key, VCEK chain, announcement bundle ────────────────────
+    let (state, credit_identity) =
+        front::build_server_state(&args, all_databases, channel_pubkey, args.oram_only);
 
     // ── Initialize the HarmonyPIR V2 hint pool for database 0 (if enabled) ──
     let mut hint_pools = BTreeMap::new();
@@ -481,104 +345,40 @@ async fn main() {
         println!("  HarmonyPIR V2 hint pool: disabled (use --pool-size to enable)");
     }
 
-    // Credits (docs/CREDITS.md): the issuer client and, with
-    // --require-credits, the per-connection gas gate. The issuer's published
-    // parameters price this server's frames; the built-in set applies when
-    // the issuer cannot be reached at startup.
-    let credits = credit_issuer::CreditsV1::from_cli(&args, credit_identity)
-        .unwrap_or_else(|error| fatal_cli(error));
-    let gas_params = match credits.as_ref() {
-        Some(credits) => {
-            println!("  {}", credits.startup_log_line());
-            match credits.issuer.fetch_info().await {
-                Ok(info) => {
-                    println!(
-                        "  Credits: issuer parameters credit_sat={} gas_per_credit={} base_gas_per_frame={} egress_gas_per_mb={}",
-                        info.credit_sat,
-                        info.gas_per_credit,
-                        info.base_gas_per_frame,
-                        info.egress_gas_per_mb
-                    );
-                    info.gas_params()
-                }
-                Err(error) => {
-                    eprintln!(
-                        "  Credits: issuer info unavailable ({error}); pricing with the built-in 2026-09 parameters"
-                    );
-                    pir_credit::GasParams::PRODUCTION_2026_09
-                }
-            }
-        }
-        None => pir_credit::GasParams::PRODUCTION_2026_09,
-    };
-
-    // Access policy (docs/CREDITS.md "Access policy"): per backend free,
-    // paid, or free on a best-effort lane that paid frames overtake.
-    let access = cli::access_policy(&args)
-        .and_then(|policy| {
-            access_gate::AccessGateV1::new(
-                policy,
-                credits.is_some(),
-                args.free_threads,
-                Duration::from_millis(args.free_queue_wait_ms),
-            )
-        })
-        .unwrap_or_else(|error| fatal_cli(error));
-    for line in access.startup_lines() {
-        println!("  {line}");
-    }
-
-    // Operator-issued API keys (docs/CREDITS.md "API keys").
-    let api_keys = args.api_key_file.as_deref().map(|path| {
-        let keys = api_keys::ApiKeysV1::load(path).unwrap_or_else(|error| fatal_cli(error));
-        println!(
-            "  API keys: {} listed in {}; a connection that presents one is unmetered",
-            keys.len(),
-            path.display()
-        );
-        keys
-    });
-
-    // Gas table for every loaded database plus the hourly meter
-    // (docs/CREDITS.md).
-    let credit_meter = {
+    // Credits, access policy, API keys and the gas table.
+    let front = {
         #[cfg(feature = "cuckoo-oram")]
-        let oram_slots: std::collections::BTreeMap<u8, u64> = direct_oram
+        let oram_slots: BTreeMap<u8, u64> = direct_oram
             .iter()
             .map(|(db_id, tables)| (*db_id, tables.access_budget as u64))
             .collect();
         #[cfg(not(feature = "cuckoo-oram"))]
-        let oram_slots: std::collections::BTreeMap<u8, u64> = std::collections::BTreeMap::new();
-        credit_meter::CreditMeterV1::from_loaded(
-            gas_params,
-            &state,
-            &onionpir_infos,
+        let oram_slots: BTreeMap<u8, u64> = BTreeMap::new();
+        let onion: Vec<_> = onionpir_infos
+            .iter()
+            .map(|info| info.as_ref().map(OnionPirInfo::geometry))
+            .collect();
+        front::Front::new(
+            &args,
+            state,
+            credit_identity,
+            channel_keypair,
+            &onion,
             &oram_slots,
             args.oram_only,
         )
+        .await
     };
-    for line in credit_meter.startup_lines() {
-        println!("  {line}");
-    }
 
     let server = Arc::new(UnifiedServerData {
-        state,
-        role: args.role,
+        front,
         onionpir_txs,
         onionpir_infos,
         onionpir_merkle: onionpir_merkle_per_db,
-        channel_keypair,
         hint_pools,
         #[cfg(feature = "cuckoo-oram")]
         direct_oram,
         v2_half_pending: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-        credit_meter,
-        credits,
-        access,
-        api_keys,
-        serve_hints: args.serve_hints,
-        serve_queries: args.serve_queries,
-        oram_only: args.oram_only,
         dpf_scans: Default::default(),
     });
     // Background task: garbage-collect V2-half pending entries whose
@@ -609,30 +409,7 @@ async fn main() {
         });
     }
 
-    // Background task: the hourly gas/CPU meter report (docs/CREDITS.md),
-    // aggregates per opcode and database only.
-    {
-        let server = Arc::clone(&server);
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                interval.tick().await;
-                if let Some(lines) = server.credit_meter.due_lines(Instant::now()) {
-                    for line in lines {
-                        println!("{line}");
-                    }
-                }
-                if let Some(lines) = server
-                    .access
-                    .due_lines(Instant::now(), credit_meter::METER_REPORT_INTERVAL)
-                {
-                    for line in lines {
-                        println!("{line}");
-                    }
-                }
-            }
-        });
-    }
+    front::spawn_meter_reports(Arc::clone(&server));
 
     serve::serve_connections(&args, role_name.to_string(), server).await;
 }

@@ -264,7 +264,7 @@ three `--identity-*` flags.
 | Server 0 + hint server (+ OnionPIR) | `--role primary --serve-queries --serve-hints --pool-size 8 --pool-dir /srv/bpir/hint-pool` |
 
 `unified_server --help` lists every flag; defaults are in
-`apps/server/src/bin/unified_server/cli.rs`: bind `[::]` (all interfaces), port
+`crates/server/common/src/cli.rs`: bind `[::]` (all interfaces), port
 8091, `--max-connections 128`, `--websocket-handshake-timeout-ms 10000`,
 `--connection-idle-timeout-ms 30000`. `--config` overrides `--data-dir`. The
 hint pool serves `db_id` 0; `--pool-dir` keeps generated entries across
