@@ -1,4 +1,4 @@
-use runtime::config::ServerConfig;
+use pir_runtime_core::config::ServerConfig;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Write;

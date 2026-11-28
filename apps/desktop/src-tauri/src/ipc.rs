@@ -1,7 +1,7 @@
 use crate::config::{local_endpoint, ConfigSnapshot, ConfigStore, NodeSettings};
 use crate::health::{probe, HealthReport};
 use crate::process::{ProcessManager, ProcessSnapshot};
-use runtime::config::ServerConfig;
+use pir_runtime_core::config::ServerConfig;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;

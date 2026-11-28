@@ -525,8 +525,8 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "hex",
+ "pir-runtime-core",
  "pir-sdk-client",
- "runtime",
  "serde",
  "serde_json",
  "sha2 0.10.9",
