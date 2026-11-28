@@ -39,7 +39,8 @@ on one host.
 | [`crates/protocol/core`](../crates/protocol/core) | Shared hashes, cuckoo/PBC parameters, codecs and Merkle primitives, used by clients, runtime and development builders. |
 | [`crates/protocol/channel`](../crates/protocol/channel) | X25519/HKDF handshake and authenticated encrypted frames, shared by the Rust clients and server. |
 | [`crates/protocol/runtime`](../crates/protocol/runtime) | Server-side wire types, mapped tables, evaluation, manifests, attestation, identity and database-proof helpers; consumed by the server application. |
-| [`apps/server`](../apps/server) | `unified_server` (Cargo package `runtime`): listener, request dispatch, backend execution, hint pool and access/credit metering. Flags select the node's role and served backends. |
+| [`crates/server/common`](../crates/server/common) | What every server binary shares: listener and connection loop, secure channel, access policy, credit metering, API keys, and the requests no backend owns (info, catalog, proofs, attest, announce, handshake). |
+| [`apps/server`](../apps/server) | `unified_server` (Cargo package `runtime`): the backends' request dispatch and execution, and the hint pool, on top of `crates/server/common`. Flags select the node's role and served backends. |
 | [`crates/sdk/core`](../crates/sdk/core) | `pir-sdk`: common result/catalog types, `PirClient`, sync plans and delta merge. |
 | [`crates/sdk/client`](../crates/sdk/client) | `pir-sdk-client`: DPF, HarmonyPIR, OnionPIR and Direct ORAM clients, transport, channel, identity, database verification, credits and native directory discovery. |
 | [`crates/sdk/wasm`](../crates/sdk/wasm) | Browser bindings for DPF, HarmonyPIR and ORAM clients, catalog verification, proof and Merkle helpers. Browser OnionPIR uses the separate TypeScript/SEAL path, not a `WasmOnionClient`. |
