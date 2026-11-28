@@ -1,4 +1,4 @@
-use crate::config::{build_argv, local_endpoint, NodeSettings};
+use crate::config::{build_argv, local_endpoint, ServiceSettings};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -23,6 +23,8 @@ pub enum ProcessStatus {
 
 #[derive(Serialize, Clone, Debug)]
 pub struct ProcessSnapshot {
+    /// The service this process belongs to.
+    pub service: String,
     pub status: ProcessStatus,
     pub pid: Option<u32>,
     pub exit_code: Option<i32>,
@@ -32,8 +34,9 @@ pub struct ProcessSnapshot {
 }
 
 impl ProcessSnapshot {
-    fn stopped(settings: &NodeSettings) -> Self {
+    fn stopped(settings: &ServiceSettings) -> Self {
         Self {
+            service: settings.name.clone(),
             status: ProcessStatus::Stopped,
             pid: None,
             exit_code: None,
@@ -50,13 +53,21 @@ struct ProcessInner {
     logs: VecDeque<String>,
 }
 
+/// One log line of a service's process, as the `server-log` event carries it.
+#[derive(Serialize, Clone, Debug)]
+pub struct LogLine {
+    pub service: String,
+    pub line: String,
+}
+
+/// The process of one service.
 pub struct ProcessManager<R: Runtime = tauri::Wry> {
     app: AppHandle<R>,
     inner: Mutex<ProcessInner>,
 }
 
 impl<R: Runtime> ProcessManager<R> {
-    pub fn new(app: AppHandle<R>, settings: &NodeSettings) -> Self {
+    pub fn new(app: AppHandle<R>, settings: &ServiceSettings) -> Self {
         Self {
             app,
             inner: Mutex::new(ProcessInner {
@@ -79,7 +90,7 @@ impl<R: Runtime> ProcessManager<R> {
 
     pub async fn start(
         self: &Arc<Self>,
-        settings: NodeSettings,
+        settings: ServiceSettings,
     ) -> Result<ProcessSnapshot, String> {
         let mut inner = self.inner.lock().await;
         refresh_exit(&mut inner);
@@ -110,6 +121,7 @@ impl<R: Runtime> ProcessManager<R> {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         inner.snapshot = ProcessSnapshot {
+            service: settings.name.clone(),
             status: ProcessStatus::Starting,
             pid,
             exit_code: None,
@@ -151,7 +163,7 @@ impl<R: Runtime> ProcessManager<R> {
 
     pub async fn restart(
         self: &Arc<Self>,
-        settings: NodeSettings,
+        settings: ServiceSettings,
     ) -> Result<ProcessSnapshot, String> {
         self.stop().await?;
         self.start(settings).await
@@ -188,7 +200,13 @@ impl<R: Runtime> ProcessManager<R> {
             }
             inner.snapshot.clone()
         };
-        let _ = self.app.emit("server-log", entry);
+        let _ = self.app.emit(
+            "server-log",
+            LogLine {
+                service: snapshot.service.clone(),
+                line: entry,
+            },
+        );
         if listening {
             self.emit_status(&snapshot);
         }
@@ -227,7 +245,7 @@ fn refresh_exit(inner: &mut ProcessInner) {
     }
 }
 
-fn resolve_server_binary<R: Runtime>(app: &AppHandle<R>, settings: &NodeSettings) -> PathBuf {
+fn resolve_server_binary<R: Runtime>(app: &AppHandle<R>, settings: &ServiceSettings) -> PathBuf {
     if let Some(path) = &settings.server_binary {
         return path.clone();
     }

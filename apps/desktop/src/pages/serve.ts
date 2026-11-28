@@ -1,4 +1,4 @@
-import type { DatabaseConfig, ServerConfig } from "../ipc";
+import type { DatabaseConfig, DesktopSettings, ServerConfig, ServiceSettings } from "../ipc";
 
 export function databaseKey(database: DatabaseConfig): string {
   return `${database.name}\0${database.path}`;
@@ -33,4 +33,24 @@ export function moveDatabase(draft: DatabaseConfig[], index: number, offset: num
 
 export function selectedDatabases(draft: DatabaseConfig[], selected: Set<string>): ServerConfig {
   return { database: draft.filter((database) => selected.has(databaseKey(database))) };
+}
+
+/** A service with the defaults of a fresh one, on the first port above every existing one. */
+export function newService(settings: DesktopSettings, name: string): ServiceSettings {
+  return {
+    name,
+    active_catalog: null,
+    server_binary: null,
+    bind_address: "127.0.0.1",
+    port: Math.max(8090, ...settings.service.map((service) => service.port)) + 1,
+    role: "primary",
+    serve_queries: false,
+    serve_hints: false,
+    extra_args: [],
+  };
+}
+
+/** `settings` with `service` in place of the entry of the same name. */
+export function withService(settings: DesktopSettings, service: ServiceSettings): DesktopSettings {
+  return { ...settings, service: settings.service.map((entry) => (entry.name === service.name ? service : entry)) };
 }

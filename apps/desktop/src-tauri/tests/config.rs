@@ -1,4 +1,4 @@
-use bpir_desktop_lib::config::{build_argv, ConfigStore};
+use bpir_desktop_lib::config::{build_argv, ConfigStore, ServiceSettings, DEFAULT_SERVICE};
 use std::path::PathBuf;
 
 #[test]
@@ -24,8 +24,12 @@ height = 123
         temporary.path().join("data"),
     )
     .unwrap();
-    let snapshot = store.import_bundle(source.join("databases.toml")).unwrap();
-    let active = snapshot.settings.active_catalog.clone().unwrap();
+    store
+        .import_bundle(DEFAULT_SERVICE, source.join("databases.toml"))
+        .unwrap();
+    let snapshot = store.snapshot(DEFAULT_SERVICE).unwrap();
+    let mut settings = snapshot.settings.services[0].clone();
+    let active = settings.active_catalog.clone().unwrap();
     let database = &snapshot.catalog.unwrap().databases[0];
     assert_eq!(
         database.path,
@@ -36,7 +40,6 @@ height = 123
     );
     assert_eq!(database.proof_dir, Some(source.join("proofs/main")));
 
-    let mut settings = snapshot.settings;
     settings.serve_queries = true;
     settings.extra_args = vec!["--identity-server-id".into(), "node one".into()];
     let argv = build_argv(&settings);
@@ -58,10 +61,16 @@ fn invalid_raw_catalog_does_not_replace_the_active_file() {
     .unwrap();
     let source = temporary.path().join("databases.toml");
     std::fs::write(&source, "database = []\n").unwrap();
-    let snapshot = store.import_bundle(source).unwrap();
-    let active = snapshot.settings.active_catalog.unwrap();
+    store.import_bundle(DEFAULT_SERVICE, source).unwrap();
+    let active = store
+        .service(DEFAULT_SERVICE)
+        .unwrap()
+        .active_catalog
+        .unwrap();
     let before = std::fs::read_to_string(&active).unwrap();
-    assert!(store.save_raw_catalog("not valid TOML = [".into()).is_err());
+    assert!(store
+        .save_raw_catalog(DEFAULT_SERVICE, "not valid TOML = [".into())
+        .is_err());
     assert_eq!(std::fs::read_to_string(active).unwrap(), before);
 }
 
@@ -75,12 +84,65 @@ fn reimport_does_not_erase_user_catalog_edits() {
         temporary.path().join("data"),
     )
     .unwrap();
-    let snapshot = store.import_bundle(PathBuf::from(&source)).unwrap();
-    let active = snapshot.settings.active_catalog.unwrap();
+    store
+        .import_bundle(DEFAULT_SERVICE, PathBuf::from(&source))
+        .unwrap();
+    let active = store
+        .service(DEFAULT_SERVICE)
+        .unwrap()
+        .active_catalog
+        .unwrap();
     std::fs::write(&active, "database = []\n# operator edit\n").unwrap();
-    store.import_bundle(source).unwrap();
+    store.import_bundle(DEFAULT_SERVICE, source).unwrap();
     assert_eq!(
         std::fs::read_to_string(active).unwrap(),
         "database = []\n# operator edit\n"
     );
+}
+
+#[test]
+fn a_version_1_file_becomes_one_service_and_services_keep_separate_catalogs() {
+    let temporary = tempfile::tempdir().unwrap();
+    let config_dir = temporary.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("node.toml"),
+        format!(
+            r#"schema_version = 1
+data_dir = "{}"
+bind_address = "127.0.0.1"
+port = 9000
+role = "secondary"
+serve_queries = true
+serve_hints = false
+extra_args = []
+close_to_tray = false
+"#,
+            temporary.path().join("data").display()
+        ),
+    )
+    .unwrap();
+    let store = ConfigStore::load(config_dir, temporary.path().join("unused")).unwrap();
+    let mut settings = store.settings();
+    assert_eq!(settings.schema_version, 2);
+    assert!(!settings.close_to_tray);
+    assert_eq!(settings.services.len(), 1);
+    assert_eq!(settings.services[0].name, DEFAULT_SERVICE);
+    assert_eq!(settings.services[0].port, 9000);
+
+    settings.services.push(ServiceSettings::new("hints", 9001));
+    store.save_settings(settings.clone()).unwrap();
+    let source = temporary.path().join("databases.toml");
+    std::fs::write(&source, "database = []\n").unwrap();
+    store
+        .import_bundle(DEFAULT_SERVICE, source.clone())
+        .unwrap();
+    store.import_bundle("hints", source).unwrap();
+    let first = store.service(DEFAULT_SERVICE).unwrap().active_catalog;
+    let second = store.service("hints").unwrap().active_catalog;
+    assert!(first.is_some() && second.is_some() && first != second);
+
+    settings.services.push(ServiceSettings::new("hints", 9002));
+    assert!(store.save_settings(settings).is_err());
+    assert!(store.snapshot("missing").is_err());
 }

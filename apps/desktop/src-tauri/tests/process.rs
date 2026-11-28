@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use bpir_desktop_lib::config::NodeSettings;
+use bpir_desktop_lib::config::ServiceSettings;
 use bpir_desktop_lib::process::{ProcessManager, ProcessStatus};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ async fn fake_sidecar_reports_listening_and_stops_cleanly() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
     let catalog = temporary.path().join("databases.toml");
     std::fs::write(&catalog, "").unwrap();
-    let mut settings = NodeSettings::new(temporary.path().join("data"));
+    let mut settings = ServiceSettings::new("node", 8091);
     settings.server_binary = Some(script);
     settings.active_catalog = Some(catalog);
 
