@@ -4,6 +4,7 @@
 
 pub mod attest;
 pub mod channel;
+pub mod config;
 pub mod db_proof;
 pub mod eval;
 pub mod identity;

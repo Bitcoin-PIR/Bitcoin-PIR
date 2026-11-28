@@ -14,9 +14,10 @@ Modules:
 - [`table`] — `MappedDatabase` / `DatabaseDescriptor` for mmap'd
   on-disk database layout.
 - [`eval`] — DPF evaluation helpers and timing instrumentation.
+- [`config`] — `databases.toml`, the list of databases a server loads.
 
-This crate does not own a transport, a listener, or a config loader.
-Those live in `apps/server/`.
+This crate does not own a transport or a listener. Those live in
+`apps/server/`.
 
 ## Licence
 
