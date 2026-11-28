@@ -23,7 +23,13 @@
       <main>
         <header class="topbar">
           <div><h1 id="page-title">Overview</h1><p id="page-subtitle">Your node at a glance</p></div>
-          <span id="status-pill" class="status-pill stopped">Stopped</span>
+          <div class="service-bar">
+            <select id="service-select" aria-label="Service"></select>
+            <input id="new-service-name" type="text" placeholder="new service" spellcheck="false" aria-label="New service name" />
+            <button id="add-service">Add</button>
+            <button id="remove-service">Remove</button>
+            <span id="status-pill" class="status-pill stopped">Stopped</span>
+          </div>
         </header>
         <div id="notice" class="notice hidden" role="status"></div>
 

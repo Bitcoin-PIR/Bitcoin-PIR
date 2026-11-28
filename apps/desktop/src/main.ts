@@ -15,9 +15,19 @@ import {
   stopServer,
   type ConfigSnapshot,
   type DatabaseConfig,
+  type DesktopSettings,
+  type LogLine,
   type ProcessSnapshot,
+  type ServiceSettings,
 } from "./ipc";
-import { databaseKey, makeDatabaseDraft, moveDatabase, selectedDatabases } from "./pages/serve";
+import {
+  databaseKey,
+  makeDatabaseDraft,
+  moveDatabase,
+  newService,
+  selectedDatabases,
+  withService,
+} from "./pages/serve";
 
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -33,6 +43,9 @@ const pageMetadata: Record<string, [string, string]> = {
   advanced: ["Advanced", "Edit the actual TOML configuration"],
 };
 
+// The service every page shows and every action applies to; set by the
+// first snapshot.
+let current = "";
 let config: ConfigSnapshot | null = null;
 let processSnapshot: ProcessSnapshot | null = null;
 let draft: DatabaseConfig[] = [];
@@ -61,8 +74,15 @@ async function perform(action: () => Promise<void>, success: string): Promise<vo
   }
 }
 
+function currentService(): ServiceSettings {
+  const service = config?.settings.service.find((entry) => entry.name === current);
+  if (!service) throw new Error(`No service named ${current}`);
+  return service;
+}
+
 function applyConfig(snapshot: ConfigSnapshot): void {
   config = snapshot;
+  current = snapshot.service;
   const next = makeDatabaseDraft(snapshot.available_catalog, snapshot.catalog);
   draft = next.draft;
   selected = next.selected;
@@ -70,7 +90,7 @@ function applyConfig(snapshot: ConfigSnapshot): void {
   renderConfig();
 }
 
-function localEndpoint(settings: ConfigSnapshot["settings"]): string {
+function localEndpoint(settings: ServiceSettings): string {
   let host = settings.bind_address;
   if (["0.0.0.0", "::", "[::]"].includes(host)) host = "127.0.0.1";
   else if (host.includes(":")) host = `[${host.replaceAll("[", "").replaceAll("]", "")}]`;
@@ -79,16 +99,27 @@ function localEndpoint(settings: ConfigSnapshot["settings"]): string {
 
 function renderConfig(): void {
   if (!config) return;
-  const { settings } = config;
+  const settings = currentService();
+  const select = byId<HTMLSelectElement>("service-select");
+  select.replaceChildren(
+    ...config.settings.service.map((service) => {
+      const option = document.createElement("option");
+      option.value = service.name;
+      option.textContent = `${service.name} · ${service.port}`;
+      return option;
+    }),
+  );
+  select.value = current;
+  byId<HTMLButtonElement>("remove-service").disabled = config.settings.service.length < 2;
   byId<HTMLInputElement>("serve-role").value = settings.role;
   byId<HTMLInputElement>("serve-bind").value = settings.bind_address;
   byId<HTMLInputElement>("serve-port").value = String(settings.port);
   byId<HTMLInputElement>("serve-queries").checked = settings.serve_queries;
   byId<HTMLInputElement>("serve-hints").checked = settings.serve_hints;
   byId<HTMLTextAreaElement>("extra-args").value = settings.extra_args.join("\n");
-  byId<HTMLInputElement>("settings-data-dir").value = settings.data_dir;
+  byId<HTMLInputElement>("settings-data-dir").value = config.settings.data_dir;
   byId<HTMLInputElement>("settings-server-binary").value = settings.server_binary ?? "";
-  byId<HTMLInputElement>("settings-close-tray").checked = settings.close_to_tray;
+  byId<HTMLInputElement>("settings-close-tray").checked = config.settings.close_to_tray;
   byId<HTMLTextAreaElement>("raw-settings").value = config.raw_settings;
   byId<HTMLTextAreaElement>("raw-catalog").value = config.raw_catalog;
   byId("settings-active-catalog").textContent = settings.active_catalog ?? "No active catalog";
@@ -120,12 +151,13 @@ function renderProcess(): void {
     : exitCode !== null && exitCode !== undefined
       ? `Last exit code ${exitCode}`
       : "No child process";
-  byId("overview-endpoint").textContent = processSnapshot?.endpoint ?? (config ? localEndpoint(config.settings) : "—");
+  byId("overview-endpoint").textContent = processSnapshot?.endpoint ?? (config ? localEndpoint(currentService()) : "—");
   byId("process-error").textContent = processSnapshot?.last_error ?? "";
   byId("process-error").classList.toggle("hidden", !processSnapshot?.last_error);
-  byId<HTMLButtonElement>("start-node").disabled = !config?.settings.active_catalog || ["starting", "running", "stopping"].includes(status);
+  const hasCatalog = Boolean(config && currentService().active_catalog);
+  byId<HTMLButtonElement>("start-node").disabled = !hasCatalog || ["starting", "running", "stopping"].includes(status);
   byId<HTMLButtonElement>("stop-node").disabled = ["stopped", "failed", "stopping"].includes(status);
-  byId<HTMLButtonElement>("restart-node").disabled = !config?.settings.active_catalog || ["starting", "stopping"].includes(status);
+  byId<HTMLButtonElement>("restart-node").disabled = !hasCatalog || ["starting", "stopping"].includes(status);
   if (!healthDirty && processSnapshot) byId<HTMLInputElement>("health-endpoint").value = processSnapshot.endpoint;
 }
 
@@ -199,27 +231,71 @@ function renderDatabases(): void {
   });
 }
 
-function settingsFromServeForm(): ConfigSnapshot["settings"] {
+function settingsFromServeForm(): DesktopSettings {
   if (!config) throw new Error("Configuration is not loaded");
-  return {
-    ...config.settings,
+  return withService(config.settings, {
+    ...currentService(),
     role: byId<HTMLSelectElement>("serve-role").value as "primary" | "secondary",
     bind_address: byId<HTMLInputElement>("serve-bind").value,
     port: Number(byId<HTMLInputElement>("serve-port").value),
     serve_queries: byId<HTMLInputElement>("serve-queries").checked,
     serve_hints: byId<HTMLInputElement>("serve-hints").checked,
     extra_args: byId<HTMLTextAreaElement>("extra-args").value.split("\n").filter((line) => line.length > 0),
-  };
+  });
 }
 
 async function refreshProcess(): Promise<void> {
   try {
-    processSnapshot = await getProcessState();
+    const snapshot = await getProcessState(current);
+    if (snapshot.service !== current) return;
+    processSnapshot = snapshot;
     renderProcess();
   } catch (error) {
     notify(error instanceof Error ? error.message : String(error), true);
   }
 }
+
+function showLogs(): void {
+  const output = byId("logs-output");
+  output.textContent = logLines.join("\n") || "No logs yet.";
+  output.scrollTop = output.scrollHeight;
+}
+
+/** Show `service` on every page: its settings, catalog, process and logs. */
+async function showService(service: string): Promise<void> {
+  const nextConfig = await getConfig(service);
+  const [nextProcess, nextLogs] = await Promise.all([
+    getProcessState(nextConfig.service),
+    readLogs(nextConfig.service),
+  ]);
+  applyConfig(nextConfig);
+  processSnapshot = nextProcess;
+  logLines = nextLogs;
+  showLogs();
+  renderProcess();
+}
+
+byId<HTMLSelectElement>("service-select").addEventListener("change", (event) => perform(async () => {
+  await showService((event.target as HTMLSelectElement).value);
+}, "Service selected."));
+byId("add-service").addEventListener("click", () => perform(async () => {
+  if (!config) return;
+  const input = byId<HTMLInputElement>("new-service-name");
+  const name = input.value.trim();
+  const settings = { ...config.settings, service: [...config.settings.service, newService(config.settings, name)] };
+  await saveSettings(current, settings);
+  input.value = "";
+  await showService(name);
+}, "Service added. Import a bundle for it, then start it."));
+byId("remove-service").addEventListener("click", () => perform(async () => {
+  if (!config) return;
+  const removed = current;
+  await stopServer(removed);
+  const settings = { ...config.settings, service: config.settings.service.filter((entry) => entry.name !== removed) };
+  const next = settings.service[0].name;
+  await saveSettings(next, settings);
+  await showService(next);
+}, "Service stopped and removed. Its catalog file stays in the data directory."));
 
 for (const button of document.querySelectorAll<HTMLButtonElement>(".nav-item")) {
   button.addEventListener("click", () => {
@@ -234,15 +310,15 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(".nav-item")) 
 }
 
 byId("start-node").addEventListener("click", () => perform(async () => {
-  processSnapshot = await startServer();
+  processSnapshot = await startServer(current);
   renderProcess();
 }, "Node start requested. Manifest verification may take several minutes."));
 byId("stop-node").addEventListener("click", () => perform(async () => {
-  processSnapshot = await stopServer();
+  processSnapshot = await stopServer(current);
   renderProcess();
 }, "Node stopped."));
 byId("restart-node").addEventListener("click", () => perform(async () => {
-  processSnapshot = await restartServer();
+  processSnapshot = await restartServer(current);
   renderProcess();
 }, "Node restart requested with the saved configuration."));
 
@@ -252,59 +328,55 @@ byId("browse-bundle").addEventListener("click", () => perform(async () => {
 }, "Bundle selection updated."));
 byId("import-bundle").addEventListener("click", () => perform(async () => {
   const path = byId<HTMLInputElement>("bundle-path").value;
-  applyConfig(await importBundle(path));
+  applyConfig(await importBundle(current, path));
 }, "Bundle imported. Review Serve, then start the node."));
 
 byId("save-serve").addEventListener("click", () => perform(async () => {
-  await saveSettings(settingsFromServeForm());
-  applyConfig(await saveCatalog(selectedDatabases(draft, selected)));
+  await saveSettings(current, settingsFromServeForm());
+  applyConfig(await saveCatalog(current, selectedDatabases(draft, selected)));
 }, "Node configuration saved. Restart to apply it."));
 byId("save-settings").addEventListener("click", () => perform(async () => {
   if (!config) return;
-  applyConfig(await saveSettings({
-    ...config.settings,
+  applyConfig(await saveSettings(current, {
+    ...withService(config.settings, {
+      ...currentService(),
+      server_binary: byId<HTMLInputElement>("settings-server-binary").value || null,
+    }),
     data_dir: byId<HTMLInputElement>("settings-data-dir").value,
-    server_binary: byId<HTMLInputElement>("settings-server-binary").value || null,
     close_to_tray: byId<HTMLInputElement>("settings-close-tray").checked,
   }));
 }, "Settings saved."));
 byId("save-raw-settings").addEventListener("click", () => perform(async () => {
-  applyConfig(await saveRawSettings(byId<HTMLTextAreaElement>("raw-settings").value));
+  applyConfig(await saveRawSettings(current, byId<HTMLTextAreaElement>("raw-settings").value));
 }, "node.toml saved."));
 byId("save-raw-catalog").addEventListener("click", () => perform(async () => {
-  applyConfig(await saveRawCatalog(byId<HTMLTextAreaElement>("raw-catalog").value));
+  applyConfig(await saveRawCatalog(current, byId<HTMLTextAreaElement>("raw-catalog").value));
 }, "databases.toml saved."));
 
 byId("probe-health").addEventListener("click", () => perform(async () => {
   const output = byId("health-result");
   output.textContent = "Probing…";
-  const report = await probeEndpoint(byId<HTMLInputElement>("health-endpoint").value);
+  const report = await probeEndpoint(current, byId<HTMLInputElement>("health-endpoint").value);
   output.textContent = JSON.stringify(report, null, 2);
 }, "Protocol probe completed."));
 byId("health-endpoint").addEventListener("input", () => { healthDirty = true; });
 byId("refresh-logs").addEventListener("click", () => perform(async () => {
-  logLines = await readLogs();
-  byId("logs-output").textContent = logLines.join("\n") || "No logs yet.";
+  logLines = await readLogs(current);
+  showLogs();
 }, "Logs refreshed."));
 
+// Every service's process reports here; only the one on screen is shown.
 await listen<ProcessSnapshot>("server-status", (event) => {
+  if (event.payload.service !== current) return;
   processSnapshot = event.payload;
   renderProcess();
 });
-await listen<string>("server-log", (event) => {
-  logLines.push(event.payload);
+await listen<LogLine>("server-log", (event) => {
+  if (event.payload.service !== current) return;
+  logLines.push(event.payload.line);
   if (logLines.length > 1000) logLines.shift();
-  const output = byId("logs-output");
-  output.textContent = logLines.join("\n");
-  output.scrollTop = output.scrollHeight;
+  showLogs();
 });
 
-await perform(async () => {
-  const [nextConfig, nextProcess, nextLogs] = await Promise.all([getConfig(), getProcessState(), readLogs()]);
-  applyConfig(nextConfig);
-  processSnapshot = nextProcess;
-  logLines = nextLogs;
-  byId("logs-output").textContent = logLines.join("\n") || "No logs yet.";
-  renderProcess();
-}, "Node configuration loaded.");
+await perform(() => showService(current), "Node configuration loaded.");
 window.setInterval(refreshProcess, 2_000);

@@ -14,9 +14,9 @@ export interface ServerConfig {
   database: DatabaseConfig[];
 }
 
-export interface NodeSettings {
-  schema_version: number;
-  data_dir: string;
+/** One managed server process. */
+export interface ServiceSettings {
+  name: string;
   active_catalog: string | null;
   server_binary: string | null;
   bind_address: string;
@@ -25,12 +25,21 @@ export interface NodeSettings {
   serve_queries: boolean;
   serve_hints: boolean;
   extra_args: string[];
-  close_to_tray: boolean;
 }
 
+/** node.toml. */
+export interface DesktopSettings {
+  schema_version: number;
+  data_dir: string;
+  close_to_tray: boolean;
+  service: ServiceSettings[];
+}
+
+/** The settings, and what is derived from them for `service`. */
 export interface ConfigSnapshot {
-  settings: NodeSettings;
+  settings: DesktopSettings;
   raw_settings: string;
+  service: string;
   catalog: ServerConfig | null;
   available_catalog: ServerConfig | null;
   raw_catalog: string;
@@ -40,12 +49,18 @@ export interface ConfigSnapshot {
 export type ProcessStatus = "stopped" | "starting" | "running" | "stopping" | "failed";
 
 export interface ProcessSnapshot {
+  service: string;
   status: ProcessStatus;
   pid: number | null;
   exit_code: number | null;
   last_error: string | null;
   endpoint: string;
   active_catalog: string | null;
+}
+
+export interface LogLine {
+  service: string;
+  line: string;
 }
 
 export interface HealthReport {
@@ -68,15 +83,18 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   }
 }
 
-export const getConfig = () => call<ConfigSnapshot>("get_config");
-export const importBundle = (path: string) => call<ConfigSnapshot>("import_bundle", { path });
-export const saveSettings = (settings: NodeSettings) => call<ConfigSnapshot>("save_settings", { settings });
-export const saveRawSettings = (raw: string) => call<ConfigSnapshot>("save_raw_settings", { raw });
-export const saveCatalog = (catalog: ServerConfig) => call<ConfigSnapshot>("save_catalog", { catalog });
-export const saveRawCatalog = (raw: string) => call<ConfigSnapshot>("save_raw_catalog", { raw });
-export const getProcessState = () => call<ProcessSnapshot>("get_process_state");
-export const startServer = () => call<ProcessSnapshot>("start_server");
-export const stopServer = () => call<ProcessSnapshot>("stop_server");
-export const restartServer = () => call<ProcessSnapshot>("restart_server");
-export const readLogs = () => call<string[]>("read_logs");
-export const probeEndpoint = (endpoint: string) => call<HealthReport>("probe_endpoint", { endpoint: endpoint || null });
+export const getConfig = (service: string) => call<ConfigSnapshot>("get_config", { service });
+export const importBundle = (service: string, path: string) => call<ConfigSnapshot>("import_bundle", { service, path });
+export const saveSettings = (service: string, settings: DesktopSettings) =>
+  call<ConfigSnapshot>("save_settings", { service, settings });
+export const saveRawSettings = (service: string, raw: string) => call<ConfigSnapshot>("save_raw_settings", { service, raw });
+export const saveCatalog = (service: string, catalog: ServerConfig) =>
+  call<ConfigSnapshot>("save_catalog", { service, catalog });
+export const saveRawCatalog = (service: string, raw: string) => call<ConfigSnapshot>("save_raw_catalog", { service, raw });
+export const getProcessState = (service: string) => call<ProcessSnapshot>("get_process_state", { service });
+export const startServer = (service: string) => call<ProcessSnapshot>("start_server", { service });
+export const stopServer = (service: string) => call<ProcessSnapshot>("stop_server", { service });
+export const restartServer = (service: string) => call<ProcessSnapshot>("restart_server", { service });
+export const readLogs = (service: string) => call<string[]>("read_logs", { service });
+export const probeEndpoint = (service: string, endpoint: string) =>
+  call<HealthReport>("probe_endpoint", { service, endpoint: endpoint || null });

@@ -4,8 +4,6 @@ pub mod ipc;
 pub mod process;
 
 use ipc::DesktopState;
-use process::ProcessManager;
-use std::sync::Arc;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -19,11 +17,7 @@ pub fn run() {
             let config_dir = app.path().app_config_dir()?;
             let data_dir = app.path().app_data_dir()?.join("data");
             let config = config::ConfigStore::load(config_dir, data_dir)?;
-            let process = Arc::new(ProcessManager::new(
-                app.handle().clone(),
-                &config.settings(),
-            ));
-            app.manage(DesktopState { config, process });
+            app.manage(DesktopState::new(config));
             setup_tray(app.handle())?;
             setup_close_to_tray(app.handle())?;
             Ok(())
@@ -48,7 +42,7 @@ pub fn run() {
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Show BitcoinPIR Node", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit and Stop Node", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit and Stop Services", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
     TrayIconBuilder::new()
         .title("BPIR")
@@ -59,10 +53,12 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
             "quit" => {
-                let process = app.state::<DesktopState>().process.clone();
+                let processes = app.state::<DesktopState>().all_processes();
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = process.stop().await;
+                    for process in processes {
+                        let _ = process.stop().await;
+                    }
                     app.exit(0);
                 });
             }

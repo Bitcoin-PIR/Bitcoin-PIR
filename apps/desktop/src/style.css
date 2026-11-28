@@ -108,3 +108,5 @@ p { color: var(--muted); margin: 0; font-size: 12px; line-height: 1.55; }
   .database-path { display: none; }
   .database-row .db-height { display: none; }
 }
+.service-bar { display: flex; align-items: center; gap: 8px; }
+.service-bar input { width: 120px; }
