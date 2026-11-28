@@ -1,4 +1,5 @@
 use crate::cli::ServerRole;
+use crate::front::{Engines, Frame, Front};
 use crate::harmony_hints::harmony_batch_response;
 use crate::onion::{OnionPirInfo, OnionPirMerkleInfo, PirCommand};
 #[cfg(feature = "cuckoo-oram")]
@@ -9,11 +10,13 @@ use libdpf::DpfKey;
 use pir_core::params;
 use runtime::hint_pool;
 use runtime::protocol::*;
-use runtime::table::{DatabaseType, MappedDatabase, MappedSubTable, ServerState};
+use runtime::table::{MappedDatabase, MappedSubTable};
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
 
 // ─── Server state ───────────────────────────────────────────────────────────
 
@@ -54,8 +57,8 @@ pub(crate) const V2_HALF_PENDING_TTL_SECS: u64 = 30;
 pub(crate) struct UnifiedServerData {
     /// Shares one table scan among concurrent DPF queries.
     pub(crate) dpf_scans: crate::scan_batch::ScanBatcher,
-    pub(crate) state: ServerState,
-    pub(crate) role: ServerRole,
+    /// The shared half; `Deref` exposes its fields (`state`, `access`, …).
+    pub(crate) front: Front,
     /// OnionPIR worker channels indexed by db_id.
     /// Each entry is `None` if that DB has no OnionPIR data (or if secondary role).
     /// Length matches `state.databases.len()`.
@@ -68,14 +71,6 @@ pub(crate) struct UnifiedServerData {
     /// `merkle_onion_*` sibling / root / tree-top files on disk).
     /// Length matches `state.databases.len()`.
     pub(crate) onionpir_merkle: Vec<Option<OnionPirMerkleInfo>>,
-    /// Long-lived X25519 keypair for the inner encrypted channel
-    /// (cloudflared-blind WSS frames). Generated inside the SEV-SNP
-    /// guest at startup; the public half is committed to REPORT_DATA
-    /// via `pir_core::attest::build_report_data` (V2). The secret half
-    /// is consumed by per-connection handshakes via
-    /// `channel_keypair.new_handshake()` in the dispatch loop's
-    /// REQ_HANDSHAKE branch.
-    pub(crate) channel_keypair: pir_runtime_core::channel::ChannelKeypair,
     /// Pre-computed HarmonyPIR V2 hint pools indexed by exact database ID.
     /// Empty when `--pool-size=0`.
     pub(crate) hint_pools: BTreeMap<u8, hint_pool::HintPool>,
@@ -96,55 +91,48 @@ pub(crate) struct UnifiedServerData {
     /// any moment), so lock contention is negligible vs the network
     /// IO it gates.
     pub(crate) v2_half_pending: Arc<tokio::sync::Mutex<HashMap<[u8; 16], V2HalfPending>>>,
-    /// Gas table derived from the loaded databases plus the hourly meter
-    /// (docs/CREDITS.md). Always present; informational until an issuer is
-    /// configured.
-    pub(crate) credit_meter: crate::credit_meter::CreditMeterV1,
-    /// Issuer client (`--credit-issuer-url`); `None` keeps
-    /// `REQ_CREDIT_PRESENT` refused. What each backend charges is `access`.
-    pub(crate) credits: Option<crate::credit_issuer::CreditsV1>,
-    /// What each backend charges, and the best-effort free lanes
-    /// (docs/CREDITS.md "Access policy").
-    pub(crate) access: crate::access_gate::AccessGateV1,
-    /// Operator-issued API keys (`--api-key-file`); `None` keeps
-    /// `REQ_API_KEY` refused (docs/CREDITS.md "API keys").
-    pub(crate) api_keys: Option<crate::api_keys::ApiKeysV1>,
-    /// Whether this server accepts `REQ_HARMONY_HINTS` /
-    /// `REQ_HARMONY_HINTS_V2` opcodes (set via `--serve-hints`).
-    /// Mirrors `CliArgs::serve_hints`. Gated in the dispatch loop.
-    pub(crate) serve_hints: bool,
-    /// Whether this server accepts PIR query opcodes (DPF + OnionPIR +
-    /// HarmonyPIR query phase). Mirrors `CliArgs::serve_queries`.
-    pub(crate) serve_queries: bool,
-    /// Direct ORAM only (`--oram-only`): the databases carry no table data,
-    /// so every other query request is refused. Mirrors `CliArgs::oram_only`.
-    pub(crate) oram_only: bool,
 }
 
-/// The per-database roots this server attests and announces, in db_id
-/// order. An ORAM-only server holds none of the table files its manifests
-/// list, so it attests `oram_only_manifest_root` of each manifest root
-/// instead of the root itself. A database without a manifest attests zeros.
-pub(crate) fn attested_manifest_roots(
-    databases: &[runtime::table::MappedDatabase],
-    oram_only: bool,
-) -> Vec<[u8; 32]> {
-    databases
-        .iter()
-        .map(|db| match db.manifest_root {
-            Some(root) if oram_only => pir_core::attest::oram_only_manifest_root(&root),
-            Some(root) => root,
-            None => [0u8; 32],
-        })
-        .collect()
+impl std::ops::Deref for UnifiedServerData {
+    type Target = Front;
+    fn deref(&self) -> &Front {
+        &self.front
+    }
+}
+
+impl Engines for UnifiedServerData {
+    fn front(&self) -> &Front {
+        &self.front
+    }
+
+    fn info_json(&self) -> String {
+        self.server_info_json()
+    }
+
+    fn listening_lines(&self) -> Vec<String> {
+        vec![format!(
+            "OnionPIR: {}",
+            if self.has_any_onionpir() {
+                "enabled"
+            } else if self.role == ServerRole::Secondary {
+                "disabled (secondary role never loads OnionPIR)"
+            } else {
+                "disabled (no onion_*.bin files in any DB dir)"
+            }
+        )]
+    }
+
+    fn handle<S>(self: Arc<Self>, frame: Frame<'_, S>) -> impl Future<Output = ()> + Send
+    where
+        S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
+            + Unpin
+            + Send,
+    {
+        crate::dispatch::handle_variant(self, frame)
+    }
 }
 
 impl UnifiedServerData {
-    /// Main UTXO database (db_id=0). Always present.
-    pub(crate) fn main_db(&self) -> &MappedDatabase {
-        self.state.get_db(0).expect("main database must be loaded")
-    }
-
     /// Whether ANY database has OnionPIR data loaded (used as a request guard).
     pub(crate) fn has_any_onionpir(&self) -> bool {
         self.onionpir_txs.iter().any(|t| t.is_some())
@@ -240,19 +228,6 @@ impl UnifiedServerData {
             hex(&pir_core::merkle::sha256(tops)),
             tops.len(),
         ));
-    }
-
-    pub(crate) fn server_info(&self) -> ServerInfo {
-        ServerInfo {
-            index_bins_per_table: self.main_db().index.bins_per_table as u32,
-            chunk_bins_per_table: self.main_db().chunk.bins_per_table as u32,
-            index_k: self.main_db().index.params.k as u8,
-            chunk_k: self.main_db().chunk.params.k as u8,
-            tag_seed: self.main_db().index.tag_seed,
-            index_master_seed: self.main_db().index.master_seed,
-            chunk_master_seed: self.main_db().chunk.master_seed,
-            anchor: self.main_db().index.anchor,
-        }
     }
 
     /// Build a JSON server info string covering all protocols.
@@ -357,51 +332,6 @@ impl UnifiedServerData {
         ));
         json.push('}');
         json
-    }
-
-    /// Encode a JSON info response as a length-prefixed binary message.
-    pub(crate) fn encode_info_json_response(&self, variant: u8) -> Vec<u8> {
-        let json = self.server_info_json();
-        let json_bytes = json.as_bytes();
-        // Wire: [4B length LE][1B variant][json bytes]
-        let payload_len = 1 + json_bytes.len();
-        let mut msg = Vec::with_capacity(4 + payload_len);
-        msg.extend_from_slice(&(payload_len as u32).to_le_bytes());
-        msg.push(variant);
-        msg.extend_from_slice(json_bytes);
-        msg
-    }
-
-    pub(crate) fn build_catalog(&self) -> DatabaseCatalog {
-        DatabaseCatalog {
-            databases: self
-                .state
-                .databases
-                .iter()
-                .enumerate()
-                .map(|(i, db)| DatabaseCatalogEntry {
-                    db_id: i as u8,
-                    db_type: match db.descriptor.db_type {
-                        DatabaseType::Full => 0,
-                        DatabaseType::Delta => 1,
-                    },
-                    name: db.descriptor.name.clone(),
-                    base_height: db.descriptor.base_height,
-                    height: db.descriptor.height,
-                    index_bins_per_table: db.index.bins_per_table as u32,
-                    chunk_bins_per_table: db.chunk.bins_per_table as u32,
-                    index_k: db.index.params.k as u8,
-                    chunk_k: db.chunk.params.k as u8,
-                    tag_seed: db.index.tag_seed,
-                    dpf_n_index: params::compute_dpf_n(db.index.bins_per_table),
-                    dpf_n_chunk: params::compute_dpf_n(db.chunk.bins_per_table),
-                    has_bucket_merkle: db.has_bucket_merkle(),
-                    index_master_seed: db.index.master_seed,
-                    chunk_master_seed: db.chunk.master_seed,
-                    anchor: db.index.anchor,
-                })
-                .collect(),
-        }
     }
 
     /// DPF keys of a batch query, `keys[g]` for each group the table has.

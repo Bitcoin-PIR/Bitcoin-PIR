@@ -9,5 +9,6 @@ pub mod db_proof;
 pub mod eval;
 pub mod identity;
 pub mod manifest;
+pub mod onionpir;
 pub mod protocol;
 pub mod table;

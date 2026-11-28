@@ -13,13 +13,13 @@ use std::fmt;
 /// Presentations the issuer rejected before the server closes the
 /// connection: a client that keeps sending bad tokens costs the issuer a
 /// verification each time.
-pub(crate) const MAX_PRESENTATION_FAILURES_PER_CONNECTION: u32 = 3;
+pub const MAX_PRESENTATION_FAILURES_PER_CONNECTION: u32 = 3;
 
 /// A metered frame the balance cannot cover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GasRefusal {
-    pub(crate) needed: u64,
-    pub(crate) balance: i64,
+pub struct GasRefusal {
+    pub needed: u64,
+    pub balance: i64,
 }
 
 impl fmt::Display for GasRefusal {
@@ -33,7 +33,7 @@ impl fmt::Display for GasRefusal {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct GasBalanceV1 {
+pub struct GasBalanceV1 {
     gas: i64,
     presentation_failures: u32,
     /// Label of the operator-issued API key this connection presented; its
@@ -42,7 +42,7 @@ pub(crate) struct GasBalanceV1 {
 }
 
 impl GasBalanceV1 {
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             gas: 0,
             presentation_failures: 0,
@@ -51,12 +51,12 @@ impl GasBalanceV1 {
     }
 
     #[cfg(test)]
-    pub(crate) fn gas(&self) -> i64 {
+    pub fn gas(&self) -> i64 {
         self.gas
     }
 
     /// Adds the gas a presentation bought; returns the new balance.
-    pub(crate) fn top_up(&mut self, gas_added: u64) -> i64 {
+    pub fn top_up(&mut self, gas_added: u64) -> i64 {
         let added = i64::try_from(gas_added).unwrap_or(i64::MAX);
         self.gas = self.gas.saturating_add(added);
         self.gas
@@ -64,14 +64,14 @@ impl GasBalanceV1 {
 
     /// Whether the balance covers `frame_gas` right now (a best-effort
     /// backend then charges the frame and serves it first).
-    pub(crate) fn covers(&self, frame_gas: u64) -> bool {
+    pub fn covers(&self, frame_gas: u64) -> bool {
         i64::try_from(frame_gas).is_ok_and(|needed| self.gas >= needed)
     }
 
     /// Charges a metered frame's work plus base fee, or refuses it (nothing
     /// charged) when the balance does not cover it. A negative balance left
     /// by an earlier egress charge must be covered too.
-    pub(crate) fn admit(&mut self, frame_gas: u64) -> Result<i64, GasRefusal> {
+    pub fn admit(&mut self, frame_gas: u64) -> Result<i64, GasRefusal> {
         let needed = i64::try_from(frame_gas).unwrap_or(i64::MAX);
         if self.gas < needed {
             return Err(GasRefusal {
@@ -84,25 +84,25 @@ impl GasBalanceV1 {
     }
 
     /// Charges the response bytes of an admitted frame; may go negative.
-    pub(crate) fn charge_egress(&mut self, egress_gas: u64) -> i64 {
+    pub fn charge_egress(&mut self, egress_gas: u64) -> i64 {
         let charge = i64::try_from(egress_gas).unwrap_or(i64::MAX);
         self.gas = self.gas.saturating_sub(charge);
         self.gas
     }
 
-    pub(crate) fn note_presentation_failure(&mut self) {
+    pub fn note_presentation_failure(&mut self) {
         self.presentation_failures = self.presentation_failures.saturating_add(1);
     }
 
-    pub(crate) fn presentation_failures(&self) -> u32 {
+    pub fn presentation_failures(&self) -> u32 {
         self.presentation_failures
     }
 
-    pub(crate) fn accept_api_key(&mut self, label: &str) {
+    pub fn accept_api_key(&mut self, label: &str) {
         self.api_key = Some(label.to_owned());
     }
 
-    pub(crate) fn api_key(&self) -> Option<&str> {
+    pub fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref()
     }
 }

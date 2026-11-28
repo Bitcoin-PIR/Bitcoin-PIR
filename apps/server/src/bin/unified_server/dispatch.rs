@@ -1,3 +1,4 @@
+use crate::front::Frame;
 use crate::harmony_hints::*;
 use crate::io::*;
 use crate::onion::PirCommand;
@@ -31,245 +32,28 @@ where
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn handle_variant<S>(
-    payload: &[u8],
-    sink: &mut S,
-    channel_session: &mut Option<pir_runtime_core::channel::Session>,
-    server: Arc<UnifiedServerData>,
-    request_was_encrypted: bool,
-    role_name: &str,
-    client_id: u64,
-    peer: std::net::SocketAddr,
-    gas_balance: &mut crate::credit_gate::GasBalanceV1,
-    client_supports_chunks: bool,
-    free_pool: Option<Arc<rayon::ThreadPool>>,
-) where
-    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+/// Every request the shared front does not answer: the engines' requests,
+/// and an error for a variant none of them serves.
+pub(crate) async fn handle_variant<S>(server: Arc<UnifiedServerData>, frame: Frame<'_, S>)
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin + Send,
 {
+    let Frame {
+        payload,
+        sink,
+        channel_session,
+        request_was_encrypted,
+        role_name,
+        client_id,
+        peer,
+        gas_balance: _,
+        client_supports_chunks,
+        free_pool,
+    } = frame;
     let variant = payload[0];
     let body = &payload[1..];
     // Route by variant byte
     match variant {
-                    // ── Shared: info / ping ──────────────────────────────
-                    REQ_PING => {
-                        let _ = send_resp(sink, channel_session.as_mut(), Response::Pong.encode()).await;
-                    }
-                    REQ_GET_INFO => {
-                        let _ = send_resp(sink, channel_session.as_mut(), Response::Info(server.server_info()).encode()).await;
-                    }
-                    0x03 /* REQ_GET_INFO_JSON */ => {
-                        let _ = send_resp(sink, channel_session.as_mut(), server.encode_info_json_response(0x03)).await;
-                    }
-                    REQ_GET_DB_CATALOG => {
-                        let _ = send_resp(sink, channel_session.as_mut(), Response::DbCatalog(server.build_catalog()).encode()).await;
-                    }
-                    REQ_GET_DB_PROOF => {
-                        if body.len() != 1 {
-                            let resp = Response::Error(
-                                "malformed REQ_GET_DB_PROOF: expected one db_id byte".into(),
-                            );
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                            return;
-                        }
-                        let db_id = body[0];
-                        let resp = match server
-                            .state
-                            .get_db(db_id)
-                            .and_then(|db| db.db_proof.as_ref())
-                        {
-                            Some(bundle) => Response::DbProof(bundle.clone()),
-                            None => Response::Error(format!(
-                                "db proof not configured for db_id {}",
-                                db_id
-                            )),
-                        };
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    }
-                    REQ_GET_DB_PROOF_V2 => {
-                        if body.len() != 1 {
-                            let resp = Response::Error(
-                                "malformed REQ_GET_DB_PROOF_V2: expected one db_id byte".into(),
-                            );
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                            return;
-                        }
-                        let db_id = body[0];
-                        let resp = match server
-                            .state
-                            .get_db(db_id)
-                            .and_then(|db| db.db_proof_v2.as_ref())
-                        {
-                            Some(bundle) => Response::DbProofV2(bundle.clone()),
-                            None => Response::Error(format!(
-                                "db proof v2 not configured for db_id {}",
-                                db_id
-                            )),
-                        };
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    }
-                    REQ_CREDIT_PRESENT => {
-                        // Wire format: [1B variant=0x12][kind][len u32][payload]
-                        // (docs/CREDITS.md). Bearer material: encrypted channel only.
-                        let resp = if !request_was_encrypted {
-                            Response::Error(
-                                "REQ_CREDIT_PRESENT must be sent inside the encrypted channel".into(),
-                            )
-                        } else {
-                            match Request::decode(payload) {
-                                Ok(Request::CreditPresent { kind, payload: presented }) => {
-                                    match server.credits.as_ref() {
-                                        None => Response::Error(
-                                            "credits not enabled on this server (no issuer configured)".into(),
-                                        ),
-                                        Some(credits) => {
-                                            match crate::credit_issuer::validate_presentation(kind, &presented) {
-                                                Err(message) => {
-                                                    gas_balance.note_presentation_failure();
-                                                    Response::Error(message)
-                                                }
-                                                Ok(()) => match credits.issuer.redeem(&[(kind, presented)]).await {
-                                                    Ok(answer) => {
-                                                        let balance = gas_balance.top_up(answer.gas_added);
-                                                        Response::CreditOk {
-                                                            gas_added: answer.gas_added,
-                                                            gas_balance: balance,
-                                                        }
-                                                    }
-                                                    Err(message) => {
-                                                        gas_balance.note_presentation_failure();
-                                                        Response::Error(message)
-                                                    }
-                                                },
-                                            }
-                                        }
-                                    }
-                                }
-                                Ok(_) => Response::Error("malformed REQ_CREDIT_PRESENT".into()),
-                                Err(error) => {
-                                    Response::Error(format!("malformed REQ_CREDIT_PRESENT: {error}"))
-                                }
-                            }
-                        };
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    }
-                    REQ_API_KEY => {
-                        // Bearer material: encrypted channel only
-                        // (docs/CREDITS.md "API keys"). A rejected key counts
-                        // as a rejected presentation.
-                        let resp = if !request_was_encrypted {
-                            Response::Error(
-                                "REQ_API_KEY must be sent inside the encrypted channel".into(),
-                            )
-                        } else {
-                            match (server.api_keys.as_ref(), Request::decode(payload)) {
-                                (None, _) => Response::Error(
-                                    "API keys are not enabled on this server (no --api-key-file)".into(),
-                                ),
-                                (Some(keys), Ok(Request::ApiKey { key })) => match keys.label(&key) {
-                                    Some(label) => {
-                                        gas_balance.accept_api_key(label);
-                                        Response::ApiKeyOk
-                                    }
-                                    None => {
-                                        gas_balance.note_presentation_failure();
-                                        Response::Error("unknown API key".into())
-                                    }
-                                },
-                                (Some(_), Ok(_)) => Response::Error("malformed REQ_API_KEY".into()),
-                                (Some(_), Err(error)) => {
-                                    Response::Error(format!("malformed REQ_API_KEY: {error}"))
-                                }
-                            }
-                        };
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    }
-                    REQ_ATTEST => {
-                        if let Ok(Request::Attest { nonce }) = Request::decode(payload) {
-                            let s = Arc::clone(&server);
-                            let resp = tokio::task::spawn_blocking(move || {
-                                use pir_runtime_core::attest;
-                                let manifest_roots =
-                                    crate::state::attested_manifest_roots(&s.state.databases, s.oram_only);
-                                let binary_sha256 = attest::self_exe_sha256();
-                                let server_static_pub = s.state.server_static_pub;
-                                let git_rev = attest::GIT_REV;
-                                let report_data = attest::build_report_data(
-                                    nonce,
-                                    &manifest_roots,
-                                    binary_sha256,
-                                    server_static_pub,
-                                    git_rev,
-                                );
-                                let sev_snp_report = attest::fetch_report(report_data)
-                                    .ok().flatten().unwrap_or_default();
-                                Response::Attest(pir_runtime_core::protocol::AttestResult {
-                                    sev_snp_report,
-                                    manifest_roots,
-                                    binary_sha256,
-                                    server_static_pub,
-                                    git_rev: git_rev.to_string(),
-                                    ark_pem: s.state.ark_pem.clone(),
-                                    ask_pem: s.state.ask_pem.clone(),
-                                    vcek_pem: s.state.vcek_pem.clone(),
-                                })
-                            }).await.unwrap();
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                        }
-                    }
-                    REQ_ANNOUNCE => {
-                        // Operator-signed identity bundle, built at startup
-                        // into `ServerState.announcement_bundle` when the
-                        // --identity-* flags are set. `None` means the server
-                        // lacks an identity key / operator cert.
-                        let resp = build_announce_response(&server.state.announcement_bundle);
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    }
-                    REQ_HANDSHAKE => {
-                        // Encrypted-channel handshake. The reply MUST go out
-                        // in cleartext — the client doesn't have the session
-                        // key until it processes RESP_HANDSHAKE. So we mint
-                        // the Session AFTER the send, and the next inbound
-                        // frame the client sends will be encrypted.
-                        if channel_session.is_some() {
-                            let err = Response::Error(
-                                "secure channel is already established on this connection".into(),
-                            );
-                            let _ = send_resp(
-                                sink,
-                                channel_session.as_mut(),
-                                err.encode(),
-                            )
-                            .await;
-                            return;
-                        }
-                        if let Ok(Request::Handshake { client_eph_pub, nonce }) = Request::decode(payload) {
-                            let server_hs = server.channel_keypair.new_handshake();
-                            let server_eph_pub = server_hs.server_eph_pub();
-                            let new_session = server_hs.complete_handshake(&client_eph_pub, &nonce);
-                            let resp = Response::Handshake(
-                                pir_runtime_core::protocol::HandshakeResult { server_eph_pub },
-                            );
-                            // Cleartext send (force `None` so send_resp doesn't seal).
-                            if let Err(error) = send_resp(sink, None, resp.encode()).await {
-                                unsafe_debug_log!(
-                                    "[{}] handshake response send failed: {}",
-                                    peer,
-                                    error
-                                );
-                                return;
-                            }
-                            // Now switch the connection into encrypted mode for
-                            // all subsequent client→server and server→client
-                            // frames.
-                            *channel_session = Some(new_session);
-                        } else {
-                            let err = Response::Error(
-                                "malformed REQ_HANDSHAKE (expected client_eph_pub:32 + nonce:32)".into(),
-                            );
-                            let _ = send_resp(sink, channel_session.as_mut(), err.encode()).await;
-                        }
-                    }
                     // ── DPF batch queries (both roles) ──────────────────
                     REQ_INDEX_BATCH => {
                         if let Ok(Request::IndexBatch(q)) = Request::decode(payload) {

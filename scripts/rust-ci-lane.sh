@@ -24,8 +24,9 @@ case "$lane" in
     cargo clippy --timings --locked --all-targets --no-deps -p pir-core -p pir-credit -p pir-directory-nostr -p bitcoinpir-directory-relay -p bpir-admin -- -D warnings
     ;;
   runtime-default-security)
-    cargo check --timings --locked -p runtime --bin unified_server; cargo test --locked -p runtime --lib hint_pool; cargo test --locked -p runtime --bin unified_server
+    cargo check --timings --locked -p runtime --bin unified_server; cargo test --locked -p runtime --lib hint_pool; cargo test --locked -p runtime --bin unified_server; cargo test --locked -p pir-server-common
     cargo clippy --locked -p runtime --bin unified_server --no-deps -- -D warnings
+    cargo clippy --locked --all-targets -p pir-server-common --no-deps -- -D warnings
     cargo clippy --locked -p runtime --features test-only-unsafe-query-logging --bin unified_server --no-deps -- -D warnings
     ;;
   runtime-features)

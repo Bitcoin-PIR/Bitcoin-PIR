@@ -22,6 +22,7 @@ on:
       - 'apps/server/Cargo.toml'
       - 'apps/server/src/hint_pool.rs'
       - 'apps/server/src/bin/unified_server/**'
+      - 'crates/server/**'
       - '.github/workflows/pir-sdk-integration.yml'
   pull_request:
     branches: [main]
@@ -35,6 +36,7 @@ on:
       - 'apps/server/Cargo.toml'
       - 'apps/server/src/hint_pool.rs'
       - 'apps/server/src/bin/unified_server/**'
+      - 'crates/server/**'
       - '.github/workflows/pir-sdk-integration.yml'
   workflow_dispatch:
   # Daily, 06:17 UTC (off-peak for the servers).

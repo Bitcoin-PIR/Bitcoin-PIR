@@ -9,10 +9,11 @@ a query private are client behaviour, specified in
 
 The code is the source of truth. Each shape names its encoder; line numbers
 are as of this page's last edit, and the function name is the stable handle.
-`protocol.rs` is `crates/protocol/runtime/src/protocol.rs`; `dispatch.rs`,
-`serve.rs`, `io.rs`, `state.rs`, `oram.rs`, `credit_meter.rs` and
-`credit_gate.rs` are in `apps/server/src/bin/unified_server/`; `onionpir.rs`
-and `hint_pool.rs` are in `apps/server/src/`. The Rust SDK
+`protocol.rs` and `onionpir.rs` are in `crates/protocol/runtime/src/`;
+`front.rs`, `serve.rs`, `io.rs`, `credit_meter.rs` and `credit_gate.rs` are
+in `crates/server/common/src/`; `dispatch.rs`, `state.rs` and `oram.rs` are
+in `apps/server/src/bin/unified_server/`; `hint_pool.rs` is in
+`apps/server/src/`. The Rust SDK
 (`crates/sdk/client`) and the web client (`web/src`) keep their own copies of
 the opcodes they send.
 

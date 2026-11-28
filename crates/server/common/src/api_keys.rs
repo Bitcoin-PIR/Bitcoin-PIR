@@ -14,12 +14,12 @@ use std::path::Path;
 const MAX_LABEL_LEN: usize = 64;
 
 #[derive(Debug)]
-pub(crate) struct ApiKeysV1 {
+pub struct ApiKeysV1 {
     labels: BTreeMap<Hash256, String>,
 }
 
 impl ApiKeysV1 {
-    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+    pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("--api-key-file {}: {error}", path.display()))?;
         Self::parse(&text).map_err(|error| format!("--api-key-file {}: {error}", path.display()))
@@ -64,7 +64,7 @@ impl ApiKeysV1 {
     }
 
     /// The label `key` is listed under, if any.
-    pub(crate) fn label(&self, key: &[u8]) -> Option<&str> {
+    pub fn label(&self, key: &[u8]) -> Option<&str> {
         self.labels.get(&sha256(key)).map(String::as_str)
     }
 }
