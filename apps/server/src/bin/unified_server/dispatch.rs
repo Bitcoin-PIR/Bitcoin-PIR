@@ -54,841 +54,899 @@ where
     let body = &payload[1..];
     // Route by variant byte
     match variant {
-                    // ── DPF batch queries (both roles) ──────────────────
-                    REQ_INDEX_BATCH => {
-                        if let Ok(Request::IndexBatch(q)) = Request::decode(payload) {
-                            let s = Arc::clone(&server);
-                            let free = free_pool.is_some();
-                            let resp = spawn_heavy(&free_pool, move || {
-                                let db = match s.state.get_db(q.db_id) {
-                                    Some(db) => db,
-                                    None => return Response::Error(format!("unknown db_id {}", q.db_id)),
-                                };
-                                let t = Instant::now();
-                                let n = q.keys.len();
-                                let (batch, dpf_sum, fetch_sum) = s.process_index_batch(&q, db, free);
-                                let wall = t.elapsed();
-                                unsafe_debug_log!("[index] db={} {} groups {:.2?} | dpf {:.2?} fetch+xor {:.2?}", q.db_id, n, wall, dpf_sum, fetch_sum);
-                                Response::IndexBatch(batch)
-                            }).await.unwrap();
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        // ── DPF batch queries (both roles) ──────────────────
+        REQ_INDEX_BATCH => {
+            if let Ok(Request::IndexBatch(q)) = Request::decode(payload) {
+                let s = Arc::clone(&server);
+                let free = free_pool.is_some();
+                let resp = spawn_heavy(&free_pool, move || {
+                    let db = match s.state.get_db(q.db_id) {
+                        Some(db) => db,
+                        None => return Response::Error(format!("unknown db_id {}", q.db_id)),
+                    };
+                    let t = Instant::now();
+                    let n = q.keys.len();
+                    let (batch, dpf_sum, fetch_sum) = s.process_index_batch(&q, db, free);
+                    let wall = t.elapsed();
+                    unsafe_debug_log!(
+                        "[index] db={} {} groups {:.2?} | dpf {:.2?} fetch+xor {:.2?}",
+                        q.db_id,
+                        n,
+                        wall,
+                        dpf_sum,
+                        fetch_sum
+                    );
+                    Response::IndexBatch(batch)
+                })
+                .await
+                .unwrap();
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+        }
+        REQ_CHUNK_BATCH => {
+            if let Ok(Request::ChunkBatch(q)) = Request::decode(payload) {
+                let s = Arc::clone(&server);
+                let free = free_pool.is_some();
+                let resp = spawn_heavy(&free_pool, move || {
+                    let db = match s.state.get_db(q.db_id) {
+                        Some(db) => db,
+                        None => return Response::Error(format!("unknown db_id {}", q.db_id)),
+                    };
+                    let t = Instant::now();
+                    let n = q.keys.len();
+                    let round = q.round_id;
+                    let (batch, dpf_sum, fetch_sum) = s.process_chunk_batch(&q, db, free);
+                    let wall = t.elapsed();
+                    unsafe_debug_log!(
+                        "[chunk] db={} r{} {} groups {:.2?} | dpf {:.2?} fetch+xor {:.2?}",
+                        q.db_id,
+                        round,
+                        n,
+                        wall,
+                        dpf_sum,
+                        fetch_sum
+                    );
+                    Response::ChunkBatch(batch)
+                })
+                .await
+                .unwrap();
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+        }
+
+        // (0x31 REQ_MERKLE_SIBLING_BATCH / 0x32 REQ_MERKLE_TREE_TOP
+        //  retired — legacy global N-ary tree Merkle. The per-bucket
+        //  bin Merkle arms below are the active scheme.)
+
+        // ── Per-bucket bin Merkle sibling batch queries ──────
+        REQ_BUCKET_MERKLE_SIB_BATCH => {
+            if let Ok(Request::BucketMerkleSibBatch(q)) = Request::decode(payload) {
+                let s = Arc::clone(&server);
+                let free = free_pool.is_some();
+                let resp = spawn_heavy(&free_pool, move || {
+                    let db = match s.state.get_db(q.db_id) {
+                        Some(db) if db.has_bucket_merkle() => db,
+                        _ => {
+                            return Response::Error(format!("db {} has no bucket merkle", q.db_id))
                         }
+                    };
+                    let t = Instant::now();
+                    let n = q.keys.len();
+                    // round_id encodes: table_type * 100 + level
+                    let table_type = q.round_id / 100;
+                    let level = (q.round_id % 100) as usize;
+                    let sib_tables = if table_type == 0 {
+                        &db.bucket_merkle_index_siblings
+                    } else {
+                        &db.bucket_merkle_chunk_siblings
+                    };
+                    if level >= sib_tables.len() {
+                        return Response::Error(format!("bucket merkle: invalid level {}", level));
                     }
-                    REQ_CHUNK_BATCH => {
-                        if let Ok(Request::ChunkBatch(q)) = Request::decode(payload) {
-                            let s = Arc::clone(&server);
-                            let free = free_pool.is_some();
-                            let resp = spawn_heavy(&free_pool, move || {
-                                let db = match s.state.get_db(q.db_id) {
-                                    Some(db) => db,
-                                    None => return Response::Error(format!("unknown db_id {}", q.db_id)),
-                                };
-                                let t = Instant::now();
-                                let n = q.keys.len();
-                                let round = q.round_id;
-                                let (batch, dpf_sum, fetch_sum) = s.process_chunk_batch(&q, db, free);
-                                let wall = t.elapsed();
-                                unsafe_debug_log!("[chunk] db={} r{} {} groups {:.2?} | dpf {:.2?} fetch+xor {:.2?}", q.db_id, round, n, wall, dpf_sum, fetch_sum);
-                                Response::ChunkBatch(batch)
-                            }).await.unwrap();
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                        }
+                    let sib = &sib_tables[level];
+                    let (batch, dpf_sum, fetch_sum) = s.process_generic_batch(&q, sib, free);
+                    let wall = t.elapsed();
+                    unsafe_debug_log!(
+                        "[bkt-merkle-sib] db={} T{} L{} {} groups {:.2?} | dpf {:.2?} fetch {:.2?}",
+                        q.db_id,
+                        table_type,
+                        level,
+                        n,
+                        wall,
+                        dpf_sum,
+                        fetch_sum
+                    );
+                    Response::BucketMerkleSibBatch(batch)
+                })
+                .await
+                .unwrap();
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+        }
+
+        // ── Per-bucket Merkle tree-tops fetch ────────────────
+        REQ_BUCKET_MERKLE_TREE_TOPS => {
+            // Optional db_id byte: payload[1] if present, else 0.
+            let db_id = if payload.len() > 1 { payload[1] } else { 0 };
+            let db = server.state.get_db(db_id);
+            let tops = db.and_then(|d| d.bucket_merkle_tree_tops.as_ref());
+            if let Some(tops) = tops {
+                let payload_len = 1 + tops.len();
+                let mut msg = Vec::with_capacity(4 + payload_len);
+                msg.extend_from_slice(&(payload_len as u32).to_le_bytes());
+                msg.push(RESP_BUCKET_MERKLE_TREE_TOPS);
+                msg.extend_from_slice(tops);
+                // Tree-top blobs for the live main database are
+                // larger than a browser-safe WebSocket frame.
+                // All current SDK transports reassemble the
+                // shared CHUNK_MAGIC envelope, so use it here
+                // unconditionally rather than allowing a large
+                // single-frame write to stall until the
+                // pre-authorization deadline.
+                if let Err(error) =
+                    send_resp_chunked(sink, channel_session.as_mut(), msg, true).await
+                {
+                    unsafe_debug_log!("[{}] bucket Merkle tree-tops send error: {}", peer, error);
+                    return;
+                }
+                unsafe_debug_log!("[bkt-merkle-tops] db={} sent {} bytes", db_id, tops.len());
+            } else {
+                let err = Response::Error(format!("db {} has no bucket merkle tree-tops", db_id));
+                let _ = send_resp(sink, channel_session.as_mut(), err.encode()).await;
+            }
+        }
+
+        // ── HarmonyPIR ────────────────────────────────────────
+        // Hint requests reach here only with `--serve-hints`,
+        // query requests only with `--serve-queries` (the gate
+        // in `serve.rs`); the role does not matter.
+        REQ_HARMONY_GET_INFO => {
+            let _ = send_resp(
+                sink,
+                channel_session.as_mut(),
+                Response::HarmonyInfo(server.server_info()).encode(),
+            )
+            .await;
+        }
+        REQ_HARMONY_HINTS => {
+            if let Ok(Request::HarmonyHints(hint_req)) = Request::decode(payload) {
+                let t_start = Instant::now();
+                let level = hint_req.level;
+                let num = hint_req.group_ids.len();
+                let prp_key: [u8; 16] = hint_req.prp_key;
+                let prp_backend = hint_req.prp_backend;
+                let group_ids = hint_req.group_ids.clone();
+                let db_id = hint_req.db_id;
+                if let Err(msg) = hint_pool::validate_prp_backend(prp_backend) {
+                    let resp = Response::Error(msg);
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+                // Validate backend, db_id, level, and group_ids before
+                // spawning blocking work — all four come off
+                // the wire (S4: an out-of-range group_id or
+                // unknown level previously panicked inside the
+                // rayon pool, aborting the whole server).
+                match server.state.get_db(db_id) {
+                    None => {
+                        let resp = Response::Error(format!("unknown db_id {}", db_id));
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                        return;
                     }
-
-                    // (0x31 REQ_MERKLE_SIBLING_BATCH / 0x32 REQ_MERKLE_TREE_TOP
-                    //  retired — legacy global N-ary tree Merkle. The per-bucket
-                    //  bin Merkle arms below are the active scheme.)
-
-                    // ── Per-bucket bin Merkle sibling batch queries ──────
-                    REQ_BUCKET_MERKLE_SIB_BATCH => {
-                        if let Ok(Request::BucketMerkleSibBatch(q)) = Request::decode(payload) {
-                            let s = Arc::clone(&server);
-                            let free = free_pool.is_some();
-                            let resp = spawn_heavy(&free_pool, move || {
-                                let db = match s.state.get_db(q.db_id) {
-                                    Some(db) if db.has_bucket_merkle() => db,
-                                    _ => return Response::Error(format!("db {} has no bucket merkle", q.db_id)),
-                                };
-                                let t = Instant::now();
-                                let n = q.keys.len();
-                                // round_id encodes: table_type * 100 + level
-                                let table_type = q.round_id / 100;
-                                let level = (q.round_id % 100) as usize;
-                                let sib_tables = if table_type == 0 {
-                                    &db.bucket_merkle_index_siblings
-                                } else {
-                                    &db.bucket_merkle_chunk_siblings
-                                };
-                                if level >= sib_tables.len() {
-                                    return Response::Error(format!("bucket merkle: invalid level {}", level));
-                                }
-                                let sib = &sib_tables[level];
-                                let (batch, dpf_sum, fetch_sum) = s.process_generic_batch(&q, sib, free);
-                                let wall = t.elapsed();
-                                unsafe_debug_log!("[bkt-merkle-sib] db={} T{} L{} {} groups {:.2?} | dpf {:.2?} fetch {:.2?}",
-                                    q.db_id, table_type, level, n, wall, dpf_sum, fetch_sum);
-                                Response::BucketMerkleSibBatch(batch)
-                            }).await.unwrap();
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                        }
-                    }
-
-                    // ── Per-bucket Merkle tree-tops fetch ────────────────
-                    REQ_BUCKET_MERKLE_TREE_TOPS => {
-                        // Optional db_id byte: payload[1] if present, else 0.
-                        let db_id = if payload.len() > 1 { payload[1] } else { 0 };
-                        let db = server.state.get_db(db_id);
-                        let tops = db.and_then(|d| d.bucket_merkle_tree_tops.as_ref());
-                        if let Some(tops) = tops {
-                            let payload_len = 1 + tops.len();
-                            let mut msg = Vec::with_capacity(4 + payload_len);
-                            msg.extend_from_slice(&(payload_len as u32).to_le_bytes());
-                            msg.push(RESP_BUCKET_MERKLE_TREE_TOPS);
-                            msg.extend_from_slice(tops);
-                            // Tree-top blobs for the live main database are
-                            // larger than a browser-safe WebSocket frame.
-                            // All current SDK transports reassemble the
-                            // shared CHUNK_MAGIC envelope, so use it here
-                            // unconditionally rather than allowing a large
-                            // single-frame write to stall until the
-                            // pre-authorization deadline.
-                            if let Err(error) = send_resp_chunked(
-                                sink,
-                                channel_session.as_mut(),
-                                msg,
-                                true,
-                            )
-                            .await
-                            {
-                                unsafe_debug_log!(
-                                    "[{}] bucket Merkle tree-tops send error: {}",
-                                    peer,
-                                    error
-                                );
-                                return;
-                            }
-                            unsafe_debug_log!("[bkt-merkle-tops] db={} sent {} bytes", db_id, tops.len());
-                        } else {
-                            let err = Response::Error(format!("db {} has no bucket merkle tree-tops", db_id));
-                            let _ = send_resp(sink, channel_session.as_mut(), err.encode()).await;
-                        }
-                    }
-
-                    // ── HarmonyPIR ────────────────────────────────────────
-                    // Hint requests reach here only with `--serve-hints`,
-                    // query requests only with `--serve-queries` (the gate
-                    // in `serve.rs`); the role does not matter.
-                    REQ_HARMONY_GET_INFO => {
-                        let _ = send_resp(
-                            sink,
-                            channel_session.as_mut(),
-                            Response::HarmonyInfo(server.server_info()).encode(),
-                        ).await;
-                    }
-                    REQ_HARMONY_HINTS => {
-                        if let Ok(Request::HarmonyHints(hint_req)) = Request::decode(payload) {
-                            let t_start = Instant::now();
-                            let level = hint_req.level;
-                            let num = hint_req.group_ids.len();
-                            let prp_key: [u8; 16] = hint_req.prp_key;
-                            let prp_backend = hint_req.prp_backend;
-                            let group_ids = hint_req.group_ids.clone();
-                            let db_id = hint_req.db_id;
-                            if let Err(msg) = hint_pool::validate_prp_backend(prp_backend) {
-                                let resp = Response::Error(msg);
-                                let _ = send_resp(
-                                    sink,
-                                    channel_session.as_mut(),
-                                    resp.encode(),
-                                )
-                                .await;
-                                return;
-                            }
-                            // Validate backend, db_id, level, and group_ids before
-                            // spawning blocking work — all four come off
-                            // the wire (S4: an out-of-range group_id or
-                            // unknown level previously panicked inside the
-                            // rayon pool, aborting the whole server).
-                            match server.state.get_db(db_id) {
-                                None => {
-                                    let resp = Response::Error(format!("unknown db_id {}", db_id));
-                                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                    return;
-                                }
-                                Some(db) => {
-                                    if let Err(msg) = validate_harmony_hints_request(db, level, &group_ids) {
-                                        let resp = Response::Error(msg);
-                                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                        return;
-                                    }
-                                }
-                            }
-                            let s = Arc::clone(&server);
-
-                            let (tx, mut rx) = tokio::sync::mpsc::channel::<(u8, u32, u32, u32, Vec<u8>)>(4);
-                            spawn_heavy(&free_pool, move || {
-                                let db = s.state.get_db(db_id).expect("db_id checked before spawn");
-                                group_ids.par_iter().for_each_with(tx, |tx, &bid| {
-                                    // Validated above; an Err here would only
-                                    // drop this group's record, not the process.
-                                    if let Ok(result) = compute_hints_for_group(db, &prp_key, prp_backend, level, bid) {
-                                        let _ = tx.blocking_send(result);
-                                    }
-                                });
-                            });
-
-                            // Coalesce per-group records into ~HINT_BATCH_BYTES
-                            // WS messages so the browser sees ~30 onmessage
-                            // events instead of `num` (~155). Each record
-                            // retains its per-record `[4B len][body]`
-                            // framing inside the buffer (sealed
-                            // individually if the channel is active) so
-                            // the client's existing one-record-per-recv()
-                            // contract holds — see `send_resp_batch` and
-                            // `WsConnection::recv` for the demux.
-                            let mut sent = 0;
-                            let mut batches = 0usize;
-                            let mut pending: Vec<Vec<u8>> = Vec::new();
-                            let mut pending_bytes = 0usize;
-                            while let Some((group_id, n, t, m, flat_hints)) = rx.recv().await {
-                                let hint_len = 1 + 1 + 4 + 4 + 4 + flat_hints.len();
-                                let mut record = Vec::with_capacity(4 + hint_len);
-                                record.extend_from_slice(&(hint_len as u32).to_le_bytes());
-                                record.push(RESP_HARMONY_HINTS);
-                                record.push(group_id);
-                                record.extend_from_slice(&n.to_le_bytes());
-                                record.extend_from_slice(&t.to_le_bytes());
-                                record.extend_from_slice(&m.to_le_bytes());
-                                record.extend_from_slice(&flat_hints);
-                                pending_bytes += record.len();
-                                pending.push(record);
-                                if pending_bytes >= HINT_BATCH_BYTES {
-                                    let batch = std::mem::take(&mut pending);
-                                    pending_bytes = 0;
-                                    if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), batch).await {
-                                        unsafe_debug_log!("[{}] Send error: {}", peer, e);
-                                        break;
-                                    }
-                                    batches += 1;
-                                }
-                                sent += 1;
-                            }
-                            if !pending.is_empty() {
-                                if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), pending).await {
-                                    unsafe_debug_log!("[{}] Final-batch send error: {}", peer, e);
-                                } else {
-                                    batches += 1;
-                                }
-                            }
-                            unsafe_debug_log!("[harmony-hint] db={} L{} {}/{} groups in {:.2?} ({} WS batches)",
-                                db_id, level, sent, num, t_start.elapsed(), batches);
-                        }
-                    }
-                    REQ_HARMONY_HINTS_V2 => {
-                        // V2: server generates PRP key, serves pre-computed frames from pool.
-                        let t_start = Instant::now();
-                        let v2_req = match Request::decode(payload) {
-                            Ok(Request::HarmonyHintsV2(h)) => h,
-                            Ok(other) => {
-                                let resp = Response::Error(format!("unexpected request type for V2 hints: {:?}", other));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                            Err(e) => {
-                                let resp = Response::Error(format!("V2 hint request decode error: {}", e));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                        };
-                        let db_id = v2_req.db_id;
-                        if server.state.get_db(db_id).is_none() {
-                            let resp = Response::Error(format!("unknown db_id {}", db_id));
+                    Some(db) => {
+                        if let Err(msg) = validate_harmony_hints_request(db, level, &group_ids) {
+                            let resp = Response::Error(msg);
                             let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
                             return;
                         }
+                    }
+                }
+                let s = Arc::clone(&server);
 
-                        let pool = match server.hint_pools.get(&db_id) {
-                            Some(pool) => pool,
-                            None => {
-                                let resp = Response::Error(
-                                    format!("V2 hints not available for db_id {db_id}")
-                                );
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                        };
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<(u8, u32, u32, u32, Vec<u8>)>(4);
+                spawn_heavy(&free_pool, move || {
+                    let db = s.state.get_db(db_id).expect("db_id checked before spawn");
+                    group_ids.par_iter().for_each_with(tx, |tx, &bid| {
+                        // Validated above; an Err here would only
+                        // drop this group's record, not the process.
+                        if let Ok(result) =
+                            compute_hints_for_group(db, &prp_key, prp_backend, level, bid)
+                        {
+                            let _ = tx.blocking_send(result);
+                        }
+                    });
+                });
 
+                // Coalesce per-group records into ~HINT_BATCH_BYTES
+                // WS messages so the browser sees ~30 onmessage
+                // events instead of `num` (~155). Each record
+                // retains its per-record `[4B len][body]`
+                // framing inside the buffer (sealed
+                // individually if the channel is active) so
+                // the client's existing one-record-per-recv()
+                // contract holds — see `send_resp_batch` and
+                // `WsConnection::recv` for the demux.
+                let mut sent = 0;
+                let mut batches = 0usize;
+                let mut pending: Vec<Vec<u8>> = Vec::new();
+                let mut pending_bytes = 0usize;
+                while let Some((group_id, n, t, m, flat_hints)) = rx.recv().await {
+                    let hint_len = 1 + 1 + 4 + 4 + 4 + flat_hints.len();
+                    let mut record = Vec::with_capacity(4 + hint_len);
+                    record.extend_from_slice(&(hint_len as u32).to_le_bytes());
+                    record.push(RESP_HARMONY_HINTS);
+                    record.push(group_id);
+                    record.extend_from_slice(&n.to_le_bytes());
+                    record.extend_from_slice(&t.to_le_bytes());
+                    record.extend_from_slice(&m.to_le_bytes());
+                    record.extend_from_slice(&flat_hints);
+                    pending_bytes += record.len();
+                    pending.push(record);
+                    if pending_bytes >= HINT_BATCH_BYTES {
+                        let batch = std::mem::take(&mut pending);
+                        pending_bytes = 0;
+                        if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), batch).await
+                        {
+                            unsafe_debug_log!("[{}] Send error: {}", peer, e);
+                            break;
+                        }
+                        batches += 1;
+                    }
+                    sent += 1;
+                }
+                if !pending.is_empty() {
+                    if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), pending).await {
+                        unsafe_debug_log!("[{}] Final-batch send error: {}", peer, e);
+                    } else {
+                        batches += 1;
+                    }
+                }
+                unsafe_debug_log!(
+                    "[harmony-hint] db={} L{} {}/{} groups in {:.2?} ({} WS batches)",
+                    db_id,
+                    level,
+                    sent,
+                    num,
+                    t_start.elapsed(),
+                    batches
+                );
+            }
+        }
+        REQ_HARMONY_HINTS_V2 => {
+            // V2: server generates PRP key, serves pre-computed frames from pool.
+            let t_start = Instant::now();
+            let v2_req = match Request::decode(payload) {
+                Ok(Request::HarmonyHintsV2(h)) => h,
+                Ok(other) => {
+                    let resp = Response::Error(format!(
+                        "unexpected request type for V2 hints: {:?}",
+                        other
+                    ));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+                Err(e) => {
+                    let resp = Response::Error(format!("V2 hint request decode error: {}", e));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+            };
+            let db_id = v2_req.db_id;
+            if server.state.get_db(db_id).is_none() {
+                let resp = Response::Error(format!("unknown db_id {}", db_id));
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                return;
+            }
+
+            let pool = match server.hint_pools.get(&db_id) {
+                Some(pool) => pool,
+                None => {
+                    let resp = Response::Error(format!("V2 hints not available for db_id {db_id}"));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+            };
+
+            let entry = match pool.try_take() {
+                Some(entry) => entry,
+                None => {
+                    let resp = Response::Error("V2 hint pool temporarily empty/unavailable".into());
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+            };
+
+            // 1. Send key preamble as its own (small) WS Binary
+            //    message — keeps the existing wire shape for the
+            //    preamble + makes the client's first recv()
+            //    return just the preamble. (The client picks the
+            //    PRP key out of it before building HarmonyGroup
+            //    instances.)
+            if let Err(e) =
+                send_resp(sink, channel_session.as_mut(), entry.key_preamble.clone()).await
+            {
+                unsafe_debug_log!("[{}] V2 preamble send error: {}", peer, e);
+                return;
+            }
+
+            // 2. Coalesce INDEX + CHUNK frames into
+            //    ~HINT_BATCH_BYTES WS messages. Each record
+            //    retains its per-record `[4B len][body]`
+            //    framing (sealed individually if the channel
+            //    is on) so the client's
+            //    one-record-per-recv() contract holds — see
+            //    `send_resp_batch` + `WsConnection::recv`
+            //    for the demux. A typical pool entry's ~155
+            //    frames now flush as ~10 WS messages
+            //    instead of 155.
+            let mut sent = 0usize;
+            let mut batches = 0usize;
+            let mut pending: Vec<Vec<u8>> = Vec::new();
+            let mut pending_bytes = 0usize;
+            let frame_iter = entry.index_frames.iter().chain(entry.chunk_frames.iter());
+            for frame in frame_iter {
+                pending_bytes += frame.len();
+                pending.push(frame.clone());
+                if pending_bytes >= HINT_BATCH_BYTES {
+                    let batch = std::mem::take(&mut pending);
+                    pending_bytes = 0;
+                    if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), batch).await {
+                        unsafe_debug_log!("[{}] V2 frame batch send error: {}", peer, e);
+                        break;
+                    }
+                    batches += 1;
+                }
+                sent += 1;
+            }
+            if !pending.is_empty() {
+                if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), pending).await {
+                    unsafe_debug_log!("[{}] V2 final-batch send error: {}", peer, e);
+                } else {
+                    batches += 1;
+                }
+            }
+
+            // 3. Terminal sentinel: group_id=0xFF signals
+            //    end-of-stream. Sent as its own (small) message
+            //    so the client's last recv() returns just the
+            //    sentinel, matching the legacy unbatched shape.
+            let terminal_len: u32 = 1 + 1; // variant + group_id
+            let mut terminal = Vec::with_capacity(4 + terminal_len as usize);
+            terminal.extend_from_slice(&terminal_len.to_le_bytes());
+            terminal.push(RESP_HARMONY_HINTS);
+            terminal.push(0xFFu8);
+            let _ = send_resp(sink, channel_session.as_mut(), terminal).await;
+
+            let elapsed = t_start.elapsed();
+            unsafe_debug_log!(
+                "[harmony-hint-v2] db={} {} groups served from pool ({} WS batches) in {:.2?}",
+                db_id,
+                sent,
+                batches,
+                elapsed,
+            );
+        }
+        REQ_HARMONY_HINTS_V2_HALF => {
+            // Half-stream V2: serve INDEX (side=0) or CHUNK
+            // (side=1) frames from a pool entry shared with
+            // a matching session_token request.
+            let t_start = Instant::now();
+            let v2half_req = match Request::decode(payload) {
+                Ok(Request::HarmonyHintsV2Half(h)) => h,
+                Ok(other) => {
+                    let resp = Response::Error(format!(
+                        "unexpected request type for V2 half hints: {:?}",
+                        other
+                    ));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+                Err(e) => {
+                    let resp = Response::Error(format!("V2 half hint request decode error: {}", e));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+            };
+            let db_id = v2half_req.db_id;
+            if server.state.get_db(db_id).is_none() {
+                let resp = Response::Error(format!("unknown db_id {}", db_id));
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                return;
+            }
+
+            let pool = match server.hint_pools.get(&db_id) {
+                Some(pool) => pool,
+                None => {
+                    let resp =
+                        Response::Error(format!("V2 half hints not available for db_id {db_id}"));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+            };
+
+            let token = v2half_req.session_token;
+            let side = v2half_req.side;
+            let side_bit: u8 = 1 << side;
+
+            // Look up (or allocate) the pending entry for
+            // this token. Held under one short critical
+            // section — we drop the lock before serving
+            // frames because send/feed yield the task.
+            let entry_arc: Arc<hint_pool::PoolEntry> = {
+                let mut map = server.v2_half_pending.lock().await;
+                match map.get_mut(&token) {
+                    Some(pend) => {
+                        if let Err(message) = validate_harmony_v2_half_database(pend.db_id, db_id) {
+                            drop(map);
+                            let resp = Response::Error(message);
+                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                            return;
+                        }
+                        if pend.sides_served & side_bit != 0 {
+                            // Same side already served on
+                            // this token — protocol error.
+                            drop(map);
+                            let resp = Response::Error(format!(
+                                "V2 half: side {} already served for this token",
+                                side
+                            ));
+                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                            return;
+                        }
+                        let arc = Arc::clone(&pend.entry);
+                        pend.sides_served |= side_bit;
+                        // If both sides now served, the
+                        // entry is no longer pending — drop
+                        // it from the map (the Arc keeps
+                        // the data alive in our local
+                        // `entry_arc` for the remainder of
+                        // this serve loop).
+                        if pend.sides_served == 0b11 {
+                            map.remove(&token);
+                        }
+                        arc
+                    }
+                    None => {
+                        // First half to arrive — allocate a
+                        // fresh pool entry.
                         let entry = match pool.try_take() {
-                            Some(entry) => entry,
+                            Some(e) => e,
                             None => {
+                                drop(map);
                                 let resp = Response::Error(
                                     "V2 hint pool temporarily empty/unavailable".into(),
                                 );
-                                let _ = send_resp(
-                                    sink,
-                                    channel_session.as_mut(),
-                                    resp.encode(),
-                                )
-                                .await;
+                                let _ =
+                                    send_resp(sink, channel_session.as_mut(), resp.encode()).await;
                                 return;
                             }
                         };
-
-                        // 1. Send key preamble as its own (small) WS Binary
-                        //    message — keeps the existing wire shape for the
-                        //    preamble + makes the client's first recv()
-                        //    return just the preamble. (The client picks the
-                        //    PRP key out of it before building HarmonyGroup
-                        //    instances.)
-                        if let Err(e) = send_resp(sink, channel_session.as_mut(), entry.key_preamble.clone()).await {
-                            unsafe_debug_log!("[{}] V2 preamble send error: {}", peer, e);
-                            return;
-                        }
-
-                        // 2. Coalesce INDEX + CHUNK frames into
-                        //    ~HINT_BATCH_BYTES WS messages. Each record
-                        //    retains its per-record `[4B len][body]`
-                        //    framing (sealed individually if the channel
-                        //    is on) so the client's
-                        //    one-record-per-recv() contract holds — see
-                        //    `send_resp_batch` + `WsConnection::recv`
-                        //    for the demux. A typical pool entry's ~155
-                        //    frames now flush as ~10 WS messages
-                        //    instead of 155.
-                        let mut sent = 0usize;
-                        let mut batches = 0usize;
-                        let mut pending: Vec<Vec<u8>> = Vec::new();
-                        let mut pending_bytes = 0usize;
-                        let frame_iter = entry.index_frames.iter().chain(entry.chunk_frames.iter());
-                        for frame in frame_iter {
-                            pending_bytes += frame.len();
-                            pending.push(frame.clone());
-                            if pending_bytes >= HINT_BATCH_BYTES {
-                                let batch = std::mem::take(&mut pending);
-                                pending_bytes = 0;
-                                if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), batch).await {
-                                    unsafe_debug_log!("[{}] V2 frame batch send error: {}", peer, e);
-                                    break;
-                                }
-                                batches += 1;
-                            }
-                            sent += 1;
-                        }
-                        if !pending.is_empty() {
-                            if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), pending).await {
-                                unsafe_debug_log!("[{}] V2 final-batch send error: {}", peer, e);
-                            } else {
-                                batches += 1;
-                            }
-                        }
-
-                        // 3. Terminal sentinel: group_id=0xFF signals
-                        //    end-of-stream. Sent as its own (small) message
-                        //    so the client's last recv() returns just the
-                        //    sentinel, matching the legacy unbatched shape.
-                        let terminal_len: u32 = 1 + 1; // variant + group_id
-                        let mut terminal = Vec::with_capacity(4 + terminal_len as usize);
-                        terminal.extend_from_slice(&terminal_len.to_le_bytes());
-                        terminal.push(RESP_HARMONY_HINTS);
-                        terminal.push(0xFFu8);
-                        let _ = send_resp(sink, channel_session.as_mut(), terminal).await;
-
-                        let elapsed = t_start.elapsed();
-                        unsafe_debug_log!(
-                            "[harmony-hint-v2] db={} {} groups served from pool ({} WS batches) in {:.2?}",
-                            db_id, sent, batches, elapsed,
+                        let arc = Arc::new(entry);
+                        map.insert(
+                            token,
+                            V2HalfPending {
+                                db_id,
+                                entry: Arc::clone(&arc),
+                                sides_served: side_bit,
+                                created_at: Instant::now(),
+                            },
                         );
+                        arc
                     }
-                    REQ_HARMONY_HINTS_V2_HALF => {
-                        // Half-stream V2: serve INDEX (side=0) or CHUNK
-                        // (side=1) frames from a pool entry shared with
-                        // a matching session_token request.
-                        let t_start = Instant::now();
-                        let v2half_req = match Request::decode(payload) {
-                            Ok(Request::HarmonyHintsV2Half(h)) => h,
-                            Ok(other) => {
-                                let resp = Response::Error(format!(
-                                    "unexpected request type for V2 half hints: {:?}",
-                                    other
-                                ));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                            Err(e) => {
-                                let resp = Response::Error(format!(
-                                    "V2 half hint request decode error: {}",
-                                    e
-                                ));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                        };
-                        let db_id = v2half_req.db_id;
-                        if server.state.get_db(db_id).is_none() {
-                            let resp =
-                                Response::Error(format!("unknown db_id {}", db_id));
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                            return;
-                        }
+                }
+            };
 
-                        let pool = match server.hint_pools.get(&db_id) {
-                            Some(pool) => pool,
-                            None => {
-                                let resp = Response::Error(
-                                    format!("V2 half hints not available for db_id {db_id}"),
-                                );
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                        };
+            // 1. Send key preamble (same for both halves
+            //    since they share the entry). Kept as its own
+            //    small WS Binary message so the client's first
+            //    recv() returns just the preamble.
+            if let Err(e) = send_resp(
+                sink,
+                channel_session.as_mut(),
+                entry_arc.key_preamble.clone(),
+            )
+            .await
+            {
+                unsafe_debug_log!("[{}] V2-half preamble send error: {}", peer, e);
+                return;
+            }
 
-                        let token = v2half_req.session_token;
-                        let side = v2half_req.side;
-                        let side_bit: u8 = 1 << side;
-
-                        // Look up (or allocate) the pending entry for
-                        // this token. Held under one short critical
-                        // section — we drop the lock before serving
-                        // frames because send/feed yield the task.
-                        let entry_arc: Arc<hint_pool::PoolEntry> = {
-                            let mut map = server.v2_half_pending.lock().await;
-                            match map.get_mut(&token) {
-                                Some(pend) => {
-                                    if let Err(message) =
-                                        validate_harmony_v2_half_database(pend.db_id, db_id)
-                                    {
-                                        drop(map);
-                                        let resp = Response::Error(message);
-                                        let _ = send_resp(
-                                            sink,
-                                            channel_session.as_mut(),
-                                            resp.encode(),
-                                        )
-                                        .await;
-                                        return;
-                                    }
-                                    if pend.sides_served & side_bit != 0 {
-                                        // Same side already served on
-                                        // this token — protocol error.
-                                        drop(map);
-                                        let resp = Response::Error(format!(
-                                            "V2 half: side {} already served for this token",
-                                            side
-                                        ));
-                                        let _ = send_resp(
-                                            sink,
-                                            channel_session.as_mut(),
-                                            resp.encode(),
-                                        )
-                                        .await;
-                                        return;
-                                    }
-                                    let arc = Arc::clone(&pend.entry);
-                                    pend.sides_served |= side_bit;
-                                    // If both sides now served, the
-                                    // entry is no longer pending — drop
-                                    // it from the map (the Arc keeps
-                                    // the data alive in our local
-                                    // `entry_arc` for the remainder of
-                                    // this serve loop).
-                                    if pend.sides_served == 0b11 {
-                                        map.remove(&token);
-                                    }
-                                    arc
-                                }
-                                None => {
-                                    // First half to arrive — allocate a
-                                    // fresh pool entry.
-                                    let entry = match pool.try_take() {
-                                        Some(e) => e,
-                                        None => {
-                                            drop(map);
-                                            let resp = Response::Error(
-                                                "V2 hint pool temporarily empty/unavailable"
-                                                    .into(),
-                                            );
-                                            let _ = send_resp(
-                                                sink,
-                                                channel_session.as_mut(),
-                                                resp.encode(),
-                                            )
-                                            .await;
-                                            return;
-                                        }
-                                    };
-                                    let arc = Arc::new(entry);
-                                    map.insert(
-                                        token,
-                                        V2HalfPending {
-                                            db_id,
-                                            entry: Arc::clone(&arc),
-                                            sides_served: side_bit,
-                                            created_at: Instant::now(),
-                                        },
-                                    );
-                                    arc
-                                }
-                            }
-                        };
-
-                        // 1. Send key preamble (same for both halves
-                        //    since they share the entry). Kept as its own
-                        //    small WS Binary message so the client's first
-                        //    recv() returns just the preamble.
-                        if let Err(e) = send_resp(
-                            sink,
-                            channel_session.as_mut(),
-                            entry_arc.key_preamble.clone(),
-                        )
-                        .await
-                        {
-                            unsafe_debug_log!(
-                                "[{}] V2-half preamble send error: {}",
-                                peer, e
-                            );
-                            return;
-                        }
-
-                        // 2. Coalesce the selected half's frames into
-                        //    ~HINT_BATCH_BYTES WS messages. Each record
-                        //    retains its per-record `[4B len][body]`
-                        //    framing (sealed individually if the
-                        //    channel is on) so the client's
-                        //    one-record-per-recv() contract holds. A
-                        //    typical half (~78 INDEX or ~77 CHUNK
-                        //    frames @ ~74 KB) now flushes as ~5 WS
-                        //    messages instead of ~78.
-                        let frames: &[Vec<u8>] = if side == 0 {
-                            &entry_arc.index_frames
-                        } else {
-                            &entry_arc.chunk_frames
-                        };
-                        let mut sent = 0usize;
-                        let mut batches = 0usize;
-                        let mut pending: Vec<Vec<u8>> = Vec::new();
-                        let mut pending_bytes = 0usize;
-                        for frame in frames {
-                            pending_bytes += frame.len();
-                            pending.push(frame.clone());
-                            if pending_bytes >= HINT_BATCH_BYTES {
-                                let batch = std::mem::take(&mut pending);
-                                pending_bytes = 0;
-                                if let Err(e) = send_resp_batch(
-                                    sink,
-                                    channel_session.as_mut(),
-                                    batch,
-                                )
-                                .await
-                                {
-                                    unsafe_debug_log!(
-                                        "[{}] V2-half frame batch send error (side={}, group={}): {}",
-                                        peer, side, sent, e
-                                    );
-                                    break;
-                                }
-                                batches += 1;
-                            }
-                            sent += 1;
-                        }
-                        if !pending.is_empty() {
-                            if let Err(e) = send_resp_batch(
-                                sink,
-                                channel_session.as_mut(),
-                                pending,
-                            )
-                            .await
-                            {
-                                unsafe_debug_log!(
-                                    "[{}] V2-half final-batch send error (side={}): {}",
-                                    peer, side, e
-                                );
-                            } else {
-                                batches += 1;
-                            }
-                        }
-
-                        // 3. Send terminal sentinel.
-                        let terminal_len: u32 = 1 + 1;
-                        let mut terminal = Vec::with_capacity(4 + terminal_len as usize);
-                        terminal.extend_from_slice(&terminal_len.to_le_bytes());
-                        terminal.push(RESP_HARMONY_HINTS);
-                        terminal.push(0xFFu8);
-                        let _ = send_resp(
-                            sink,
-                            channel_session.as_mut(),
-                            terminal,
-                        )
-                        .await;
-
-                        let elapsed = t_start.elapsed();
-                        let side_name = if side == 0 { "INDEX" } else { "CHUNK" };
+            // 2. Coalesce the selected half's frames into
+            //    ~HINT_BATCH_BYTES WS messages. Each record
+            //    retains its per-record `[4B len][body]`
+            //    framing (sealed individually if the
+            //    channel is on) so the client's
+            //    one-record-per-recv() contract holds. A
+            //    typical half (~78 INDEX or ~77 CHUNK
+            //    frames @ ~74 KB) now flushes as ~5 WS
+            //    messages instead of ~78.
+            let frames: &[Vec<u8>] = if side == 0 {
+                &entry_arc.index_frames
+            } else {
+                &entry_arc.chunk_frames
+            };
+            let mut sent = 0usize;
+            let mut batches = 0usize;
+            let mut pending: Vec<Vec<u8>> = Vec::new();
+            let mut pending_bytes = 0usize;
+            for frame in frames {
+                pending_bytes += frame.len();
+                pending.push(frame.clone());
+                if pending_bytes >= HINT_BATCH_BYTES {
+                    let batch = std::mem::take(&mut pending);
+                    pending_bytes = 0;
+                    if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), batch).await {
                         unsafe_debug_log!(
+                            "[{}] V2-half frame batch send error (side={}, group={}): {}",
+                            peer,
+                            side,
+                            sent,
+                            e
+                        );
+                        break;
+                    }
+                    batches += 1;
+                }
+                sent += 1;
+            }
+            if !pending.is_empty() {
+                if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), pending).await {
+                    unsafe_debug_log!(
+                        "[{}] V2-half final-batch send error (side={}): {}",
+                        peer,
+                        side,
+                        e
+                    );
+                } else {
+                    batches += 1;
+                }
+            }
+
+            // 3. Send terminal sentinel.
+            let terminal_len: u32 = 1 + 1;
+            let mut terminal = Vec::with_capacity(4 + terminal_len as usize);
+            terminal.extend_from_slice(&terminal_len.to_le_bytes());
+            terminal.push(RESP_HARMONY_HINTS);
+            terminal.push(0xFFu8);
+            let _ = send_resp(sink, channel_session.as_mut(), terminal).await;
+
+            let elapsed = t_start.elapsed();
+            let side_name = if side == 0 { "INDEX" } else { "CHUNK" };
+            unsafe_debug_log!(
                             "[harmony-hint-v2-half] db={} side={} {} groups served from pool ({} WS batches) in {:.2?}",
                             db_id, side_name, sent, batches, elapsed,
                         );
-                    }
-                    REQ_HARMONY_BATCH_QUERY => {
-                        if let Ok(Request::HarmonyBatchQuery(q)) = Request::decode(payload) {
-                            // Validate db_id before dispatching to a worker.
-                            if server.state.get_db(q.db_id).is_none() {
-                                let resp = Response::Error(format!("unknown db_id {}", q.db_id));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                            let t = Instant::now();
-                            let n = q.items.len();
-                            let level = q.level;
-                            let db_id = q.db_id;
-                            let s = Arc::clone(&server);
-                            let resp = spawn_heavy(&free_pool, move || s.handle_harmony_batch_query(&q)).await.unwrap();
-                            unsafe_debug_log!("[harmony-batch] db={} L{} {} groups in {:.2?}", db_id, level, n, t.elapsed());
-                            // Harmony batch responses scale as K × (T−1) ×
-                            // entry_size (~4 MiB per level against the live
-                            // main database), far above both the 512 KiB
-                            // single-message cap and the 2 MiB write-buffer
-                            // cap.  A single large WebSocket message would
-                            // wedge the sink (WriteBufferFull) and the
-                            // previously swallowed error left the client
-                            // waiting forever.  Every current SDK transport
-                            // reassembles the shared CHUNK_MAGIC envelope,
-                            // so always chunk this response, exactly like the
-                            // bucket tree-tops preflight above.
-                            if let Err(error) = send_resp_chunked(
-                                sink,
-                                channel_session.as_mut(),
-                                resp.encode(),
-                                true,
-                            )
-                            .await
-                            {
-                                unsafe_debug_log!(
-                                    "[{}] harmony-batch response send error: {}",
-                                    peer,
-                                    error
-                                );
-                            }
-                        }
-                    }
-                    REQ_ORAM_LOOKUP => {
-                        if !request_was_encrypted {
-                            let resp = Response::Error(
-                                "REQ_ORAM_LOOKUP must be sent inside the encrypted channel".into(),
-                            );
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                            return;
-                        }
-                        match Request::decode(payload) {
-                            Ok(Request::OramLookup(q)) => {
-                                let s = Arc::clone(&server);
-                                let resp = spawn_heavy(&free_pool, move || {
-                                    s.handle_oram_lookup(&q)
-                                })
-                                .await
-                                .unwrap();
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                            }
-                            Ok(other) => {
-                                let resp = Response::Error(format!(
-                                    "unexpected request type for ORAM lookup: {:?}",
-                                    other
-                                ));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                            }
-                            Err(e) => {
-                                let resp =
-                                    Response::Error(format!("ORAM lookup decode error: {}", e));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                            }
-                        }
-                    }
-
-                    // ── OnionPIR (primary only, if available) ────────────
-                    REQ_REGISTER_KEYS if server.has_any_onionpir() => {
-                        match RegisterKeysMsg::decode(body) {
-                            Ok(keys_msg) => {
-                                let db_id = keys_msg.db_id;
-                                let tx = match server.onionpir_tx_for(db_id) {
-                                    Some(t) => t.clone(),
-                                    None => {
-                                        let resp = Response::Error(format!("OnionPIR not available for db_id={}", db_id));
-                                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                        return;
-                                    }
-                                };
-                                let (reply_tx, reply_rx) = oneshot::channel();
-                                let _ = tx.send(PirCommand::RegisterKeys {
-                                    client_id,
-                                    galois_keys: keys_msg.galois_keys,
-                                    gsw_keys: keys_msg.gsw_keys,
-                                    reply: reply_tx,
-                                }).await;
-                                let _ = reply_rx.await;
-                                let mut resp = Vec::with_capacity(5);
-                                resp.extend_from_slice(&1u32.to_le_bytes());
-                                resp.push(RESP_KEYS_ACK);
-                                let _ = send_resp(sink, channel_session.as_mut(), resp).await;
-                            }
-                            Err(error) => {
-                                let response = Response::Error(format!(
-                                    "OnionPIR key registration decode error: {error}"
-                                ));
-                                let _ = send_resp(
-                                    sink,
-                                    channel_session.as_mut(),
-                                    response.encode(),
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                    REQ_ONIONPIR_INDEX_QUERY if server.has_any_onionpir() => {
-                        if let Ok(batch) = OnionPirBatchQuery::decode(body) {
-                            let tx = match server.onionpir_tx_for(batch.db_id) {
-                                Some(t) => t.clone(),
-                                None => {
-                                    let resp = Response::Error(format!("OnionPIR not available for db_id={}", batch.db_id));
-                                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                    return;
-                                }
-                            };
-                            let (reply_tx, reply_rx) = oneshot::channel();
-                            let _ = tx.send(PirCommand::AnswerBatch {
-                                client_id, level: 0,
-                                round_id: batch.round_id,
-                                queries: batch.queries, reply: reply_tx,
-                            }).await;
-                            let results = reply_rx.await.unwrap();
-                            let result_msg = OnionPirBatchResult { round_id: batch.round_id, results };
-                            let _ = send_resp_chunked(sink, channel_session.as_mut(), result_msg.encode(RESP_ONIONPIR_INDEX_RESULT), client_supports_chunks).await;
-                        }
-                    }
-                    REQ_ONIONPIR_CHUNK_QUERY if server.has_any_onionpir() => {
-                        if let Ok(batch) = OnionPirBatchQuery::decode(body) {
-                            let tx = match server.onionpir_tx_for(batch.db_id) {
-                                Some(t) => t.clone(),
-                                None => {
-                                    let resp = Response::Error(format!("OnionPIR not available for db_id={}", batch.db_id));
-                                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                    return;
-                                }
-                            };
-                            let (reply_tx, reply_rx) = oneshot::channel();
-                            let _ = tx.send(PirCommand::AnswerBatch {
-                                client_id, level: 1,
-                                round_id: batch.round_id,
-                                queries: batch.queries, reply: reply_tx,
-                            }).await;
-                            let results = reply_rx.await.unwrap();
-                            let result_msg = OnionPirBatchResult { round_id: batch.round_id, results };
-                            let _ = send_resp_chunked(sink, channel_session.as_mut(), result_msg.encode(RESP_ONIONPIR_CHUNK_RESULT), client_supports_chunks).await;
-                        }
-                    }
-                    REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP if server.has_any_onionpir_merkle() => {
-                        // Optional db_id byte: payload[1] if present, else 0.
-                        let db_id = if payload.len() > 1 { payload[1] } else { 0 };
-                        let om = match server.onionpir_merkle_for(db_id) {
-                            Some(om) => om,
-                            None => {
-                                let resp = Response::Error(format!("OnionPIR Merkle not available for db_id={}", db_id));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                        };
-                        // Per-group redesign: one consolidated 155-tree
-                        // tree-top blob, served whole on either request.
-                        let top = &om.tree_tops;
-                        let payload_len = 1 + top.len();
-                        let mut msg = Vec::with_capacity(4 + payload_len);
-                        msg.extend_from_slice(&(payload_len as u32).to_le_bytes());
-                        msg.push(RESP_ONIONPIR_MERKLE_INDEX_TREE_TOP);
-                        msg.extend_from_slice(top);
-                        let _ = send_resp_chunked(sink, channel_session.as_mut(), msg, client_supports_chunks).await;
-                        unsafe_debug_log!("[onion-merkle-tree-tops] db={} (index req) sent {} bytes", db_id, top.len());
-                    }
-                    REQ_ONIONPIR_MERKLE_DATA_TREE_TOP if server.has_any_onionpir_merkle() => {
-                        // Optional db_id byte: payload[1] if present, else 0.
-                        let db_id = if payload.len() > 1 { payload[1] } else { 0 };
-                        let om = match server.onionpir_merkle_for(db_id) {
-                            Some(om) => om,
-                            None => {
-                                let resp = Response::Error(format!("OnionPIR Merkle not available for db_id={}", db_id));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                        };
-                        // Per-group redesign: one consolidated 155-tree
-                        // tree-top blob, served whole on either request.
-                        let top = &om.tree_tops;
-                        let payload_len = 1 + top.len();
-                        let mut msg = Vec::with_capacity(4 + payload_len);
-                        msg.extend_from_slice(&(payload_len as u32).to_le_bytes());
-                        msg.push(RESP_ONIONPIR_MERKLE_DATA_TREE_TOP);
-                        msg.extend_from_slice(top);
-                        let _ = send_resp_chunked(sink, channel_session.as_mut(), msg, client_supports_chunks).await;
-                        unsafe_debug_log!("[onion-merkle-tree-tops] db={} (data req) sent {} bytes", db_id, top.len());
-                    }
-                    REQ_ONIONPIR_MERKLE_INDEX_SIBLING if server.has_any_onionpir() => {
-                        // round_id encoding: sibling_level * 100 + pbc_round_index
-                        // Per-DB: the db_id trailer in the batch message selects the
-                        // OnionPIR worker and its per-bin Merkle sibling levels.
-                        if let Ok(batch) = OnionPirBatchQuery::decode(body) {
-                            if server.onionpir_merkle_for(batch.db_id).is_none() {
-                                let resp = Response::Error(format!(
-                                    "OnionPIR Merkle not available for db_id={}",
-                                    batch.db_id
-                                ));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                            let tx = match server.onionpir_tx_for(batch.db_id) {
-                                Some(t) => t.clone(),
-                                None => return,
-                            };
-                            let (reply_tx, reply_rx) = oneshot::channel();
-                            let _ = tx.send(PirCommand::AnswerBatch {
-                                client_id,
-                                level: 10, // worker: INDEX per-group siblings
-                                round_id: batch.round_id,
-                                queries: batch.queries, reply: reply_tx,
-                            }).await;
-                            let results = reply_rx.await.unwrap();
-                            let result_msg = OnionPirBatchResult { round_id: batch.round_id, results };
-                            let _ = send_resp_chunked(sink, channel_session.as_mut(), result_msg.encode(RESP_ONIONPIR_MERKLE_INDEX_SIBLING), client_supports_chunks).await;
-                        }
-                    }
-                    REQ_ONIONPIR_MERKLE_DATA_SIBLING if server.has_any_onionpir() && server.has_any_onionpir_merkle() => {
-                        // round_id encoding: sibling_level * 100 + pbc_round_index
-                        // Data siblings start after index siblings in the worker's server array.
-                        if let Ok(batch) = OnionPirBatchQuery::decode(body) {
-                            if server.onionpir_merkle_for(batch.db_id).is_none() {
-                                let resp = Response::Error(format!(
-                                    "OnionPIR Merkle not available for db_id={}",
-                                    batch.db_id
-                                ));
-                                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                            let tx = match server.onionpir_tx_for(batch.db_id) {
-                                Some(t) => t.clone(),
-                                None => return,
-                            };
-                            let (reply_tx, reply_rx) = oneshot::channel();
-                            let _ = tx.send(PirCommand::AnswerBatch {
-                                client_id,
-                                level: 11, // worker: DATA per-group siblings
-                                round_id: batch.round_id,
-                                queries: batch.queries, reply: reply_tx,
-                            }).await;
-                            let results = reply_rx.await.unwrap();
-                            let result_msg = OnionPirBatchResult { round_id: batch.round_id, results };
-                            let _ = send_resp_chunked(sink, channel_session.as_mut(), result_msg.encode(RESP_ONIONPIR_MERKLE_DATA_SIBLING), client_supports_chunks).await;
-                        }
-                    }
-
-                    // ── Unsupported ──────────────────────────────────────
-                    _ => {
-                        let resp = Response::Error(format!("unsupported request 0x{:02x} for {} role", variant, role_name));
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    }
+        }
+        REQ_HARMONY_BATCH_QUERY => {
+            if let Ok(Request::HarmonyBatchQuery(q)) = Request::decode(payload) {
+                // Validate db_id before dispatching to a worker.
+                if server.state.get_db(q.db_id).is_none() {
+                    let resp = Response::Error(format!("unknown db_id {}", q.db_id));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
                 }
+                let t = Instant::now();
+                let n = q.items.len();
+                let level = q.level;
+                let db_id = q.db_id;
+                let s = Arc::clone(&server);
+                let resp = spawn_heavy(&free_pool, move || s.handle_harmony_batch_query(&q))
+                    .await
+                    .unwrap();
+                unsafe_debug_log!(
+                    "[harmony-batch] db={} L{} {} groups in {:.2?}",
+                    db_id,
+                    level,
+                    n,
+                    t.elapsed()
+                );
+                // Harmony batch responses scale as K × (T−1) ×
+                // entry_size (~4 MiB per level against the live
+                // main database), far above both the 512 KiB
+                // single-message cap and the 2 MiB write-buffer
+                // cap.  A single large WebSocket message would
+                // wedge the sink (WriteBufferFull) and the
+                // previously swallowed error left the client
+                // waiting forever.  Every current SDK transport
+                // reassembles the shared CHUNK_MAGIC envelope,
+                // so always chunk this response, exactly like the
+                // bucket tree-tops preflight above.
+                if let Err(error) =
+                    send_resp_chunked(sink, channel_session.as_mut(), resp.encode(), true).await
+                {
+                    unsafe_debug_log!("[{}] harmony-batch response send error: {}", peer, error);
+                }
+            }
+        }
+        REQ_ORAM_LOOKUP => {
+            if !request_was_encrypted {
+                let resp = Response::Error(
+                    "REQ_ORAM_LOOKUP must be sent inside the encrypted channel".into(),
+                );
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                return;
+            }
+            match Request::decode(payload) {
+                Ok(Request::OramLookup(q)) => {
+                    let s = Arc::clone(&server);
+                    let resp = spawn_heavy(&free_pool, move || s.handle_oram_lookup(&q))
+                        .await
+                        .unwrap();
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                }
+                Ok(other) => {
+                    let resp = Response::Error(format!(
+                        "unexpected request type for ORAM lookup: {:?}",
+                        other
+                    ));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                }
+                Err(e) => {
+                    let resp = Response::Error(format!("ORAM lookup decode error: {}", e));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                }
+            }
+        }
+
+        // ── OnionPIR (primary only, if available) ────────────
+        REQ_REGISTER_KEYS if server.has_any_onionpir() => match RegisterKeysMsg::decode(body) {
+            Ok(keys_msg) => {
+                let db_id = keys_msg.db_id;
+                let tx = match server.onionpir_tx_for(db_id) {
+                    Some(t) => t.clone(),
+                    None => {
+                        let resp =
+                            Response::Error(format!("OnionPIR not available for db_id={}", db_id));
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                        return;
+                    }
+                };
+                let (reply_tx, reply_rx) = oneshot::channel();
+                let _ = tx
+                    .send(PirCommand::RegisterKeys {
+                        client_id,
+                        galois_keys: keys_msg.galois_keys,
+                        gsw_keys: keys_msg.gsw_keys,
+                        reply: reply_tx,
+                    })
+                    .await;
+                let _ = reply_rx.await;
+                let mut resp = Vec::with_capacity(5);
+                resp.extend_from_slice(&1u32.to_le_bytes());
+                resp.push(RESP_KEYS_ACK);
+                let _ = send_resp(sink, channel_session.as_mut(), resp).await;
+            }
+            Err(error) => {
+                let response =
+                    Response::Error(format!("OnionPIR key registration decode error: {error}"));
+                let _ = send_resp(sink, channel_session.as_mut(), response.encode()).await;
+            }
+        },
+        REQ_ONIONPIR_INDEX_QUERY if server.has_any_onionpir() => {
+            if let Ok(batch) = OnionPirBatchQuery::decode(body) {
+                let tx = match server.onionpir_tx_for(batch.db_id) {
+                    Some(t) => t.clone(),
+                    None => {
+                        let resp = Response::Error(format!(
+                            "OnionPIR not available for db_id={}",
+                            batch.db_id
+                        ));
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                        return;
+                    }
+                };
+                let (reply_tx, reply_rx) = oneshot::channel();
+                let _ = tx
+                    .send(PirCommand::AnswerBatch {
+                        client_id,
+                        level: 0,
+                        round_id: batch.round_id,
+                        queries: batch.queries,
+                        reply: reply_tx,
+                    })
+                    .await;
+                let results = reply_rx.await.unwrap();
+                let result_msg = OnionPirBatchResult {
+                    round_id: batch.round_id,
+                    results,
+                };
+                let _ = send_resp_chunked(
+                    sink,
+                    channel_session.as_mut(),
+                    result_msg.encode(RESP_ONIONPIR_INDEX_RESULT),
+                    client_supports_chunks,
+                )
+                .await;
+            }
+        }
+        REQ_ONIONPIR_CHUNK_QUERY if server.has_any_onionpir() => {
+            if let Ok(batch) = OnionPirBatchQuery::decode(body) {
+                let tx = match server.onionpir_tx_for(batch.db_id) {
+                    Some(t) => t.clone(),
+                    None => {
+                        let resp = Response::Error(format!(
+                            "OnionPIR not available for db_id={}",
+                            batch.db_id
+                        ));
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                        return;
+                    }
+                };
+                let (reply_tx, reply_rx) = oneshot::channel();
+                let _ = tx
+                    .send(PirCommand::AnswerBatch {
+                        client_id,
+                        level: 1,
+                        round_id: batch.round_id,
+                        queries: batch.queries,
+                        reply: reply_tx,
+                    })
+                    .await;
+                let results = reply_rx.await.unwrap();
+                let result_msg = OnionPirBatchResult {
+                    round_id: batch.round_id,
+                    results,
+                };
+                let _ = send_resp_chunked(
+                    sink,
+                    channel_session.as_mut(),
+                    result_msg.encode(RESP_ONIONPIR_CHUNK_RESULT),
+                    client_supports_chunks,
+                )
+                .await;
+            }
+        }
+        REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP if server.has_any_onionpir_merkle() => {
+            // Optional db_id byte: payload[1] if present, else 0.
+            let db_id = if payload.len() > 1 { payload[1] } else { 0 };
+            let om = match server.onionpir_merkle_for(db_id) {
+                Some(om) => om,
+                None => {
+                    let resp = Response::Error(format!(
+                        "OnionPIR Merkle not available for db_id={}",
+                        db_id
+                    ));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+            };
+            // Per-group redesign: one consolidated 155-tree
+            // tree-top blob, served whole on either request.
+            let top = &om.tree_tops;
+            let payload_len = 1 + top.len();
+            let mut msg = Vec::with_capacity(4 + payload_len);
+            msg.extend_from_slice(&(payload_len as u32).to_le_bytes());
+            msg.push(RESP_ONIONPIR_MERKLE_INDEX_TREE_TOP);
+            msg.extend_from_slice(top);
+            let _ = send_resp_chunked(sink, channel_session.as_mut(), msg, client_supports_chunks)
+                .await;
+            unsafe_debug_log!(
+                "[onion-merkle-tree-tops] db={} (index req) sent {} bytes",
+                db_id,
+                top.len()
+            );
+        }
+        REQ_ONIONPIR_MERKLE_DATA_TREE_TOP if server.has_any_onionpir_merkle() => {
+            // Optional db_id byte: payload[1] if present, else 0.
+            let db_id = if payload.len() > 1 { payload[1] } else { 0 };
+            let om = match server.onionpir_merkle_for(db_id) {
+                Some(om) => om,
+                None => {
+                    let resp = Response::Error(format!(
+                        "OnionPIR Merkle not available for db_id={}",
+                        db_id
+                    ));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+            };
+            // Per-group redesign: one consolidated 155-tree
+            // tree-top blob, served whole on either request.
+            let top = &om.tree_tops;
+            let payload_len = 1 + top.len();
+            let mut msg = Vec::with_capacity(4 + payload_len);
+            msg.extend_from_slice(&(payload_len as u32).to_le_bytes());
+            msg.push(RESP_ONIONPIR_MERKLE_DATA_TREE_TOP);
+            msg.extend_from_slice(top);
+            let _ = send_resp_chunked(sink, channel_session.as_mut(), msg, client_supports_chunks)
+                .await;
+            unsafe_debug_log!(
+                "[onion-merkle-tree-tops] db={} (data req) sent {} bytes",
+                db_id,
+                top.len()
+            );
+        }
+        REQ_ONIONPIR_MERKLE_INDEX_SIBLING if server.has_any_onionpir() => {
+            // round_id encoding: sibling_level * 100 + pbc_round_index
+            // Per-DB: the db_id trailer in the batch message selects the
+            // OnionPIR worker and its per-bin Merkle sibling levels.
+            if let Ok(batch) = OnionPirBatchQuery::decode(body) {
+                if server.onionpir_merkle_for(batch.db_id).is_none() {
+                    let resp = Response::Error(format!(
+                        "OnionPIR Merkle not available for db_id={}",
+                        batch.db_id
+                    ));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+                let tx = match server.onionpir_tx_for(batch.db_id) {
+                    Some(t) => t.clone(),
+                    None => return,
+                };
+                let (reply_tx, reply_rx) = oneshot::channel();
+                let _ = tx
+                    .send(PirCommand::AnswerBatch {
+                        client_id,
+                        level: 10, // worker: INDEX per-group siblings
+                        round_id: batch.round_id,
+                        queries: batch.queries,
+                        reply: reply_tx,
+                    })
+                    .await;
+                let results = reply_rx.await.unwrap();
+                let result_msg = OnionPirBatchResult {
+                    round_id: batch.round_id,
+                    results,
+                };
+                let _ = send_resp_chunked(
+                    sink,
+                    channel_session.as_mut(),
+                    result_msg.encode(RESP_ONIONPIR_MERKLE_INDEX_SIBLING),
+                    client_supports_chunks,
+                )
+                .await;
+            }
+        }
+        REQ_ONIONPIR_MERKLE_DATA_SIBLING
+            if server.has_any_onionpir() && server.has_any_onionpir_merkle() =>
+        {
+            // round_id encoding: sibling_level * 100 + pbc_round_index
+            // Data siblings start after index siblings in the worker's server array.
+            if let Ok(batch) = OnionPirBatchQuery::decode(body) {
+                if server.onionpir_merkle_for(batch.db_id).is_none() {
+                    let resp = Response::Error(format!(
+                        "OnionPIR Merkle not available for db_id={}",
+                        batch.db_id
+                    ));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+                let tx = match server.onionpir_tx_for(batch.db_id) {
+                    Some(t) => t.clone(),
+                    None => return,
+                };
+                let (reply_tx, reply_rx) = oneshot::channel();
+                let _ = tx
+                    .send(PirCommand::AnswerBatch {
+                        client_id,
+                        level: 11, // worker: DATA per-group siblings
+                        round_id: batch.round_id,
+                        queries: batch.queries,
+                        reply: reply_tx,
+                    })
+                    .await;
+                let results = reply_rx.await.unwrap();
+                let result_msg = OnionPirBatchResult {
+                    round_id: batch.round_id,
+                    results,
+                };
+                let _ = send_resp_chunked(
+                    sink,
+                    channel_session.as_mut(),
+                    result_msg.encode(RESP_ONIONPIR_MERKLE_DATA_SIBLING),
+                    client_supports_chunks,
+                )
+                .await;
+            }
+        }
+
+        // ── Unsupported ──────────────────────────────────────
+        _ => {
+            let resp = Response::Error(format!(
+                "unsupported request 0x{:02x} for {} role",
+                variant, role_name
+            ));
+            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        }
+    }
 }
