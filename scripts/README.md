@@ -27,7 +27,7 @@ against `PIR2_MACBOOK_PIN` (set `BPIR_ADMIN` to reuse a prebuilt
 `bpir-admin`). `./scripts/vpsbg-production-status.sh` GETs the VPSBG
 control plane and the public `/status.json` of the Direct ORAM host, never
 uses SSH, and defaults to `.secrets/vpsbg-api-token`. The ORAM endpoint exists only during
-build/switch; after `unified_server` owns 8091, its fields are expected
+build/switch; after `oram_server` owns 8091, its fields are expected
 to be `unavailable`.
 See [`docs/PRODUCTION_OPERATIONS.md`](../docs/PRODUCTION_OPERATIONS.md) for release and canary routing.
 

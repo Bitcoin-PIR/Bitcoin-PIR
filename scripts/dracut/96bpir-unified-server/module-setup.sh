@@ -1,16 +1,16 @@
 #!/bin/bash
 # dracut module-setup for bpir-unified-server
 #
-# Bakes the BitcoinPIR `unified_server` binary, the ORAM image builder
+# Bakes the BitcoinPIR `oram_server` binary, the ORAM image builder
 # `oramctl`, and their .so dependencies into the initramfs. Phase 3.2's whole
 # point: the binary bytes are directly inside the UKI (and therefore directly
 # in MEASUREMENT), not just transitively pinned via a cmdline hash like Slice 2.
 #
 # Source binaries:
-#   /home/pir/BitcoinPIR/target/release/unified_server
+#   /home/pir/BitcoinPIR/target/release/oram_server
 #   /home/pir/bitcoin-pir/oram/target/release/oramctl
 # Destinations in initramfs:
-#   /usr/local/bin/unified_server
+#   /usr/local/bin/oram_server
 #   /usr/local/bin/oramctl
 #
 # .so deps (from `ldd` on a fresh build, 2026-05-03):
@@ -21,7 +21,7 @@
 #
 # Together with 97bpir-tier3-init's runit service tree, this gives us a Tier 3
 # boot where the measured startup path regenerates disposable ORAM images from
-# proof-bound direct inputs before exec'ing unified_server.
+# proof-bound direct inputs before exec'ing oram_server.
 
 # shellcheck shell=bash
 
@@ -38,13 +38,13 @@ depends() {
 }
 
 install() {
-    local bin=${BPIR_UNIFIED_SERVER_BIN:-${BINARY:-/home/pir/BitcoinPIR/target/release/unified_server}}
+    local bin=${BPIR_ORAM_SERVER_BIN:-${BINARY:-/home/pir/BitcoinPIR/target/release/oram_server}}
     local oramctl=${BPIR_ORAMCTL_BIN:-${ORAMCTL:-/home/pir/bitcoin-pir/oram/target/release/oramctl}}
     local bhtm_from_leaf_proof=${BPIR_BHTM_FROM_LEAF_PROOF:-}
 
     if [ ! -x "$bin" ]; then
         derror "bpir-unified-server: $bin not executable on build host"
-        derror "  run: cargo build --release -p runtime --features cuckoo-oram --bin unified_server"
+        derror "  run: cargo build --locked --release -p oram-server --bin oram_server"
         return 1
     fi
     if [ ! -x "$oramctl" ]; then
@@ -59,10 +59,10 @@ install() {
 
     # `inst` is dracut's smart installer: copies the file AND walks
     # its ldd output, copying every required .so + the dynamic linker.
-    # Result: /usr/local/bin/unified_server in the initramfs, with all
+    # Result: /usr/local/bin/oram_server in the initramfs, with all
     # its libs at /usr/lib/x86_64-linux-gnu/* and the linker at
     # /lib64/ld-linux-x86-64.so.2.
-    inst "$bin" /usr/local/bin/unified_server
+    inst "$bin" /usr/local/bin/oram_server
     inst "$oramctl" /usr/local/bin/oramctl
     if [ -n "$bhtm_from_leaf_proof" ]; then
         inst_simple "$bhtm_from_leaf_proof" \

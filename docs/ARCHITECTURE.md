@@ -41,6 +41,7 @@ on one host.
 | [`crates/protocol/runtime`](../crates/protocol/runtime) | Server-side wire types, mapped tables, evaluation, manifests, attestation, identity and database-proof helpers; consumed by the server application. |
 | [`crates/server/common`](../crates/server/common) | What every server binary shares: listener and connection loop, secure channel, access policy, credit metering, API keys, and the requests no backend owns (info, catalog, proofs, attest, announce, handshake). |
 | [`apps/server`](../apps/server) | `unified_server` (Cargo package `runtime`): the backends' request dispatch and execution, and the hint pool, on top of `crates/server/common`. Flags select the node's role and served backends. |
+| [`apps/oram-server`](../apps/oram-server) | `oram_server`: Direct ORAM for an AMD SEV-SNP guest, on top of `crates/server/common`. No PIR tables and no C++. |
 | [`crates/sdk/core`](../crates/sdk/core) | `pir-sdk`: common result/catalog types, `PirClient`, sync plans and delta merge. |
 | [`crates/sdk/client`](../crates/sdk/client) | `pir-sdk-client`: DPF, HarmonyPIR, OnionPIR and Direct ORAM clients, transport, channel, identity, database verification, credits and native directory discovery. |
 | [`crates/sdk/wasm`](../crates/sdk/wasm) | Browser bindings for DPF, HarmonyPIR and ORAM clients, catalog verification, proof and Merkle helpers. Browser OnionPIR uses the separate TypeScript/SEAL path, not a `WasmOnionClient`. |

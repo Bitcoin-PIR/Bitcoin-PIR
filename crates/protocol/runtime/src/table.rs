@@ -242,8 +242,7 @@ pub struct MappedDatabase {
 }
 
 impl MappedDatabase {
-    /// A database served only through Direct ORAM (`unified_server
-    /// --oram-only`). The host holds none of the PIR table files: the
+    /// A database served only through Direct ORAM (`oram_server`). The host holds none of the PIR table files: the
     /// geometry and anchor come from the attested build evidence, the seeds
     /// are derived from that anchor exactly as clients derive them, and the
     /// manifest is the exact `server-db` manifest the evidence binds. The

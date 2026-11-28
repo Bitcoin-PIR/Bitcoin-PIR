@@ -2,10 +2,6 @@ use crate::cli::ServerRole;
 use crate::front::{Engines, Frame, Front};
 use crate::harmony_hints::harmony_batch_response;
 use crate::onion::{OnionPirInfo, OnionPirMerkleInfo, PirCommand};
-#[cfg(feature = "cuckoo-oram")]
-use crate::oram::{direct_oram_response_padding_bytes, DirectOramTables};
-#[cfg(feature = "cuckoo-oram")]
-use crate::unsafe_debug_log;
 use libdpf::DpfKey;
 use pir_core::params;
 use runtime::hint_pool;
@@ -74,10 +70,6 @@ pub(crate) struct UnifiedServerData {
     /// Pre-computed HarmonyPIR V2 hint pools indexed by exact database ID.
     /// Empty when `--pool-size=0`.
     pub(crate) hint_pools: BTreeMap<u8, hint_pool::HintPool>,
-    /// Optional direct-entry ORAM lookup tables indexed by db_id. These bypass
-    /// the PBC-expanded cuckoo DB entirely and are used only by REQ_ORAM_LOOKUP.
-    #[cfg(feature = "cuckoo-oram")]
-    pub(crate) direct_oram: HashMap<u8, DirectOramTables>,
     /// Pending half-stream pool entries, keyed by client-supplied
     /// session token. The first arriving half of a logical V2-half
     /// session allocates a pool entry into this map; the second
@@ -232,24 +224,7 @@ impl UnifiedServerData {
 
     /// Build a JSON server info string covering all protocols.
     pub(crate) fn server_info_json(&self) -> String {
-        let mut json = format!(
-            r#"{{"index_bins_per_table":{},"chunk_bins_per_table":{},"index_k":{},"chunk_k":{},"tag_seed":"0x{:016x}","index_dpf_n":{},"chunk_dpf_n":{},"index_slots_per_bin":{},"index_slot_size":{},"chunk_slots_per_bin":{},"chunk_slot_size":{},"role":"{}""#,
-            self.main_db().index.bins_per_table,
-            self.main_db().chunk.bins_per_table,
-            self.main_db().index.params.k,
-            self.main_db().chunk.params.k,
-            self.main_db().index.tag_seed,
-            params::compute_dpf_n(self.main_db().index.bins_per_table),
-            params::compute_dpf_n(self.main_db().chunk.bins_per_table),
-            self.main_db().index.params.slots_per_bin,
-            self.main_db().index.params.slot_size,
-            self.main_db().chunk.params.slots_per_bin,
-            self.main_db().chunk.params.slot_size,
-            match self.role {
-                ServerRole::Primary => "primary",
-                ServerRole::Secondary => "secondary",
-            },
-        );
+        let mut json = self.front.info_json_head();
 
         if let Some(Some(ref opi)) = self.onionpir_infos.first() {
             json.push_str(&format!(
@@ -316,21 +291,7 @@ impl UnifiedServerData {
             json.push(']'); // close databases array
         }
 
-        // Gas per metered request kind, all public geometry (docs/CREDITS.md),
-        // whether this server takes credits, and what each backend charges
-        // (the access policy), so a client presents only where presenting
-        // buys something. `required` is the legacy flag older clients read:
-        // some backend always requires payment.
-        json.push_str(&self.credit_meter.info_json_fragment());
-        json.push_str(&format!(
-            r#","credits":{{"enabled":{},"required":{},"access":{},"free_queue_wait_ms":{}}}"#,
-            self.credits.is_some(),
-            self.access.policy().any_paid(),
-            serde_json::to_string(&self.access.policy().published())
-                .expect("the access policy serializes"),
-            self.access.queue_wait().as_millis()
-        ));
-        json.push('}');
+        json.push_str(&self.front.info_json_tail());
         json
     }
 
@@ -408,70 +369,5 @@ impl UnifiedServerData {
             None => return Response::Error(format!("unknown db_id {}", query.db_id)),
         };
         harmony_batch_response(db, query)
-    }
-
-    pub(crate) fn handle_oram_lookup(&self, query: &OramLookupRequest) -> Response {
-        #[cfg(feature = "cuckoo-oram")]
-        {
-            if self.state.get_db(query.db_id).is_none() {
-                return Response::Error(format!("unknown db_id {}", query.db_id));
-            }
-            let Some(tables) = self.direct_oram.get(&query.db_id) else {
-                return Response::Error(format!(
-                    "Direct ORAM not configured for db_id {}; start with --direct-oram-db {}=<dir>",
-                    query.db_id, query.db_id
-                ));
-            };
-            let t = Instant::now();
-            let lookup = match tables.lookup_batch(&query.script_hashes, &query.slot_present) {
-                Ok(v) => v,
-                Err(e) => return Response::Error(format!("Direct ORAM lookup failed: {}", e)),
-            };
-            unsafe_debug_log!(
-                "[direct-oram-lookup] db={} slots={}, budget={} in {:.2?}",
-                query.db_id,
-                query.script_hashes.len(),
-                tables.access_budget,
-                t.elapsed(),
-            );
-            let actual_chunk_bytes = lookup.iter().try_fold(0usize, |acc, item| {
-                acc.checked_add(item.raw_chunk_data.len())
-                    .ok_or_else(|| "direct ORAM response chunk byte count overflow".to_string())
-            });
-            let actual_chunk_bytes = match actual_chunk_bytes {
-                Ok(bytes) => bytes,
-                Err(e) => return Response::Error(e),
-            };
-            let trailing_padding_bytes = match direct_oram_response_padding_bytes(
-                tables.access_budget,
-                query.script_hashes.len(),
-                tables.index.hash_fns,
-                actual_chunk_bytes,
-            ) {
-                Ok(bytes) => bytes,
-                Err(e) => return Response::Error(e),
-            };
-            Response::OramLookupResult(OramLookupResult {
-                db_id: query.db_id,
-                items: lookup
-                    .into_iter()
-                    .map(|item| OramLookupItem {
-                        found: item.found,
-                        whale: item.whale,
-                        start_chunk_id: item.start_chunk_id.unwrap_or(0),
-                        num_chunks: item.num_chunks,
-                        raw_chunk_data: item.raw_chunk_data,
-                    })
-                    .collect(),
-                trailing_padding_bytes,
-            })
-        }
-        #[cfg(not(feature = "cuckoo-oram"))]
-        {
-            let _ = query;
-            Response::Error(
-                "ORAM lookup requires building unified_server with --features cuckoo-oram".into(),
-            )
-        }
     }
 }

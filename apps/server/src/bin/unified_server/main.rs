@@ -1,18 +1,17 @@
-//! Unified PIR WebSocket server: DPF, OnionPIR, HarmonyPIR and Direct ORAM
-//! from one process. `--serve-hints` / `--serve-queries` pick the request
+//! Unified PIR WebSocket server: DPF, OnionPIR and HarmonyPIR from one
+//! process. `--serve-hints` / `--serve-queries` pick the request
 //! set; `--role primary` also loads OnionPIR.
 //!
-//! Usage: `unified_server --help` prints the flag reference (`cli::USAGE_V1`);
+//! Usage: `unified_server --help` prints the flag reference (`USAGE_V1`);
 //! `unified_server --version` prints the crate version, git revision, and
 //! binary sha256. Production flags come from the reviewed run scripts.
 
 mod dispatch;
 mod harmony_hints;
-mod logging;
 mod onion;
-mod oram;
 mod scan_batch;
 mod state;
+mod table_access;
 
 // The connection loop, access policy, credits and shared requests live in
 // pir-server-common; re-exported so `crate::io::…` and friends resolve.
@@ -25,12 +24,12 @@ pub(crate) use cli::*;
 #[allow(unused_imports)]
 pub(crate) use harmony_hints::*;
 pub(crate) use io::*;
-pub(crate) use logging::*;
 #[allow(unused_imports)]
 pub(crate) use onion::*;
-#[allow(unused_imports)]
-pub(crate) use oram::*;
+pub(crate) use pir_server_common::unsafe_debug_log;
 pub(crate) use state::*;
+#[allow(unused_imports)]
+pub(crate) use table_access::*;
 
 use runtime::config::ServerConfig;
 use runtime::db_proof::load_database_proof_bundle;
@@ -43,25 +42,40 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// `--oram-only` answers Direct ORAM and nothing else that would read table
-/// files the host does not hold.
-fn validate_oram_only_cli_v1(args: &CliArgs) -> Result<(), String> {
-    if !cfg!(feature = "cuckoo-oram") {
-        return Err("--oram-only needs a build with --features cuckoo-oram".into());
-    }
-    if args.config_path.is_none() {
-        return Err(
-            "--oram-only needs --config: each database's proof_v2_dir supplies its geometry".into(),
-        );
-    }
-    Ok(())
+/// Flag reference printed by `--help`. Production values come from the
+/// reviewed run scripts and unit files, never from this text.
+pub(crate) const USAGE_V1: &str = "\
+unified_server - BitcoinPIR unified PIR server (DPF, OnionPIR, HarmonyPIR)
+
+usage: unified_server [FLAGS]           production flags come from the reviewed run
+                                        scripts and unit files (docs/PRODUCTION_OPERATIONS.md)
+       unified_server --help | -h       print this text and exit
+       unified_server --version | -V    print crate version, git revision, binary sha256
+
+listener:      --bind-address ADDR  --port N  --role primary|secondary  --serve-hints
+               --serve-queries  --max-connections N  --connection-idle-timeout-ms MS
+               --websocket-handshake-timeout-ms MS
+databases:     --config databases.toml | --data-dir DIR
+attestation:   --vcek-dir DIR  --identity-key-path FILE  --identity-cert-path FILE
+               --identity-server-id ID
+credits:       --credit-issuer-url URL  --credit-issuer-pubkey FILE  --credit-server-id ID
+               --require-credits
+access:        --access BACKEND=free|paid|best-effort[:N[:GAS_PER_HOUR]]  (BACKEND: dpf harmony
+               onion; repeatable)  --free-threads N  --free-queue-wait-ms MS
+               --api-key-file FILE  (`SHA256HEX LABEL` per line; listed keys are unmetered)
+hint pool:     --pool-size N  --pool-dir DIR
+";
+
+/// `--help` / `--version` as the only argument: the text to print.
+pub(crate) fn informational(args: &[String]) -> Option<String> {
+    informational_argument_v1(args, "unified_server", USAGE_V1)
 }
 
 // ─── Main ───────────────────────────────────────────────────────────────────
 
 #[tokio::main]
 async fn main() {
-    if let Some(text) = informational_argument_v1(&std::env::args().collect::<Vec<_>>()) {
+    if let Some(text) = informational(&std::env::args().collect::<Vec<_>>()) {
         print!("{text}");
         return;
     }
@@ -74,10 +88,6 @@ async fn main() {
         ServerRole::Primary => "primary",
         ServerRole::Secondary => "secondary",
     };
-
-    if args.oram_only {
-        validate_oram_only_cli_v1(&args).unwrap_or_else(|error| fatal_cli(error));
-    }
 
     // The channel key is generated fresh at every boot and never touches
     // disk; the attestation report binds its public half.
@@ -129,18 +139,7 @@ async fn main() {
                 index_params: INDEX_PARAMS,
                 chunk_params: CHUNK_PARAMS,
             };
-            let mut db = if args.oram_only {
-                let proof_v2_dir = db_cfg.proof_v2_dir.as_ref().unwrap_or_else(|| {
-                    fatal_cli(format!(
-                        "--oram-only: database {} ({}) has no proof_v2_dir",
-                        i, db_cfg.name
-                    ))
-                });
-                io::load_oram_only_database_v1(i as u8, proof_v2_dir, descriptor)
-                    .unwrap_or_else(|error| fatal_cli(error))
-            } else {
-                load_runtime_database_v1(&db_path, descriptor)
-            };
+            let mut db = load_runtime_database_v1(&db_path, descriptor);
             if let Some(proof_dir) = db_cfg.proof_dir.as_ref() {
                 db.db_proof = Some(
                     load_database_proof_bundle(i as u8, proof_dir).unwrap_or_else(|e| {
@@ -159,7 +158,7 @@ async fn main() {
                     proof_dir.display()
                 );
             }
-            if let Some(proof_dir) = db_cfg.proof_v2_dir.as_ref().filter(|_| !args.oram_only) {
+            if let Some(proof_dir) = db_cfg.proof_v2_dir.as_ref() {
                 db.db_proof_v2 = Some(
                     load_database_proof_bundle(i as u8, proof_dir).unwrap_or_else(|e| {
                         panic!(
@@ -209,94 +208,9 @@ async fn main() {
         all_databases.push(main_db);
     }
 
-    #[cfg(not(feature = "cuckoo-oram"))]
-    {
-        let _ = (
-            args.direct_oram_drain_per_access,
-            args.direct_oram_access_budget,
-            args.direct_oram_encrypted,
-            args.direct_oram_key_hex.as_ref(),
-            args.direct_oram_state_key_hex.as_ref(),
-            args.direct_oram_cache_levels,
-            args.direct_oram_auth_store,
-            args.direct_oram_trusted_state_dbs.as_slice(),
-        );
-        if !args.direct_oram_dbs.is_empty() || !args.direct_oram_trusted_state_dbs.is_empty() {
-            eprintln!(
-                "ERROR: Direct ORAM flags require building unified_server with --features cuckoo-oram"
-            );
-            std::process::exit(2);
-        }
+    if !args.direct_oram_dbs.is_empty() || !args.direct_oram_trusted_state_dbs.is_empty() {
+        fatal_cli("Direct ORAM is served by the oram_server binary, not unified_server");
     }
-
-    #[cfg(feature = "cuckoo-oram")]
-    let direct_oram = {
-        let trusted_state_dirs: BTreeMap<u8, PathBuf> =
-            args.direct_oram_trusted_state_dbs.iter().cloned().collect();
-        let mut opened = HashMap::new();
-        for (db_id, oram_dir) in &args.direct_oram_dbs {
-            let db_id = *db_id;
-            let Some((_, db_label, _)) = db_paths.iter().find(|(id, _, _)| *id == db_id) else {
-                fatal_cli(format!(
-                    "Direct ORAM configured for unknown db_id={db_id} (loaded db_ids: {:?})",
-                    db_paths.iter().map(|(id, _, _)| *id).collect::<Vec<_>>()
-                ));
-            };
-            // Unencrypted or unauthenticated pages, or controller state kept
-            // with the pages, would let the host learn which blocks a query reads.
-            if !args.direct_oram_encrypted || !args.direct_oram_auth_store {
-                fatal_cli(format!(
-                    "Direct ORAM for db_id={db_id} needs --direct-oram-encrypted and --direct-oram-auth-store"
-                ));
-            }
-            let Some(trusted_state_dir) = trusted_state_dirs.get(&db_id) else {
-                fatal_cli(format!(
-                    "Direct ORAM for db_id={db_id} needs --direct-oram-trusted-state-db {db_id}=<dir>"
-                ));
-            };
-            println!(
-                "  Direct ORAM: enabled for db_id={} name={}, dir={}, trusted_state_dir={}, access_budget={}, drain_per_access={}, cache_levels={}",
-                db_id,
-                db_label,
-                oram_dir.display(),
-                trusted_state_dir.display(),
-                args.direct_oram_access_budget,
-                args.direct_oram_drain_per_access,
-                args.direct_oram_cache_levels,
-            );
-            let tables = DirectOramTables::open_with_trusted_state(
-                oram_dir,
-                Some(trusted_state_dir),
-                args.direct_oram_drain_per_access,
-                args.direct_oram_access_budget,
-                args.direct_oram_encrypted,
-                args.direct_oram_key_hex.as_deref(),
-                args.direct_oram_state_key_hex.as_deref(),
-                args.direct_oram_cache_levels,
-                args.direct_oram_auth_store,
-                true,
-            )
-            .unwrap_or_else(|e| {
-                panic!(
-                    "failed to open Direct ORAM for db_id={} ({}): {}",
-                    db_id, db_label, e
-                )
-            });
-            tables
-                .validate_dataset_binding(&all_databases[db_id as usize])
-                .unwrap_or_else(|error| {
-                    panic!(
-                        "failed to bind Direct ORAM to verified DB for db_id={} ({}): {}",
-                        db_id, db_label, error
-                    )
-                });
-            opened.insert(db_id, tables);
-        }
-        if opened.is_empty() {
-            println!("  Direct ORAM: disabled (use --direct-oram-db <db_id>=<dir> to enable)");
-        }
-        opened
-    };
 
     let (onionpir_txs, onionpir_infos, onionpir_merkle_per_db) =
         crate::onion::setup_onionpir_workers(&args, &db_paths);
@@ -311,7 +225,7 @@ async fn main() {
 
     // ── Channel key, VCEK chain, announcement bundle ────────────────────
     let (state, credit_identity) =
-        front::build_server_state(&args, all_databases, channel_pubkey, args.oram_only);
+        front::build_server_state(&args, all_databases, channel_pubkey, false);
 
     // ── Initialize the HarmonyPIR V2 hint pool for database 0 (if enabled) ──
     let mut hint_pools = BTreeMap::new();
@@ -347,13 +261,6 @@ async fn main() {
 
     // Credits, access policy, API keys and the gas table.
     let front = {
-        #[cfg(feature = "cuckoo-oram")]
-        let oram_slots: BTreeMap<u8, u64> = direct_oram
-            .iter()
-            .map(|(db_id, tables)| (*db_id, tables.access_budget as u64))
-            .collect();
-        #[cfg(not(feature = "cuckoo-oram"))]
-        let oram_slots: BTreeMap<u8, u64> = BTreeMap::new();
         let onion: Vec<_> = onionpir_infos
             .iter()
             .map(|info| info.as_ref().map(OnionPirInfo::geometry))
@@ -364,8 +271,8 @@ async fn main() {
             credit_identity,
             channel_keypair,
             &onion,
-            &oram_slots,
-            args.oram_only,
+            &BTreeMap::new(),
+            false,
         )
         .await
     };
@@ -376,8 +283,6 @@ async fn main() {
         onionpir_infos,
         onionpir_merkle: onionpir_merkle_per_db,
         hint_pools,
-        #[cfg(feature = "cuckoo-oram")]
-        direct_oram,
         v2_half_pending: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         dpf_scans: Default::default(),
     });

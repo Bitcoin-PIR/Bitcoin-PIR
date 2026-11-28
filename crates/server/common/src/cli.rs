@@ -74,13 +74,6 @@ pub struct CliArgs {
     /// DPF batches, OnionPIR queries, the HarmonyPIR query phase, Merkle
     /// siblings and tree-tops.
     pub serve_queries: bool,
-    /// Serve Direct ORAM only (`--oram-only`). Each configured database is
-    /// built from its V2 proof (geometry, chain anchor, exact `server-db`
-    /// manifest) instead of its table files, which the host does not hold.
-    /// Of the query requests only ORAM lookups are answered, and the
-    /// attestation carries `pir_core::attest::oram_only_manifest_root` for
-    /// each database instead of its manifest root.
-    pub oram_only: bool,
     /// Path to the server's long-lived Ed25519 identity key (raw 32-byte
     /// seed). Combined with `--identity-cert-path` to build the
     /// REQ_ANNOUNCE bundle. If either is missing or fails to load,
@@ -182,44 +175,17 @@ pub fn fatal_cli(msg: impl AsRef<str>) -> ! {
     std::process::exit(2);
 }
 
-/// Flag reference printed by `--help`. Production values come from the
-/// reviewed run scripts and unit files, never from this text.
-pub const USAGE_V1: &str = "\
-unified_server - BitcoinPIR unified PIR server (DPF, OnionPIR, HarmonyPIR, Direct ORAM)
-
-usage: unified_server [FLAGS]           production flags come from the reviewed run
-                                        scripts and unit files (docs/PRODUCTION_OPERATIONS.md)
-       unified_server --help | -h       print this text and exit
-       unified_server --version | -V    print crate version, git revision, binary sha256
-
-listener:      --bind-address ADDR  --port N  --role primary|secondary  --serve-hints
-               --serve-queries  --max-connections N  --connection-idle-timeout-ms MS
-               --websocket-handshake-timeout-ms MS
-databases:     --config databases.toml | --data-dir DIR  --oram-only
-attestation:   --vcek-dir DIR  --identity-key-path FILE  --identity-cert-path FILE
-               --identity-server-id ID
-credits:       --credit-issuer-url URL  --credit-issuer-pubkey FILE  --credit-server-id ID
-               --require-credits
-access:        --access BACKEND=free|paid|best-effort[:N[:GAS_PER_HOUR]]  (BACKEND: dpf harmony
-               onion oram; repeatable)  --free-threads N  --free-queue-wait-ms MS
-               --api-key-file FILE  (`SHA256HEX LABEL` per line; listed keys are unmetered)
-hint pool:     --pool-size N  --pool-dir DIR
-direct oram:   --direct-oram-db ID=DIR  --direct-oram-trusted-state-db ID=DIR
-               --direct-oram-drain-per-access N  --direct-oram-access-budget N
-               --direct-oram-cache-levels N  --direct-oram-encrypted  --direct-oram-key-hex HEX
-               --direct-oram-state-key-hex HEX  --direct-oram-auth-store
-";
-
 /// `--help`/`-h` and `--version`/`-V` as the only argument print and exit 0
 /// before anything else runs; any other argument list goes to the parser,
-/// which still rejects unknown flags. Returns the text to print.
-pub fn informational_argument_v1(args: &[String]) -> Option<String> {
+/// which still rejects unknown flags. Returns the text to print: the
+/// binary's own `usage`, or its version line under `name`.
+pub fn informational_argument_v1(args: &[String], name: &str, usage: &str) -> Option<String> {
     if args.len() != 2 {
         return None;
     }
     match args[1].as_str() {
-        "--help" | "-h" => Some(USAGE_V1.to_owned()),
-        "--version" | "-V" => Some(version_line_v1()),
+        "--help" | "-h" => Some(usage.to_owned()),
+        "--version" | "-V" => Some(version_line_v1(name)),
         _ => None,
     }
 }
@@ -227,7 +193,7 @@ pub fn informational_argument_v1(args: &[String]) -> Option<String> {
 /// One line: crate version, the git revision baked at build time, and the
 /// sha256 of the running executable (what the client pins), for install
 /// sanity checks.
-pub fn version_line_v1() -> String {
+pub fn version_line_v1(name: &str) -> String {
     let digest = pir_runtime_core::attest::self_exe_sha256();
     let binary = if digest == [0u8; 32] {
         "unavailable".to_owned()
@@ -235,7 +201,7 @@ pub fn version_line_v1() -> String {
         hex::encode(digest)
     };
     format!(
-        "unified_server {} git_rev={} binary_sha256={}\n",
+        "{name} {} git_rev={} binary_sha256={}\n",
         env!("CARGO_PKG_VERSION"),
         pir_runtime_core::attest::GIT_REV,
         binary
@@ -268,7 +234,6 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
     let mut connection_idle_timeout_ms: u64 = 30_000;
     let mut serve_hints = false;
     let mut serve_queries = false;
-    let mut oram_only = false;
     let mut identity_key_path: Option<PathBuf> = None;
     let mut identity_cert_path: Option<PathBuf> = None;
     let mut identity_server_id: Option<String> = None;
@@ -420,9 +385,6 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
             "--serve-queries" => {
                 serve_queries = true;
             }
-            "--oram-only" => {
-                oram_only = true;
-            }
             "--identity-key-path" => {
                 if let Some(p) = args.get(i + 1) {
                     identity_key_path = Some(PathBuf::from(p));
@@ -518,7 +480,6 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
         connection_idle_timeout_ms,
         serve_hints,
         serve_queries,
-        oram_only,
         identity_key_path,
         identity_cert_path,
         identity_server_id,

@@ -45,7 +45,8 @@ reopening that decision).
 (what every server binary shares), `crates/sdk`
 (core/client/wasm), `crates/trust`, `crates/directory/nostr` (Nostr
 service-directory codec), `apps/server`
-(unified_server), `apps/admin`, `apps/directory-relay`, `tools/db-builder`,
+(unified_server), `apps/oram-server` (oram_server, the TEE binary),
+`apps/admin`, `apps/directory-relay`, `tools/db-builder`,
 `web/` (browser client), `deploy/`. Full map in
 [`README.md`](README.md);
 terminology in [`GLOSSARY.md`](GLOSSARY.md).
@@ -67,9 +68,10 @@ cd web && npm run build && npm test
   AMD Milan SEV-SNP, `--oram-only`; Flows E–F). All operations route through
   `docs/PRODUCTION_OPERATIONS.md` and its runbooks — never improvise from
   memory or old documents.
-- Production binaries are bare-Cargo builds (`--locked --release -p runtime`,
-  a VPSBG TEE host adds `--features cuckoo-oram`) + `strip --strip-debug`. The Nix flake
-  is a development harness only.
+- Production binaries are bare-Cargo builds (`--locked --release -p runtime
+  --bin unified_server`; the Direct ORAM TEE host builds `-p oram-server --bin
+  oram_server`) + `strip --strip-debug`. The Nix flake is a development
+  harness only.
 - Production databases come from the locked external attested-builder;
   `scripts/build_full.sh` and `tools/db-builder` are development-only.
   Read `docs/DATABASE_ARTIFACT_RETENTION.md` before deleting or rebuilding

@@ -233,7 +233,7 @@ also in `scripts/dracut/96bpir-unified-server/module-setup.sh` and
   `/home/pir/data/`, verify hashes, write a candidate `databases.toml`, keep a
   timestamped copy of the active one. Check `pir1_disk_used` first.
 - Direct ORAM host: Flow F `open`, `scripts/stage_vpsbg_tier3_generation.sh`,
-  `close --image-id` with the id `open` printed. With `--oram-only` it reads
+  `close --image-id` with the id `open` printed. `oram_server` reads
   `MANIFEST.toml`, proof sidecars and `oram-direct-inputs/`, not the tables;
   check its free space.
 - Server 1: the operator copies the new directories from pir1 over the read-only

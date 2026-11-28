@@ -11,9 +11,9 @@ The code is the source of truth. Each shape names its encoder; line numbers
 are as of this page's last edit, and the function name is the stable handle.
 `protocol.rs` and `onionpir.rs` are in `crates/protocol/runtime/src/`;
 `front.rs`, `serve.rs`, `io.rs`, `credit_meter.rs` and `credit_gate.rs` are
-in `crates/server/common/src/`; `dispatch.rs`, `state.rs` and `oram.rs` are
-in `apps/server/src/bin/unified_server/`; `hint_pool.rs` is in
-`apps/server/src/`. The Rust SDK
+in `crates/server/common/src/`; `dispatch.rs` and `state.rs` are in
+`apps/server/src/bin/unified_server/`; `hint_pool.rs` is in
+`apps/server/src/`; `oram.rs` is in `apps/oram-server/src/`. The Rust SDK
 (`crates/sdk/client`) and the web client (`web/src`) keep their own copies of
 the opcodes they send.
 
@@ -78,11 +78,12 @@ The operator sets these per server (serve.rs:354;
 
 - `--serve-queries`: the query opcodes `0x11 0x21 0x33 0x34 0x43 0x50–0x56
   0x60` (`is_query_bearing_variant`, serve.rs:19). Without it they get
-  `RESP_ERROR`; with `--oram-only`, `0x60` is the only one served.
+  `RESP_ERROR`; `oram_server` serves `0x60` only.
 - `--serve-hints`: the HarmonyPIR hint requests `0x41 0x44 0x46`.
 - OnionPIR opcodes are answered by a server that loaded OnionPIR databases
-  (primary role); elsewhere they are unsupported. `0x60` needs a build with
-  `--features cuckoo-oram` and a Direct ORAM database.
+  (primary role); elsewhere they are unsupported. `0x60` is answered by
+  `oram_server` with a Direct ORAM database; `unified_server` does not serve
+  it.
 - Metering ([Credits and gas](CREDITS.md)): every query and hint opcode is
   priced in gas and assigned a backend (`dpf`, `harmony`, `onion`, `oram`) by
   `metered_op_for_frame` (credit_meter.rs:97). The backend's access policy
@@ -151,7 +152,7 @@ the database, sent only when it is not 0.
   (`encode_db_catalog`, protocol.rs:1821).
 - `0x03`: empty → UTF-8 JSON with the database parameters, OnionPIR
   parameters, Merkle roots, the gas card and the access policy
-  (`server_info_json`, state.rs:234).
+  (`server_info_json`, state.rs:226).
 - `0x05`: `[nonce 32]` → `[report_len u32][SEV-SNP report][n u8]
   [n × manifest_root 32][binary_sha256 32][server_static_pub 32]
   [git_rev_len u16][git_rev]`, then `[len u32][PEM]` for the AMD ARK, ASK and
@@ -187,22 +188,22 @@ the database, sent only when it is not 0.
   `[round_id u16][num_groups u8][results_per_group u8]`, then
   `[len u16][result]` each (`encode_batch_result`, protocol.rs:1290).
 - `0x34`: optional `[db_id u8]` → the database's
-  `merkle_bucket_tree_tops.bin`, verbatim (dispatch.rs:165).
+  `merkle_bucket_tree_tops.bin`, verbatim (dispatch.rs:146).
 
 ### HarmonyPIR
 
 - `0x41`: `[prp_key 16][prp_backend u8][level u8][n u8][n × group_id u8]`,
   opt `db_id` → one `RESP_HARMONY_HINTS` record per group,
-  `[group_id u8][n u32][t u32][m u32][hints]` (dispatch.rs:207; the record
+  `[group_id u8][n u32][t u32][m u32][hints]` (dispatch.rs:188; the record
   is built by `compute_and_serialize_hint_frame`, hint_pool.rs:518).
 - `0x44`: `[0xff][0x00]`, opt `db_id` → `RESP_HARMONY_HINTS_KEY`
   `[prp_backend u8][0xff][total_groups u8][prp_key 16]`
   (`build_key_preamble`, hint_pool.rs:102), the `0x41` records of every
   INDEX then every CHUNK group, and the end marker `[0x41][0xff]`
-  (dispatch.rs:312).
+  (dispatch.rs:293).
 - `0x46`: `[session_token 16, not all zero][side u8: 0 INDEX, 1 CHUNK]`, opt
   `db_id` → as `0x44`, with one side's records. The two requests that share
-  a token, one per side, get the same server-chosen key (dispatch.rs:423).
+  a token, one per side, get the same server-chosen key (dispatch.rs:404).
 - `0x43`: `[level u8][round_id u16][num_groups u16][sub_queries u8]`, then per
   group `[group_id u8]` and per sub-query `[count u32][count × index u32]`,
   opt `db_id` (`encode_harmony_batch_query`, protocol.rs:1481) →
@@ -223,7 +224,7 @@ the database, sent only when it is not 0.
   `round_id = sibling_level × 100 + round`.
 - `0x54` and `0x56`: optional `[db_id u8]` → the database's
   `merkle_onion_tree_tops.bin` (every INDEX and DATA tree), verbatim, on
-  either opcode (dispatch.rs:796).
+  either opcode (dispatch.rs:747).
 
 ### Direct ORAM
 
@@ -234,7 +235,7 @@ the database, sent only when it is not 0.
   `[flags u8: 1 found, 2 whale][start_chunk_id u32][num_chunks u8][len u32]
   [chunk bytes]`, then zero bytes up to a size fixed by the database's
   public access budget and the slot count (`encode_oram_lookup_result`,
-  protocol.rs:1727; `direct_oram_response_padding_bytes`, oram.rs:1026).
+  protocol.rs:1727; `direct_oram_response_padding_bytes`, oram.rs:918).
 
 ## Errors
 
@@ -247,7 +248,7 @@ protocol.rs:929). The text is for people, except two prefixes clients act on:
   best-effort lane is full; pay, wait, or go elsewhere.
 
 An opcode the server does not serve gets `unsupported request 0x.. for
-<role> role` (dispatch.rs:941). A malformed body gets `RESP_ERROR`, except
+<role> role` (dispatch.rs:892). A malformed body gets `RESP_ERROR`, except
 for `0x05`, `0x11`, `0x21`, `0x33`, `0x41`, `0x43`, `0x51`, `0x52`, `0x53` and
 `0x55`, which the server drops without a reply.
 

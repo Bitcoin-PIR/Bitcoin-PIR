@@ -1,4 +1,4 @@
-use crate::front::Frame;
+use crate::front::{spawn_heavy, Frame};
 use crate::harmony_hints::*;
 use crate::io::*;
 use crate::onion::PirCommand;
@@ -13,25 +13,6 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
-/// Run a metered frame's heavy work off the async workers. A frame served
-/// on a best-effort free lane (docs/CREDITS.md "Access policy") runs it on
-/// that lane's small low-priority pool, so its rayon work cannot crowd out
-/// paid frames; every other frame runs as before.
-fn spawn_heavy<F, R>(
-    free_pool: &Option<Arc<rayon::ThreadPool>>,
-    work: F,
-) -> tokio::task::JoinHandle<R>
-where
-    F: FnOnce() -> R + Send + 'static,
-    R: Send + 'static,
-{
-    let pool = free_pool.clone();
-    tokio::task::spawn_blocking(move || match pool {
-        Some(pool) => pool.install(work),
-        None => work(),
-    })
-}
-
 /// Every request the shared front does not answer: the engines' requests,
 /// and an error for a variant none of them serves.
 pub(crate) async fn handle_variant<S>(server: Arc<UnifiedServerData>, frame: Frame<'_, S>)
@@ -42,7 +23,7 @@ where
         payload,
         sink,
         channel_session,
-        request_was_encrypted,
+        request_was_encrypted: _,
         role_name,
         client_id,
         peer,
@@ -658,36 +639,6 @@ where
                 }
             }
         }
-        REQ_ORAM_LOOKUP => {
-            if !request_was_encrypted {
-                let resp = Response::Error(
-                    "REQ_ORAM_LOOKUP must be sent inside the encrypted channel".into(),
-                );
-                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                return;
-            }
-            match Request::decode(payload) {
-                Ok(Request::OramLookup(q)) => {
-                    let s = Arc::clone(&server);
-                    let resp = spawn_heavy(&free_pool, move || s.handle_oram_lookup(&q))
-                        .await
-                        .unwrap();
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                }
-                Ok(other) => {
-                    let resp = Response::Error(format!(
-                        "unexpected request type for ORAM lookup: {:?}",
-                        other
-                    ));
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                }
-                Err(e) => {
-                    let resp = Response::Error(format!("ORAM lookup decode error: {}", e));
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                }
-            }
-        }
-
         // ── OnionPIR (primary only, if available) ────────────
         REQ_REGISTER_KEYS if server.has_any_onionpir() => match RegisterKeysMsg::decode(body) {
             Ok(keys_msg) => {

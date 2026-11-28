@@ -77,8 +77,8 @@
     # Use: `nix build .#unified-server` → ./result/bin/unified_server
     packages.${system} = {
       # Hermetic, bit-reproducible build — development/reproducibility
-      # use only (and it lacks the `cuckoo-oram` feature the Direct ORAM
-      # host's production binary requires).
+      # use only (and the Direct ORAM host runs `oram_server`, which this
+      # derivation does not build).
       # Production binaries are bare-Cargo builds per CLAUDE.md; do not
       # pin this derivation's sha256 as a production release identity.
       unified-server = pkgs.rustPlatform.buildRustPackage {

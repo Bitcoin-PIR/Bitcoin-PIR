@@ -1,12 +1,12 @@
 #!/bin/sh
-# runit service: BitcoinPIR unified_server.
+# runit service: the BitcoinPIR Direct ORAM server (oram_server).
 #
 # Lives at /etc/sv/unified_server/run inside the initramfs. runsvdir
 # starts this; runit restarts on exit (1s default backoff).
 #
 # Main flags:
-#   --port 8091 --role secondary --serve-queries --oram-only
-#                       (Direct ORAM only; no DPF, HarmonyPIR or OnionPIR)
+#   --port 8091 --role secondary --serve-queries
+#                       (oram_server serves Direct ORAM and nothing else)
 #   --config /home/pir/data/databases.toml   (loaded from rootfs via
 #                                             bpir-tier3-init's bind mount)
 #   --direct-oram-db 0=... / 1=...
@@ -26,7 +26,7 @@
 ORAMCTL=/usr/local/bin/oramctl
 TIER3_DATA_ROOT=/home/pir/data
 TIER3_DATABASES_CONFIG="$TIER3_DATA_ROOT/databases.toml"
-UNIFIED_SERVER=/usr/local/bin/unified_server
+ORAM_SERVER=/usr/local/bin/oram_server
 
 ORAM_BOOT_ROOT=/home/pir/data/.oram-boot
 ORAM_BUILD_LOG_DIR=/home/pir/data/oram-boot-logs
@@ -519,7 +519,7 @@ verify_direct_oram_publish() {
     echo "[unified-server-run] verified published $db_label direct ORAM paths" >&2
 }
 
-[ -x "$UNIFIED_SERVER" ] || fatal "$UNIFIED_SERVER missing from UKI"
+[ -x "$ORAM_SERVER" ] || fatal "$ORAM_SERVER missing from UKI"
 # Core dumps and swap would write guest memory (ORAM keys and state) to the
 # host-visible disk. BusyBox ash provides the ulimit builtin.
 # shellcheck disable=SC3045
@@ -591,12 +591,11 @@ start_unified_server_runtime_log
 # Direct ORAM is free on a best-effort lane (docs/CREDITS.md "Access
 # policy"). A paid lane needs a server identity (--identity-*) plus the
 # --credit-issuer-* flags.
-exec "$UNIFIED_SERVER" \
+exec "$ORAM_SERVER" \
     --port 8091 \
     --role secondary \
     --serve-queries \
     --config /home/pir/data/databases.toml \
-    --oram-only \
     --direct-oram-db "0=$ORAM_FULL_DIR" \
     --direct-oram-trusted-state-db "0=$ORAM_FULL_TRUSTED_STATE_DIR" \
     --direct-oram-drain-per-access 2 \
