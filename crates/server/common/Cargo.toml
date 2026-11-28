@@ -18,7 +18,6 @@ pir-core = { path = "../../protocol/core" }
 pir-runtime-core = { path = "../../protocol/runtime" }
 pir-identity = { path = "../../trust/identity" }
 pir-credit = { path = "../../trust/pir-credit" }
-pir-db-attest = { path = "../../trust/db-attest" }
 # Issuer client: HTTPS to the credit issuer over the TLS stack
 # tokio-tungstenite already pins.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

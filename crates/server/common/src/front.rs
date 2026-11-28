@@ -57,8 +57,8 @@ pub struct Front {
     /// Whether this server accepts PIR query opcodes (DPF + OnionPIR +
     /// HarmonyPIR query phase). Mirrors `CliArgs::serve_queries`.
     pub serve_queries: bool,
-    /// Direct ORAM only (`--oram-only`): the databases carry no table data,
-    /// so every other query request is refused. Mirrors `CliArgs::oram_only`.
+    /// Direct ORAM only (the `oram_server` binary): the databases carry no
+    /// table data, so every other query request is refused.
     pub oram_only: bool,
 }
 
@@ -78,6 +78,25 @@ pub struct Frame<'a, S> {
     /// The low-priority pool of the best-effort free lane this frame was
     /// admitted on, if any.
     pub free_pool: Option<Arc<rayon::ThreadPool>>,
+}
+
+/// Run a metered frame's heavy work off the async workers. A frame served
+/// on a best-effort free lane (docs/CREDITS.md "Access policy") runs it on
+/// that lane's small low-priority pool, so its rayon work cannot crowd out
+/// paid frames; every other frame runs as before.
+pub fn spawn_heavy<F, R>(
+    free_pool: &Option<Arc<rayon::ThreadPool>>,
+    work: F,
+) -> tokio::task::JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let pool = free_pool.clone();
+    tokio::task::spawn_blocking(move || match pool {
+        Some(pool) => pool.install(work),
+        None => work(),
+    })
 }
 
 /// What a server binary adds to the shared front.
@@ -173,6 +192,51 @@ impl Front {
                 })
                 .collect(),
         }
+    }
+
+    /// Start of the `GET_INFO_JSON` object: geometry of database 0 and the
+    /// role. The caller appends its engines' fields, then
+    /// [`Front::info_json_tail`].
+    pub fn info_json_head(&self) -> String {
+        format!(
+            r#"{{"index_bins_per_table":{},"chunk_bins_per_table":{},"index_k":{},"chunk_k":{},"tag_seed":"0x{:016x}","index_dpf_n":{},"chunk_dpf_n":{},"index_slots_per_bin":{},"index_slot_size":{},"chunk_slots_per_bin":{},"chunk_slot_size":{},"role":"{}""#,
+            self.main_db().index.bins_per_table,
+            self.main_db().chunk.bins_per_table,
+            self.main_db().index.params.k,
+            self.main_db().chunk.params.k,
+            self.main_db().index.tag_seed,
+            params::compute_dpf_n(self.main_db().index.bins_per_table),
+            params::compute_dpf_n(self.main_db().chunk.bins_per_table),
+            self.main_db().index.params.slots_per_bin,
+            self.main_db().index.params.slot_size,
+            self.main_db().chunk.params.slots_per_bin,
+            self.main_db().chunk.params.slot_size,
+            match self.role {
+                ServerRole::Primary => "primary",
+                ServerRole::Secondary => "secondary",
+            },
+        )
+    }
+
+    /// End of the `GET_INFO_JSON` object, closing brace included.
+    pub fn info_json_tail(&self) -> String {
+        let mut json = String::new();
+        // Gas per metered request kind, all public geometry (docs/CREDITS.md),
+        // whether this server takes credits, and what each backend charges
+        // (the access policy), so a client presents only where presenting
+        // buys something. `required` is the legacy flag older clients read:
+        // some backend always requires payment.
+        json.push_str(&self.credit_meter.info_json_fragment());
+        json.push_str(&format!(
+            r#","credits":{{"enabled":{},"required":{},"access":{},"free_queue_wait_ms":{}}}"#,
+            self.credits.is_some(),
+            self.access.policy().any_paid(),
+            serde_json::to_string(&self.access.policy().published())
+                .expect("the access policy serializes"),
+            self.access.queue_wait().as_millis()
+        ));
+        json.push('}');
+        json
     }
 
     /// Credits, access policy, API keys and the gas table, in the order the

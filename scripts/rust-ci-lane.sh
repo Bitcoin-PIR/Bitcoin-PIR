@@ -31,8 +31,8 @@ case "$lane" in
     ;;
   runtime-features)
     cargo test --timings --locked --manifest-path vendor/bitcoinpir-oram/Cargo.toml
-    cargo check --locked -p runtime --features cuckoo-oram --all-targets
-    cargo clippy --locked -p runtime --features cuckoo-oram --bin unified_server --no-deps -- -D warnings
+    cargo check --locked -p oram-server --all-targets
+    cargo clippy --locked -p oram-server --bin oram_server --no-deps -- -D warnings
     ;;
   *) usage >&2; exit 2 ;;
 esac

@@ -383,8 +383,7 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                     && is_query_bearing_variant(variant)
                     && variant != REQ_ORAM_LOOKUP
                 {
-                    let resp =
-                        Response::Error("this server serves Direct ORAM only (--oram-only)".into());
+                    let resp = Response::Error("this server serves Direct ORAM only".into());
                     let _ = send_resp(&mut sink, channel_session.as_mut(), resp.encode()).await;
                     continue;
                 }

@@ -1,4 +1,4 @@
-use crate::oram::{CuckooTableAccess, MmapCuckooTable};
+use crate::table_access::{CuckooTableAccess, MmapCuckooTable};
 use harmonypir::params::Params;
 use harmonypir::prp::hoang::HoangPrp;
 use rayon::prelude::*;

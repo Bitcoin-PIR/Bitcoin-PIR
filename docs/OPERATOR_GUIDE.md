@@ -19,7 +19,7 @@ database generation on one WebSocket port. Its flags pick the backends:
 | Backend | Servers per lookup | Status | Serving flags | Privacy rests on |
 | --- | --- | --- | --- | --- |
 | OnionPIR (FHE) | 1 | first-class | `--role primary --serve-queries` | lattice hardness, not the operator |
-| Direct ORAM | 1 | first-class | measured runtime image running `--oram-only` (§6.5) | AMD SEV-SNP; without it the operator sees every query |
+| Direct ORAM | 1 | first-class | measured runtime image running `oram_server` (§6.5) | AMD SEV-SNP; without it the operator sees every query |
 | DPF | 2: server 0 and server 1 | optional | `--serve-queries` on both | the two operators not colluding |
 | HarmonyPIR | 2: hint server and query server | optional | hint `--serve-hints --pool-size N`; query `--serve-queries` | the two operators not colluding |
 
@@ -402,11 +402,11 @@ in; keep the Mac awake (`sudo pmset -a sleep 0 disablesleep 1`).
 ### 6.5 Direct ORAM node
 
 Direct ORAM runs inside an AMD SEV-SNP guest booted from the BitcoinPIR
-runtime UKI ([UKI build](runbooks/uki-build.md)): `unified_server` built with
-`--features cuckoo-oram`, plus a run script that reads `oram-direct-inputs/`
+runtime UKI ([UKI build](runbooks/uki-build.md)): the `oram_server` binary
+(`-p oram-server`), plus a run script that reads `oram-direct-inputs/`
 into guest memory, checks it against hashes baked into the image, rebuilds the
 ORAM every boot (encrypted, authenticated pages on the data disk; controller
-state in guest memory) and starts `--oram-only --access oram=best-effort:2
+state in guest memory) and starts it with `--access oram=best-effort:2
 --free-threads 2`. The image is operator-agnostic: the data disk
 (`/home/pir/data`) supplies `databases.toml`, the proof directories, the
 chip's VCEK chain (`vcek/`) and the tunnel token (`cloudflared/tunnel.env`,

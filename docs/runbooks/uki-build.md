@@ -2,7 +2,7 @@
 
 This is Flow E step 3 in
 [Production operations](../PRODUCTION_OPERATIONS.md). It is the current
-operator entry for the production `unified_server` **runtime** UKI. The
+operator entry for the production Direct ORAM **runtime** UKI (`oram_server`). The
 attested-builder producer UKI is Flow H
 ([Attested-builder Tier 3 UKI](../ATTESTED_BUILDER_TIER3_UKI.md)); do
 not substitute it here. It keeps four different concerns separate so a
@@ -11,7 +11,7 @@ historical experiment cannot silently become the release recipe.
 ## 1. Source and runtime binaries
 
 Use a clean checkout at the exact reviewed release commit, with nothing
-uncommitted: the `unified_server` build compiles `git rev-parse HEAD` into
+uncommitted: the `oram_server` build compiles `git rev-parse HEAD` into
 the binary and appends `-dirty` when `git status --porcelain` prints
 anything. Point `CARGO_HOME` at a new, empty directory outside the checkout:
 cargo then downloads every dependency for this build and checks each
@@ -23,9 +23,8 @@ and `oramctl` from its own lockfile, then strip only debug data:
 
 ```sh
 export CARGO_HOME=/absolute/new-empty-directory
-cargo build --locked --release -p runtime \
-  --features cuckoo-oram --bin unified_server
-strip --strip-debug target/release/unified_server
+cargo build --locked --release -p oram-server --bin oram_server
+strip --strip-debug target/release/oram_server
 cargo build --locked --release \
   --manifest-path vendor/bitcoinpir-oram/Cargo.toml --bin oramctl
 strip --strip-debug vendor/bitcoinpir-oram/target/release/oramctl
@@ -51,7 +50,7 @@ Run [`scripts/build_uki_tier3.sh`](../../scripts/build_uki_tier3.sh) as root on
 the approved Linux build host. Set every release input explicitly:
 
 - `KERNEL`: exact readable VPSBG-compatible kernel image;
-- `BINARY` and `BPIR_UNIFIED_SERVER_BIN`: the same stripped pir2 binary;
+- `BINARY` and `BPIR_ORAM_SERVER_BIN`: the same stripped `oram_server` binary;
 - `ORAMCTL`: exact executable to embed;
 - `BHTM_FROM_LEAF_PROOF`: exact retained proof input;
 - `OUT`: unique absolute candidate path;
@@ -74,8 +73,8 @@ An unexplained change from that mature class is a failed build, not a release.
 ```sh
 sudo env \
   KERNEL=/boot/vmlinuz-EXACT-generic \
-  BINARY=/absolute/clean-checkout/target/release/unified_server \
-  BPIR_UNIFIED_SERVER_BIN=/absolute/clean-checkout/target/release/unified_server \
+  BINARY=/absolute/clean-checkout/target/release/oram_server \
+  BPIR_ORAM_SERVER_BIN=/absolute/clean-checkout/target/release/oram_server \
   ORAMCTL=/absolute/oramctl \
   BHTM_FROM_LEAF_PROOF=/absolute/height-940611.leaf-proof.json \
   OUT=/absolute/unique-release.efi \
@@ -111,7 +110,7 @@ These are distinct claims:
 | Block | Current authority | What it proves |
 | --- | --- | --- |
 | Source | exact Git commit plus `Cargo.lock` | reviewed code and dependency selection |
-| pir2 binary | bare Cargo command above plus binary SHA-256 | exact ORAM-enabled runtime bytes used by the UKI |
+| `oram_server` binary | bare Cargo command above plus binary SHA-256 | exact runtime bytes used by the UKI |
 | UKI assembly | this runbook and `build_uki_tier3.sh` | exact kernel, initramfs inputs, compression, inventory, EFI and archive metadata |
 | Independent launch check | retained EFI + pinned OVMF + required VPSBG launch tuple | predicted SEV measurement can be compared with the chip readback |
 | Nix harness | `flake.nix` / historical reproducibility plan | development reproducibility only; not a production pir2 UKI |

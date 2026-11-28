@@ -108,10 +108,10 @@ fi
 }
 echo "cloudflared: $TIER3_CLOUDFLARED_VERSION (sha256 pinned)"
 
-# The unified_server and oramctl binaries must be built and present.
+# The oram_server and oramctl binaries must be built and present.
 [ -x "$BINARY" ] || {
     echo "error: $BINARY not executable" >&2
-    echo "       run: cargo build --release -p runtime --features cuckoo-oram --bin unified_server" >&2
+    echo "       run: cargo build --locked --release -p oram-server --bin oram_server" >&2
     exit 1
 }
 ORAMCTL_BIN="$ORAMCTL"
@@ -219,7 +219,7 @@ fi
 echo "kernel:                   $KERNEL"
 echo "kernel version:           $KVER"
 echo "cloudflared:              /usr/local/bin/cloudflared ($(/usr/local/bin/cloudflared --version 2>&1 | head -1))"
-echo "unified_server:           $BINARY"
+echo "oram_server:              $BINARY"
 echo "oramctl:                  $ORAMCTL_BIN"
 echo "BHTM from-leaf proof:     $BHTM_FROM_LEAF_PROOF"
 echo "binary sha256:            $BIN_HASH"
@@ -331,7 +331,7 @@ echo "SEV modules confirmed in initramfs: $REQUIRED_SEV_MODS"
 # the startup script invokes. This is inventory validation only; it does not
 # execute the production database build.
 REQUIRED_TIER3_ITEMS=(
-    'usr/local/bin/unified_server$'
+    'usr/local/bin/oram_server$'
     'usr/local/bin/oramctl$'
     'usr/local/bin/direct-oram-supervisor$'
     'etc/sv/unified_server/run$'
@@ -382,7 +382,7 @@ echo "tier3 uki sha256:         $UKI_SHA"
 "$ARCHIVE_SCRIPT" tier3 "$OUT" \
     "kernel=$KERNEL" \
     "kernel_version=$KVER" \
-    "unified_server=$BINARY" \
+    "oram_server=$BINARY" \
     "binary_sha256=$BIN_HASH" \
     "oramctl_sha256=$ORAMCTL_HASH" \
     "bhtm_from_leaf_sha256=$BHTM_PROOF_HASH" \

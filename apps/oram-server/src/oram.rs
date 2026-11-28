@@ -1,14 +1,7 @@
-#[cfg(feature = "cuckoo-oram")]
-use runtime::table::MappedDatabase;
-use runtime::table::MappedSubTable;
-#[cfg(feature = "cuckoo-oram")]
+use pir_runtime_core::table::MappedDatabase;
 use std::path::PathBuf;
 
-#[cfg(feature = "cuckoo-oram")]
-use crate::unsafe_debug_log;
-#[cfg(feature = "cuckoo-oram")]
 use crate::unsafe_oram_detail;
-#[cfg(feature = "cuckoo-oram")]
 use bitcoinpir_oram::{
     circuit_meta_page_bytes, circuit_payload_page_bytes, AeadPageStore, CircuitDirectChunkReader,
     CircuitDirectIndexReader, CircuitOram, CircuitOramState, CircuitStoreAuthLayout,
@@ -17,99 +10,16 @@ use bitcoinpir_oram::{
     PathPageStore, Result as OramResult, TieredMerklePageStore, TieredMerkleState, AEAD_OVERHEAD,
     DIRECT_CHUNK_RECORD_SIZE, EMBEDDED_TREE_AUTH_BYTES_PER_PAGE,
 };
+use pir_server_common::unsafe_debug_log;
 
-/// Narrow read interface for BitcoinPIR cuckoo-table rows.
-///
-/// The mmap implementation below preserves the current behavior exactly. The
-/// shape is intentionally smaller than `MappedSubTable` so an ORAM-backed table
-/// can serve the same `group_id + index` requests without exposing full group
-/// slices. HarmonyPIR is the first caller because its query protocol already
-/// sends explicit bin indices; a native ORAM backend can reuse the same layer.
-pub(crate) trait CuckooTableAccess: Sync {
-    fn bins_per_table(&self) -> usize;
-    fn entry_size(&self) -> usize;
-    fn group_exists(&self, group_id: usize) -> bool;
-    fn append_entry(&self, group_id: usize, idx: usize, dst: &mut Vec<u8>) -> Result<(), String>;
-
-    fn append_entries(
-        &self,
-        group_id: usize,
-        indices: &[u32],
-        zero_fill_oob: bool,
-        dst: &mut Vec<u8>,
-    ) -> Result<(), String> {
-        for &idx in indices {
-            let idx_usize = idx as usize;
-            if idx_usize < self.bins_per_table() {
-                self.append_entry(group_id, idx_usize, dst)?;
-            } else if zero_fill_oob {
-                dst.extend(std::iter::repeat_n(0u8, self.entry_size()));
-            } else {
-                return Err(format!("index {} out of range", idx));
-            }
-        }
-        Ok(())
-    }
-
-    fn finish_request(&self) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn abort_request(&self, _reason: &str) {}
-}
-
-pub(crate) struct MmapCuckooTable<'a> {
-    pub(crate) sub_table: &'a MappedSubTable,
-    pub(crate) entry_size: usize,
-}
-
-impl<'a> MmapCuckooTable<'a> {
-    pub(crate) const fn new(sub_table: &'a MappedSubTable, entry_size: usize) -> Self {
-        Self {
-            sub_table,
-            entry_size,
-        }
-    }
-}
-
-impl CuckooTableAccess for MmapCuckooTable<'_> {
-    fn bins_per_table(&self) -> usize {
-        self.sub_table.bins_per_table
-    }
-
-    fn entry_size(&self) -> usize {
-        self.entry_size
-    }
-
-    fn group_exists(&self, group_id: usize) -> bool {
-        self.sub_table.try_group_bytes(group_id).is_some()
-    }
-
-    fn append_entry(&self, group_id: usize, idx: usize, dst: &mut Vec<u8>) -> Result<(), String> {
-        let table_bytes = self
-            .sub_table
-            .try_group_bytes(group_id)
-            .ok_or_else(|| format!("group_id {} out of range", group_id))?;
-        if idx >= self.sub_table.bins_per_table {
-            return Err(format!("index {} out of range", idx));
-        }
-        let offset = idx * self.entry_size;
-        dst.extend_from_slice(&table_bytes[offset..offset + self.entry_size]);
-        Ok(())
-    }
-}
-
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) type CuckooRawPageStore = Box<dyn PageStore + Send>;
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) enum CuckooOramStore {
     Plain(CuckooRawPageStore),
     Sidecar(TieredMerklePageStore<CuckooRawPageStore, CuckooRawPageStore>),
     Embedded(EmbeddedTreePageStore<CuckooRawPageStore>),
 }
 
-#[cfg(feature = "cuckoo-oram")]
 impl PathPageStore for CuckooOramStore {
     fn page_size(&self) -> usize {
         match self {
@@ -187,13 +97,10 @@ impl PathPageStore for CuckooOramStore {
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) type DirectOramIndexReader = CircuitDirectIndexReader<CuckooOramStore, CuckooOramStore>;
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) type DirectOramChunkReader = CircuitDirectChunkReader<CuckooOramStore, CuckooOramStore>;
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) struct DirectOramIndexTable {
     pub(crate) reader: std::sync::Mutex<DirectOramIndexReader>,
     pub(crate) poisoned: std::sync::Mutex<Option<String>>,
@@ -207,7 +114,6 @@ pub(crate) struct DirectOramIndexTable {
     pub(crate) save_state: bool,
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) struct DirectOramChunkTable {
     pub(crate) reader: std::sync::Mutex<DirectOramChunkReader>,
     pub(crate) poisoned: std::sync::Mutex<Option<String>>,
@@ -221,7 +127,6 @@ pub(crate) struct DirectOramChunkTable {
     pub(crate) save_state: bool,
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) struct DirectOramTables {
     pub(crate) index: DirectOramIndexTable,
     pub(crate) chunk: DirectOramChunkTable,
@@ -237,7 +142,6 @@ pub(crate) struct DirectOramTables {
     pub(crate) request_transaction: std::sync::Mutex<()>,
 }
 
-#[cfg(feature = "cuckoo-oram")]
 impl DirectOramTables {
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
@@ -371,7 +275,6 @@ impl DirectOramTables {
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 impl DirectOramIndexTable {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open(
@@ -516,7 +419,6 @@ impl DirectOramIndexTable {
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 impl DirectOramChunkTable {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open(
@@ -703,14 +605,12 @@ impl DirectOramChunkTable {
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) trait DirectReaderState {
     fn flush_oram(&mut self) -> Result<(), String>;
     fn snapshot_oram(&self) -> CircuitOramState;
     fn auth_state(&self) -> Option<CircuitStoreAuthState>;
 }
 
-#[cfg(feature = "cuckoo-oram")]
 impl DirectReaderState for DirectOramIndexReader {
     fn flush_oram(&mut self) -> Result<(), String> {
         self.oram_mut().flush().map_err(|e| e.to_string())
@@ -725,7 +625,6 @@ impl DirectReaderState for DirectOramIndexReader {
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 impl DirectReaderState for DirectOramChunkReader {
     fn flush_oram(&mut self) -> Result<(), String> {
         self.oram_mut().flush().map_err(|e| e.to_string())
@@ -740,7 +639,6 @@ impl DirectReaderState for DirectOramChunkReader {
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_direct_oram_request<R: DirectReaderState>(
     label: &str,
@@ -821,7 +719,6 @@ pub(crate) fn finish_direct_oram_request<R: DirectReaderState>(
     Ok(())
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn check_direct_poisoned(
     label: &str,
     poisoned: &std::sync::Mutex<Option<String>>,
@@ -836,7 +733,6 @@ pub(crate) fn check_direct_poisoned(
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn poison_direct(
     label: &str,
     poisoned: &std::sync::Mutex<Option<String>>,
@@ -856,7 +752,6 @@ pub(crate) fn poison_direct(
     retained_reason
 }
 
-#[cfg(feature = "cuckoo-oram")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DirectNativeLookupResult {
     pub(crate) found: bool,
@@ -866,7 +761,6 @@ pub(crate) struct DirectNativeLookupResult {
     pub(crate) raw_chunk_data: Vec<u8>,
 }
 
-#[cfg(feature = "cuckoo-oram")]
 #[cfg(test)]
 pub(crate) fn direct_native_lookup_batch(
     tables: &DirectOramTables,
@@ -876,7 +770,6 @@ pub(crate) fn direct_native_lookup_batch(
     tables.lookup_batch(script_hashes, &slot_present)
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn direct_native_lookup_slots(
     tables: &DirectOramTables,
     script_hashes: &[[u8; pir_core::params::SCRIPT_HASH_SIZE]],
@@ -1022,7 +915,6 @@ pub(crate) fn direct_native_lookup_slots(
     Ok(out)
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn direct_oram_response_padding_bytes(
     access_budget: usize,
     slots: usize,
@@ -1050,7 +942,6 @@ pub(crate) fn direct_oram_response_padding_bytes(
     Ok(max_chunk_bytes - actual_chunk_bytes)
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) struct DirectOramPaths {
     pub(crate) meta_image: PathBuf,
     pub(crate) payload_image: PathBuf,
@@ -1061,7 +952,6 @@ pub(crate) struct DirectOramPaths {
     pub(crate) metadata: PathBuf,
 }
 
-#[cfg(feature = "cuckoo-oram")]
 impl DirectOramPaths {
     #[cfg(test)]
     pub(crate) fn new(oram_dir: &std::path::Path, level: DirectLevel) -> Self {
@@ -1087,7 +977,6 @@ impl DirectOramPaths {
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn open_existing_oram_store(
     path: &std::path::Path,
     page_count: usize,
@@ -1134,7 +1023,6 @@ pub(crate) fn open_existing_oram_store(
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_existing_direct_oram_stores(
     paths: &DirectOramPaths,
@@ -1273,7 +1161,6 @@ pub(crate) fn open_existing_direct_oram_stores(
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn open_existing_hash_store(
     path: &std::path::Path,
     auth: &TieredMerkleState,
@@ -1293,7 +1180,6 @@ pub(crate) fn open_existing_hash_store(
     )
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn tiered_hash_pages(
     data_pages: usize,
     hash_page_size: usize,
@@ -1307,7 +1193,6 @@ pub(crate) fn tiered_hash_pages(
     .map_err(|e| e.to_string())
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn load_circuit_store_auth(
     path: &std::path::Path,
     state_key: Option<[u8; 32]>,
@@ -1318,7 +1203,6 @@ pub(crate) fn load_circuit_store_auth(
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn load_circuit_oram_state(
     path: &std::path::Path,
     state_key: Option<[u8; 32]>,
@@ -1329,7 +1213,6 @@ pub(crate) fn load_circuit_oram_state(
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn save_circuit_oram_state(
     state: &CircuitOramState,
     path: &std::path::Path,
@@ -1343,7 +1226,6 @@ pub(crate) fn save_circuit_oram_state(
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn save_circuit_store_auth(
     state: &CircuitStoreAuthState,
     path: &std::path::Path,
@@ -1357,14 +1239,12 @@ pub(crate) fn save_circuit_store_auth(
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 #[derive(Clone, Copy)]
 pub(crate) enum CircuitAuthStoreKind {
     Meta,
     Payload,
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn direct_auth_store_id(level: DirectLevel, kind: CircuitAuthStoreKind) -> [u8; 16] {
     match (level, kind) {
         (DirectLevel::Index, CircuitAuthStoreKind::Meta) => *b"bpir-diridx-meta",
@@ -1374,7 +1254,6 @@ pub(crate) fn direct_auth_store_id(level: DirectLevel, kind: CircuitAuthStoreKin
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn cached_pages_for_oram_levels(
     params: &OramParams,
     cache_levels: usize,
@@ -1392,7 +1271,6 @@ pub(crate) fn cached_pages_for_oram_levels(
     Ok((1usize << cache_levels) - 1)
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn parse_optional_32_hex(input: Option<&str>) -> Result<Option<[u8; 32]>, String> {
     match input {
         Some(input) => parse_32_hex(input).map(Some),
@@ -1400,13 +1278,11 @@ pub(crate) fn parse_optional_32_hex(input: Option<&str>) -> Result<Option<[u8; 3
     }
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn parse_required_32_hex(input: Option<&str>, flag: &str) -> Result<[u8; 32], String> {
     let input = input.ok_or_else(|| format!("{flag} is required"))?;
     parse_32_hex(input)
 }
 
-#[cfg(feature = "cuckoo-oram")]
 pub(crate) fn parse_32_hex(input: &str) -> Result<[u8; 32], String> {
     if input.len() != 64 {
         return Err(format!(

@@ -115,8 +115,8 @@ pub fn combine_manifest_roots(roots: &[Hash256]) -> Hash256 {
     sha256(&concat)
 }
 
-/// Domain-separation tag for the per-database root a server started with
-/// `--oram-only` attests (see [`oram_only_manifest_root`]).
+/// Domain-separation tag for the per-database root a Direct-ORAM-only server
+/// (`oram_server`) attests (see [`oram_only_manifest_root`]).
 pub const ORAM_ONLY_ROOT_DOMAIN_TAG: &[u8] = b"BPIR-ORAM-ONLY-ROOT-V1";
 
 /// The per-database root an ORAM-only server attests in place of the

@@ -4263,6 +4263,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "oram-server"
+version = "0.1.0"
+dependencies = [
+ "bitcoinpir-oram",
+ "futures-util",
+ "hex",
+ "pir-core",
+ "pir-db-attest",
+ "pir-runtime-core",
+ "pir-server-common",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.24.0",
+]
+
+[[package]]
 name = "owo-colors"
 version = "4.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4706,7 +4722,6 @@ dependencies = [
  "libdpf",
  "pir-core",
  "pir-credit",
- "pir-db-attest",
  "pir-identity",
  "pir-runtime-core",
  "pir-sdk-client",
@@ -5324,7 +5339,6 @@ dependencies = [
 name = "runtime"
 version = "0.1.0"
 dependencies = [
- "bitcoinpir-oram",
  "futures-util",
  "harmonypir",
  "hex",

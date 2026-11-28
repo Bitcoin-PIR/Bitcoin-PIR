@@ -1,8 +1,7 @@
 //! Native TEE ORAM client.
 //!
-//! This client speaks the `REQ_ORAM_LOOKUP` opcode exposed by
-//! `unified_server` when it is built with the `cuckoo-oram` feature and
-//! configured with ORAM-backed INDEX + CHUNK tables. The current production
+//! This client speaks the `REQ_ORAM_LOOKUP` opcode exposed by `oram_server`
+//! when it is configured with ORAM-backed INDEX + CHUNK tables. The current production
 //! direction is the direct-entry layout (`utxo_chunks_index_nodust.bin` plus
 //! `utxo_chunks_nodust.bin`), while the server still supports the older
 //! PBC-expanded cuckoo image for comparison. The request carries plaintext

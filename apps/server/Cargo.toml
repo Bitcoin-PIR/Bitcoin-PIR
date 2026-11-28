@@ -16,8 +16,6 @@ fastprp = ["harmonypir/fastprp-prp"]
 # Per-query logging for local diagnostics: logs peer, request shape and
 # timing. Never in a deployed binary.
 test-only-unsafe-query-logging = ["pir-server-common/test-only-unsafe-query-logging"]
-# Direct ORAM (`--direct-oram-*`, `--oram-only`).
-cuckoo-oram = ["dep:bitcoinpir-oram"]
 
 [dependencies]
 pir-core = { path = "../../crates/protocol/core" }
@@ -36,7 +34,6 @@ futures-util = "0.3"
 rand = "0.8"
 serde_json = "1"
 toml = "0.8"
-bitcoinpir-oram = { path = "../../vendor/bitcoinpir-oram", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

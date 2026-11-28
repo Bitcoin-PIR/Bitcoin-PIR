@@ -1,0 +1,32 @@
+[package]
+name = "oram-server"
+version = "0.1.0"
+edition = "2021"
+
+# The Direct ORAM server (`oram_server`), for an AMD SEV-SNP guest: one
+# engine on pir-server-common. No PIR tables and no C++. Not published to
+# crates.io.
+publish = false
+
+[[bin]]
+name = "oram_server"
+path = "src/main.rs"
+
+[features]
+# Per-query logging for local diagnostics: logs peer, request shape and
+# timing. Never in a deployed binary.
+test-only-unsafe-query-logging = ["pir-server-common/test-only-unsafe-query-logging"]
+
+[dependencies]
+pir-core = { path = "../../crates/protocol/core" }
+pir-runtime-core = { path = "../../crates/protocol/runtime" }
+pir-server-common = { path = "../../crates/server/common" }
+pir-db-attest = { path = "../../crates/trust/db-attest" }
+bitcoinpir-oram = { path = "../../vendor/bitcoinpir-oram" }
+hex = "0.4"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
