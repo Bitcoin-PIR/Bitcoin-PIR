@@ -5,6 +5,11 @@
 //! carries `pir_core::attest::oram_only_manifest_root` of each manifest
 //! root.
 //!
+//! `oram_server build-direct …` builds the Direct ORAM images the server then
+//! opens (the `build-direct` command of `bitcoinpir_oram::ctl`), as its own
+//! process: the measured run script runs it, waits for it to exit, and only
+//! then starts the server.
+//!
 //! Usage: `oram_server --help` prints the flag reference; `oram_server
 //! --version` prints the crate version, git revision, and binary sha256.
 //! Production flags come from the measured run script.
@@ -55,6 +60,8 @@ oram_server - BitcoinPIR Direct ORAM server (for an AMD SEV-SNP guest)
 
 usage: oram_server [FLAGS]              production flags come from the measured run
                                         script (docs/PRODUCTION_OPERATIONS.md)
+       oram_server build-direct ARGS    build the Direct ORAM images and exit
+                                        (`oram_server build-direct --help`)
        oram_server --help | -h          print this text and exit
        oram_server --version | -V       print crate version, git revision, binary sha256
 
@@ -312,8 +319,21 @@ fn load_oram_only_database_v1(
     Ok(db)
 }
 
+fn main() {
+    // `build-direct` runs to completion before any server state exists, so
+    // the memory it used is back with the OS when the server starts.
+    if std::env::args().nth(1).as_deref() == Some("build-direct") {
+        if let Err(error) = bitcoinpir_oram::ctl::run(std::env::args_os()) {
+            eprintln!("Error: {error:?}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    serve();
+}
+
 #[tokio::main]
-async fn main() {
+async fn serve() {
     if let Some(text) =
         informational_argument_v1(&std::env::args().collect::<Vec<_>>(), "oram_server", USAGE)
     {

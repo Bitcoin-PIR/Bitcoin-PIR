@@ -10,7 +10,7 @@ usage: scripts/build_uki_tier3.sh
 Builds the Tier 3 UKI on the selected Linux build host.
 
 Production release inputs (set explicitly in the operator command):
-  KERNEL, BINARY, ORAMCTL, OUT
+  KERNEL, BINARY, OUT
   BHTM_FROM_LEAF_PROOF is optional for a snapshot-only runtime.
 
 Archive environment: UKI_ARCHIVE_DIR (see archive_uki_artifact.sh)
@@ -33,7 +33,7 @@ case "${1:-}" in
     *) usage >&2; exit 2 ;;
 esac
 
-for input_name in KERNEL BINARY ORAMCTL OUT; do
+for input_name in KERNEL BINARY OUT; do
     if [ -z "${!input_name:-}" ]; then
         echo "error: $input_name must be set explicitly for a production Tier 3 UKI" >&2
         exit 1
@@ -108,20 +108,13 @@ fi
 }
 echo "cloudflared: $TIER3_CLOUDFLARED_VERSION (sha256 pinned)"
 
-# The oram_server and oramctl binaries must be built and present.
+# The oram_server binary must be built and present. It also builds the ORAM
+# images at boot (`oram_server build-direct`).
 [ -x "$BINARY" ] || {
     echo "error: $BINARY not executable" >&2
     echo "       run: cargo build --locked --release -p oram-server --bin oram_server" >&2
     exit 1
 }
-ORAMCTL_BIN="$ORAMCTL"
-[ -x "$ORAMCTL_BIN" ] || {
-    echo "error: $ORAMCTL_BIN not executable" >&2
-    echo "       run: cd /home/pir/bitcoin-pir/oram && cargo build --release --bin oramctl" >&2
-    echo "       or set ORAMCTL=/path/to/oramctl" >&2
-    exit 1
-}
-export BPIR_ORAMCTL_BIN="$ORAMCTL_BIN"
 
 BHTM_FROM_LEAF_PROOF=${BHTM_FROM_LEAF_PROOF:-}
 if [ -n "$BHTM_FROM_LEAF_PROOF" ] && [ ! -r "$BHTM_FROM_LEAF_PROOF" ]; then
@@ -206,10 +199,8 @@ done
 # MEASUREMENT via the initramfs cpio).
 if command -v sha256sum >/dev/null 2>&1; then
     BIN_HASH=$(sha256sum "$BINARY" | awk '{print $1}')
-    ORAMCTL_HASH=$(sha256sum "$ORAMCTL_BIN" | awk '{print $1}')
 else
     BIN_HASH=$(shasum -a 256 "$BINARY" | awk '{print $1}')
-    ORAMCTL_HASH=$(shasum -a 256 "$ORAMCTL_BIN" | awk '{print $1}')
 fi
 BHTM_PROOF_HASH=none
 if [ -n "$BHTM_FROM_LEAF_PROOF" ]; then
@@ -220,10 +211,8 @@ echo "kernel:                   $KERNEL"
 echo "kernel version:           $KVER"
 echo "cloudflared:              /usr/local/bin/cloudflared ($(/usr/local/bin/cloudflared --version 2>&1 | head -1))"
 echo "oram_server:              $BINARY"
-echo "oramctl:                  $ORAMCTL_BIN"
 echo "BHTM from-leaf proof:     $BHTM_FROM_LEAF_PROOF"
 echo "binary sha256:            $BIN_HASH"
-echo "oramctl sha256:           $ORAMCTL_HASH"
 echo "BHTM proof sha256:        $BHTM_PROOF_HASH"
 echo "dracut:                  $DRACUT_VERSION"
 echo "ukify:                   $UKIFY_VERSION"
@@ -332,7 +321,6 @@ echo "SEV modules confirmed in initramfs: $REQUIRED_SEV_MODS"
 # execute the production database build.
 REQUIRED_TIER3_ITEMS=(
     'usr/local/bin/oram_server$'
-    'usr/local/bin/oramctl$'
     'usr/local/bin/direct-oram-supervisor$'
     'etc/sv/unified_server/run$'
     'etc/sv/unified_server/finish$'
@@ -384,7 +372,6 @@ echo "tier3 uki sha256:         $UKI_SHA"
     "kernel_version=$KVER" \
     "oram_server=$BINARY" \
     "binary_sha256=$BIN_HASH" \
-    "oramctl_sha256=$ORAMCTL_HASH" \
     "bhtm_from_leaf_sha256=$BHTM_PROOF_HASH" \
     "initrd_compression=$TIER3_INITRD_COMPRESSION" \
     "initrd_size_bytes=$INITRD_BYTES" \

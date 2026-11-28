@@ -131,7 +131,7 @@ creating BuildEvidence and the SNP report.
 
 The measured runner refuses to publish `latest` unless the evidence is V2 with
 `evidence_mode=full_build` and no predecessor hashes, and the measured
-`oramctl` rebuild rejects anything else as well. The AMD ARK/ASK/VCEK chain is
+`oram_server build-direct` rebuild rejects anything else as well. The AMD ARK/ASK/VCEK chain is
 retained and pinned by the release workflow; it is not builder output. A new
 producer commit needs its own review and UKI identity update.
 

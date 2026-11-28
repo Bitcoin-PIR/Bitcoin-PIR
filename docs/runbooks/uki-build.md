@@ -8,7 +8,7 @@ attested-builder producer UKI is Flow H
 not substitute it here. It keeps four different concerns separate so a
 historical experiment cannot silently become the release recipe.
 
-## 1. Source and runtime binaries
+## 1. Source and runtime binary
 
 Use a clean checkout at the exact reviewed release commit, with nothing
 uncommitted: the `oram_server` build compiles `git rev-parse HEAD` into
@@ -18,28 +18,24 @@ cargo then downloads every dependency for this build and checks each
 registry crate against the SHA-256 in `Cargo.lock`, which it does not repeat
 for a crate already in its cache. Leave `RUSTFLAGS` unset: the variable
 replaces the `target-feature` flags of `.cargo/config.toml` instead of
-adding to them. Build the pir2 runtime with its production feature profile
-and `oramctl` from its own lockfile, then strip only debug data:
+adding to them. Build `oram_server`, which both serves Direct ORAM and builds
+the ORAM images at boot (`oram_server build-direct`), then strip only debug
+data:
 
 ```sh
 export CARGO_HOME=/absolute/new-empty-directory
 cargo build --locked --release -p oram-server --bin oram_server
 strip --strip-debug target/release/oram_server
-cargo build --locked --release \
-  --manifest-path vendor/bitcoinpir-oram/Cargo.toml --bin oramctl
-strip --strip-debug vendor/bitcoinpir-oram/target/release/oramctl
 ```
 
-Record the commit and both binaries' SHA-256, together with what their bytes
+Record the commit and the binary's SHA-256, together with what its bytes
 depend on besides the source:
 
 - the absolute paths of the checkout and of `CARGO_HOME`: the binary
   contains the source paths of its dependencies, which are under
   `CARGO_HOME`;
-- `rustc -vV`, `c++ --version`, `cmake --version` and `ld --version`;
-- whether the OnionPIR build found Intel HEXL: `grep HEXL_DIR
-  target/release/build/onionpir-*/out/build/CMakeCache.txt` names a directory
-  when it did.
+- `rustc -vV`, `cc --version` (`ring` compiles C and assembly) and
+  `ld --version`.
 
 `nix build .#unified-server` is a development harness, not the production
 binary authority.
@@ -51,7 +47,6 @@ the approved Linux build host. Set every release input explicitly:
 
 - `KERNEL`: exact readable VPSBG-compatible kernel image;
 - `BINARY` and `BPIR_ORAM_SERVER_BIN`: the same stripped `oram_server` binary;
-- `ORAMCTL`: exact executable to embed;
 - `BHTM_FROM_LEAF_PROOF`: exact retained proof input;
 - `OUT`: unique absolute candidate path;
 - archive locations, including a required off-host mirror when applicable;
@@ -75,7 +70,6 @@ sudo env \
   KERNEL=/boot/vmlinuz-EXACT-generic \
   BINARY=/absolute/clean-checkout/target/release/oram_server \
   BPIR_ORAM_SERVER_BIN=/absolute/clean-checkout/target/release/oram_server \
-  ORAMCTL=/absolute/oramctl \
   BHTM_FROM_LEAF_PROOF=/absolute/height-940611.leaf-proof.json \
   OUT=/absolute/unique-release.efi \
   UKI_ARCHIVE_REMOTE=archive-host:/home/pir/uki-archive/tier3 \

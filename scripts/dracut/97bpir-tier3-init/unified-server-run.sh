@@ -23,7 +23,6 @@
 
 # shellcheck shell=sh
 
-ORAMCTL=/usr/local/bin/oramctl
 TIER3_DATA_ROOT=/home/pir/data
 TIER3_DATABASES_CONFIG="$TIER3_DATA_ROOT/databases.toml"
 ORAM_SERVER=/usr/local/bin/oram_server
@@ -447,7 +446,7 @@ build_direct_oram() {
     mkdir -p "$trusted_input_dir" "$trusted_state_dir" \
         || fatal "failed to create trusted tmpfs directories for $db_label"
     : >"$log_file" || fatal "failed to create $log_file"
-    # The two large sources stay on the data disk. oramctl reads each one
+    # The two large sources stay on the data disk. The build reads each one
     # whole into memory, checks those exact bytes against the certified
     # [direct_oram] hashes and builds from memory, so neither a later change
     # on disk nor the build's page faults reach it. A 4.6 GB tmpfs copy would
@@ -467,7 +466,7 @@ build_direct_oram() {
     mkdir -p "$out_dir" || fatal "failed to create $out_dir"
     echo "[unified-server-run] regenerating $db_label direct ORAM from in-memory verified sources into $out_dir; trusted state: $trusted_state_dir" >&2
     run_supervised_direct_build "$db_label" "$build_timeout_seconds" \
-        "$out_dir" "$log_file" "$ORAMCTL" build-direct \
+        "$out_dir" "$log_file" "$ORAM_SERVER" build-direct \
         --index-file "$index_file" \
         --chunks-file "$chunks_file" \
         --out-dir "$out_dir" \
@@ -529,7 +528,6 @@ active_swap_rows=$(awk 'NR > 1 { count++ } END { print count + 0 }' /proc/swaps)
     || fatal "failed to inspect active swap"
 [ "$active_swap_rows" = 0 ] || fatal "active swap is not allowed"
 
-[ -x "$ORAMCTL" ] || fatal "$ORAMCTL missing from UKI"
 [ -x "$ORAM_SUPERVISOR" ] || fatal "$ORAM_SUPERVISOR missing from UKI"
 wait_for_databases_config
 umask 077
