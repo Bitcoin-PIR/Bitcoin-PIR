@@ -67,7 +67,7 @@ numbers refer to the checklist below.
 | --- | --- |
 | Server code: what `unified_server` and `oram_server` build from (`apps/server`, `apps/oram-server`, `crates/protocol`, `crates/server`, `crates/trust`, `vendor/`, `Cargo.lock`) | All, for each host that should run the release commit: pir1 3a and 8, the MacBook 3b and 9, the ORAM host 3c and 6. Any rebuild changes the binary hash (the git revision is compiled in). Step 12 only if a role or access lane changes. |
 | Unit or plist flags only (access policy, limits) | pir1: edit the unit on the host, then 8. MacBook: a `plist.new` with the same binary, through 9. Neither changes a pin. The ORAM host's flags live in its measured image (next row). Step 12 if an access lane changes. |
-| ORAM run script or UKI inputs (`scripts/build_uki_tier3.sh`, `scripts/dracut/`, the kernel, the cloudflared pin, `oramctl`, the BHTM leaf proof) | 1–2, 3c, 5 (`PIR2_TIER3_PIN` only), 6–7, 10 (record and `reproduce.html`), 11, 13 |
+| ORAM run script or UKI inputs (`scripts/build_uki_tier3.sh`, `scripts/dracut/`, the kernel, the cloudflared pin, the BHTM leaf proof) | 1–2, 3c, 5 (`PIR2_TIER3_PIN` only), 6–7, 10 (record and `reproduce.html`), 11, 13 |
 | Web only (`web/`, the wasm crates) | 1–2, 7, 11 when `web/src/*.ts` or the wasm inputs changed, 13 |
 | Pins only (`attest-pin.ts`, `production-providers.ts`) | 1–2, 5, 7, 11, 13; 12 when an endpoint, role, attestation or access lane changes |
 | Database generation | [Database rebuild](DATABASE_REBUILD.md) §8 (Flow H) in place of 3–11: one pin PR, a new runtime UKI, all three hosts staged, a maintenance window, Flow C and the playground. Then 12–13. |

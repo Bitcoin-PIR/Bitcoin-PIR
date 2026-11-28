@@ -1,23 +1,19 @@
 #!/bin/bash
 # dracut module-setup for bpir-unified-server
 #
-# Bakes the BitcoinPIR `oram_server` binary, the ORAM image builder
-# `oramctl`, and their .so dependencies into the initramfs. Phase 3.2's whole
-# point: the binary bytes are directly inside the UKI (and therefore directly
-# in MEASUREMENT), not just transitively pinned via a cmdline hash like Slice 2.
+# Bakes the BitcoinPIR `oram_server` binary and its .so dependencies into the
+# initramfs. The one binary serves Direct ORAM and, as `oram_server
+# build-direct`, builds the ORAM images at boot. Phase 3.2's whole point: the
+# binary bytes are directly inside the UKI (and therefore directly in
+# MEASUREMENT), not just transitively pinned via a cmdline hash like Slice 2.
 #
-# Source binaries:
+# Source binary:
 #   /home/pir/BitcoinPIR/target/release/oram_server
-#   /home/pir/bitcoin-pir/oram/target/release/oramctl
-# Destinations in initramfs:
+# Destination in initramfs:
 #   /usr/local/bin/oram_server
-#   /usr/local/bin/oramctl
 #
-# .so deps (from `ldd` on a fresh build, 2026-05-03):
-#   libgomp.so.1, libstdc++.so.6, libgcc_s.so.1, libm.so.6, libc.so.6,
-#   /lib64/ld-linux-x86-64.so.2  (linker)
-# dracut's `inst` helper auto-walks ldd output, so we don't enumerate
-# them manually here — `inst <bin> <dst>` does the right thing.
+# dracut's `inst` helper walks the binary's ldd output, so its shared
+# libraries and the dynamic linker are not enumerated here.
 #
 # Together with 97bpir-tier3-init's runit service tree, this gives us a Tier 3
 # boot where the measured startup path regenerates disposable ORAM images from
@@ -39,17 +35,11 @@ depends() {
 
 install() {
     local bin=${BPIR_ORAM_SERVER_BIN:-${BINARY:-/home/pir/BitcoinPIR/target/release/oram_server}}
-    local oramctl=${BPIR_ORAMCTL_BIN:-${ORAMCTL:-/home/pir/bitcoin-pir/oram/target/release/oramctl}}
     local bhtm_from_leaf_proof=${BPIR_BHTM_FROM_LEAF_PROOF:-}
 
     if [ ! -x "$bin" ]; then
         derror "bpir-unified-server: $bin not executable on build host"
         derror "  run: cargo build --locked --release -p oram-server --bin oram_server"
-        return 1
-    fi
-    if [ ! -x "$oramctl" ]; then
-        derror "bpir-unified-server: $oramctl not executable on build host"
-        derror "  run: cd /home/pir/bitcoin-pir/oram && cargo build --release --bin oramctl"
         return 1
     fi
     if [ -n "$bhtm_from_leaf_proof" ] && [ ! -r "$bhtm_from_leaf_proof" ]; then
@@ -63,7 +53,6 @@ install() {
     # its libs at /usr/lib/x86_64-linux-gnu/* and the linker at
     # /lib64/ld-linux-x86-64.so.2.
     inst "$bin" /usr/local/bin/oram_server
-    inst "$oramctl" /usr/local/bin/oramctl
     if [ -n "$bhtm_from_leaf_proof" ]; then
         inst_simple "$bhtm_from_leaf_proof" \
             /usr/share/bitcoinpir/proofs/height-940611.leaf-proof.json

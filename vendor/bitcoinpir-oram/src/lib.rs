@@ -9,6 +9,7 @@ pub mod aead;
 pub mod block;
 pub mod circuit;
 pub mod ct;
+pub mod ctl;
 pub mod direct;
 pub mod embedded_tree;
 pub mod error;
