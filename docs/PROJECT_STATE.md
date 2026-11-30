@@ -18,13 +18,15 @@ changes. Release evidence stays in the pin PRs and
 | GitHub Pages | Application at <https://app.bitcoinpir.org/>; playground at <https://sdk.bitcoinpir.org/> in its separate repository. | [Flow C](PRODUCTION_OPERATIONS.md#c-web--github-pages--local-then-auth), [playground release step](RELEASE.md#11-playground--auth) |
 | Cloudflare R2 | Public generation bundle at `data.bitcoinpir.org`, independent of pir1's query traffic. | [Data bundle](runbooks/data-bundle.md) |
 
-pir1 and the MacBook run r14. The Direct ORAM host retains its existing r13
-runtime; r14 did not rebuild or switch it. The current build identities and
+pir1 and the MacBook run r14 plus the three server fixes that followed it
+(#502, #503, #504), switched through Flow D and Flow I without a release
+number. The Direct ORAM host retains its existing r13 runtime; neither r14
+nor those fixes rebuilt or switched it. The current build identities and
 source revisions are the pin definitions/comments in
 [`attest-pin.ts`](../web/src/attest-pin.ts) and the ORAM release records in
 [`data-retention/`](data-retention/), not a duplicate list here. The closing
 [r14 release record](https://github.com/Bitcoin-PIR/Bitcoin-PIR/pull/478#issuecomment-6717336032)
-links both client deployments and the final preflight.
+links both client deployments and the final preflight of that release.
 
 OnionPIR and Direct ORAM are first-class. DPF/HarmonyPIR depend on the
 best-effort MacBook; the reference pair has one maintainer, not two
