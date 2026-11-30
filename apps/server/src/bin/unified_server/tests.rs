@@ -340,6 +340,55 @@ mod harmony_dos_guard_tests {
         assert_eq!(flat.len(), m as usize * db.index.params.bin_size());
     }
 
+    /// A connection that stops taking hint records must not hold the pool
+    /// that computes them, and every record must still arrive.
+    #[test]
+    fn hint_stream_leaves_its_pool_free_while_nobody_reads() {
+        let db = Arc::new(make_db());
+        let key = [7u8; 16];
+        let backend = hint_pool::default_prp_backend();
+        let group_ids: Vec<u8> = (0..INDEX_PARAMS.k as u8).collect();
+        let pool = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap(),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        {
+            let (db, pool, group_ids) = (db.clone(), pool.clone(), group_ids.clone());
+            rt.spawn_blocking(move || {
+                stream_hints(&db, Some(&pool), &key, backend, 0, &group_ids, &tx)
+            });
+        }
+
+        // Nobody reads: the stream fills the channel and stops there.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while rx.len() < 2 {
+            assert!(Instant::now() < deadline, "the hint stream never started");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (ran, has_run) = std::sync::mpsc::channel();
+        pool.spawn(move || {
+            let _ = ran.send(());
+        });
+        let pool_was_free = has_run.recv_timeout(Duration::from_secs(10)).is_ok();
+
+        // Reading again lets the stream finish, whatever the pool did.
+        let mut records = Vec::new();
+        while let Some(record) = rx.blocking_recv() {
+            records.push(record);
+        }
+        assert!(pool_was_free, "the stalled hint stream held its pool");
+        records.sort_by_key(|record| record.0);
+        let solo: Vec<_> = group_ids
+            .iter()
+            .map(|&group| compute_hints_for_group(&db, &key, backend, 0, group).unwrap())
+            .collect();
+        assert_eq!(records, solo);
+    }
+
     #[test]
     fn compute_hints_unsupported_backend_returns_err() {
         let db = make_db();

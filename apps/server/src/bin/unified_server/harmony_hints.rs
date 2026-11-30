@@ -188,6 +188,45 @@ pub(crate) fn compute_hints_for_group(
     Ok((group_id, padded_n, t_val, m as u32, flat))
 }
 
+/// One group's hints as [`compute_hints_for_group`] returns them.
+pub(crate) type HintRecord = (u8, u32, u32, u32, Vec<u8>);
+
+/// Compute the hints of `group_ids` on the pool (the free lane's, or the
+/// global one) and hand each record to `tx`. A group is started only once
+/// it holds a slot of `tx`, so no pool thread ever waits for the connection
+/// to take a record: the calling thread does, and it must be one of the
+/// runtime's blocking threads, not a pool worker. No further group is
+/// started once the connection has dropped the receiver.
+pub(crate) fn stream_hints<'a>(
+    db: &'a MappedDatabase,
+    pool: Option<&rayon::ThreadPool>,
+    prp_key: &'a [u8; 16],
+    prp_backend: u8,
+    level: u8,
+    group_ids: &'a [u8],
+    tx: &'a tokio::sync::mpsc::Sender<HintRecord>,
+) {
+    let runtime = tokio::runtime::Handle::current();
+    let start_groups = |scope: &rayon::Scope<'a>| {
+        for &group in group_ids {
+            let Ok(slot) = runtime.block_on(tx.reserve()) else {
+                return;
+            };
+            scope.spawn(move |_| {
+                // The request was validated before it got here; an Err
+                // would only drop this group's record, not the process.
+                if let Ok(hint) = compute_hints_for_group(db, prp_key, prp_backend, level, group) {
+                    slot.send(hint);
+                }
+            });
+        }
+    };
+    match pool {
+        Some(pool) => pool.in_place_scope(start_groups),
+        None => rayon::in_place_scope(start_groups),
+    }
+}
+
 /// Serve a HarmonyPIR batch query against `db`. Free-function seam for
 /// `UnifiedServerData::handle_harmony_batch_query` (see
 /// `harmony_query_response`). Unlike the single-query path this also
