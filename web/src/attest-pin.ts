@@ -200,17 +200,20 @@ export const PIR2_MACBOOK_PIN: ServerAttestPin = {
  */
 export const PIR1_PIN: ServerAttestPin = {
   // No measurementHex — Hetzner has no SEV.
-  // unified_server from the r14 pir1-only Flow D build of 0f57b114
-  // (#466: single-pass OnionPIR CHUNK; #467: shared concurrent DPF scans),
-  // `--locked --offline --release` + strip --strip-debug, rustc 1.94.1.
-  // Switched on 2026-11-05; public attest matches this build. Access policy
+  // unified_server from the pir1 Flow D build of main 17dedad0 (#502 free DPF
+  // queries wait for a shared scan outside the free-lane pool, #503 response
+  // write timeout, #504 hint records wait for the connection off the pool),
+  // `--locked --release` + strip --strip-debug, rustc 1.94.1. The running
+  // r14 build (0f57b114) remains accepted until the switch. Access policy
   // --require-credits --access dpf=best-effort:2 --access
   // harmony=best-effort:1:1500000 --access onion=best-effort:1:3000000:
   // DPF is free while pir1 has room, HarmonyPIR hints are free up to 1.5M
   // gas per hour, OnionPIR one lookup at a time up to 3M gas per hour.
   binarySha256Hex:
+    '6e92e37ebc7f0dcf84e729656882a4ef5f8a29964628087dcc3929a3d13c7a03',
+  transitionBinarySha256Hex:
     '7cf3b8b9caaf8c6a3d44895704c0a8199297184d1a6deb2fd2edcdf50eac978d',
-  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server 0f57b114: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR best-effort free up to 3M gas/hour; operator API keys)',
+  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server 17dedad0: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR best-effort free up to 3M gas/hour; operator API keys)',
 };
 
 /**
