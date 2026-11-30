@@ -394,24 +394,23 @@ mod scan_batch_tests {
     use runtime::eval::process_table_group;
     use runtime::table::MappedSubTable;
     use std::sync::Arc;
+    use std::time::Duration;
 
-    const BINS: usize = 256;
-
-    fn table() -> MappedSubTable {
+    fn table(bins: usize) -> MappedSubTable {
         let params = pir_core::params::TableParams {
             k: 3,
             ..pir_core::params::CHUNK_PARAMS
         };
-        let len = params.k * params.table_byte_size(BINS);
+        let len = params.k * params.table_byte_size(bins);
         let mut map = memmap2::MmapMut::map_anon(len).unwrap();
         for (i, b) in map.iter_mut().enumerate() {
             *b = (i % 251) as u8;
         }
         MappedSubTable {
             mmap: Arc::new(map.make_read_only().unwrap()),
-            table_byte_size: params.table_byte_size(BINS),
+            table_byte_size: params.table_byte_size(bins),
             params,
-            bins_per_table: BINS,
+            bins_per_table: bins,
             data_offset: 0,
             tag_seed: 0,
             master_seed: 0,
@@ -419,9 +418,32 @@ mod scan_batch_tests {
         }
     }
 
+    /// `results[q]` is what evaluating `queries[q]` alone gives.
+    fn assert_solo(
+        table: &MappedSubTable,
+        queries: &[Vec<Vec<DpfKey>>],
+        results: &[Vec<Vec<Vec<u8>>>],
+    ) {
+        assert_eq!(results.len(), queries.len());
+        for (keys, groups) in queries.iter().zip(results) {
+            assert_eq!(groups.len(), keys.len());
+            for (g, (group_keys, accs)) in keys.iter().zip(groups).enumerate() {
+                let refs: Vec<&DpfKey> = group_keys.iter().collect();
+                let solo = process_table_group(
+                    &refs,
+                    table.group_bytes(g),
+                    table.bins_per_table,
+                    table.params.bin_size(),
+                )
+                .0;
+                assert_eq!(accs, &solo);
+            }
+        }
+    }
+
     #[test]
     fn concurrent_scans_match_solo_evaluation() {
-        let table = table();
+        let table = table(256);
         let batcher = ScanBatcher::default();
         let dpf = Dpf::with_default_key();
         // Queries differ in key count and group count, like real INDEX,
@@ -442,20 +464,72 @@ mod scan_batch_tests {
                 .iter()
                 .map(|keys| {
                     let (table, batcher) = (&table, &batcher);
-                    s.spawn(move || batcher.scan(table, false, keys.clone()).groups)
+                    s.spawn(move || batcher.scan(table, None, keys.clone()).groups)
                 })
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
-        for (keys, groups) in queries.iter().zip(&results) {
-            assert_eq!(groups.len(), keys.len());
-            for (g, (group_keys, accs)) in keys.iter().zip(groups).enumerate() {
-                let refs: Vec<&DpfKey> = group_keys.iter().collect();
-                let solo =
-                    process_table_group(&refs, table.group_bytes(g), BINS, table.params.bin_size())
-                        .0;
-                assert_eq!(accs, &solo);
-            }
-        }
+        assert_solo(&table, &queries, &results);
+    }
+
+    /// Free-lane queries that arrive while a scan of their table is spread
+    /// over both threads of the lane's pool. When whole requests ran on that
+    /// pool, the thread waiting for the other's part of the scan took the
+    /// next request and blocked in it, waiting for the scan underneath.
+    #[test]
+    fn free_lane_queries_arriving_during_a_scan_all_finish() {
+        const BINS: usize = 1 << 16;
+        let table = Arc::new(table(BINS));
+        let batcher = Arc::new(ScanBatcher::default());
+        let pool = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap(),
+        );
+        let dpf = Dpf::with_default_key();
+        let key = |i: u64| dpf.gen(i % BINS as u64, 16).0;
+        // The first query's groups differ widely in key count, so one pool
+        // thread finishes its part of the scan long before the other.
+        let mut queries: Vec<Vec<Vec<DpfKey>>> = vec![vec![
+            (0..64).map(key).collect(),
+            vec![key(1)],
+            (0..512).map(key).collect(),
+        ]];
+        queries.extend((1..16).map(|q| (0..3).map(|g| vec![key(q * 31 + g)]).collect()));
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let handles: Vec<_> = queries
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, keys)| {
+                let (table, batcher, pool) = (table.clone(), batcher.clone(), pool.clone());
+                let handle =
+                    rt.spawn_blocking(move || batcher.scan(&table, Some(&pool), keys).groups);
+                if i == 0 {
+                    // The others arrive once the first scan is under way.
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                handle
+            })
+            .collect();
+        let results = rt.block_on(async {
+            let all = async {
+                let mut results = Vec::new();
+                for handle in handles {
+                    results.push(handle.await.unwrap());
+                }
+                results
+            };
+            tokio::time::timeout(Duration::from_secs(60), all).await
+        });
+        // Dropping the runtime would wait for a deadlocked scan forever.
+        rt.shutdown_background();
+        assert_solo(
+            &table,
+            &queries,
+            &results.expect("free-lane scans deadlocked"),
+        );
     }
 }
