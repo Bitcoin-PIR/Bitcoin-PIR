@@ -127,7 +127,10 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
             unsafe_debug_log!("[{}] Connected (id={})", peer, client_id);
             let (sink, mut ws_stream) = ws.split();
             // Response bytes are counted per request for the gas meter.
-            let mut sink = crate::credit_meter::CountingSink::new(sink);
+            let sink = crate::credit_meter::CountingSink::new(sink);
+            // A response the peer does not take within the idle timeout
+            // fails, and the loop below then closes the connection.
+            let mut sink = WriteTimeoutSink::new(sink, connection_idle_timeout);
 
             // Per-connection encrypted-channel session. `None` until the
             // client sends REQ_HANDSHAKE; `Some` after we've derived the
@@ -162,6 +165,10 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
             let mut client_supports_chunks = false;
 
             loop {
+                if sink.timed_out() {
+                    unsafe_debug_log!("[{}] write timeout", peer);
+                    break;
+                }
                 let Some(msg) =
                     (match tokio::time::timeout(connection_idle_timeout, ws_stream.next()).await {
                         Ok(message) => message,
@@ -187,16 +194,8 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                         chunk_acc.clear();
                         chunk_permits.clear();
                         chunk_expected = 0;
-                        {
-                            match tokio::time::timeout(
-                                connection_idle_timeout,
-                                sink.send(Message::Pong(p)),
-                            )
-                            .await
-                            {
-                                Ok(Ok(())) => {}
-                                Ok(Err(_)) | Err(_) => break,
-                            }
+                        if sink.send(Message::Pong(p)).await.is_err() {
+                            break;
                         }
                         continue;
                     }
@@ -419,7 +418,7 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                     crate::access_gate::Admission::Free => (false, None),
                 };
                 let in_flight = front.credit_meter.begin();
-                let egress_before = sink.bytes_sent();
+                let egress_before = sink.get_ref().bytes_sent();
                 let frame = Frame {
                     payload,
                     sink: &mut sink,
@@ -435,7 +434,7 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                 if let Some(frame) = handle_shared(&server, frame).await {
                     Arc::clone(&server).handle(frame).await;
                 }
-                let egress_bytes = sink.bytes_sent().saturating_sub(egress_before);
+                let egress_bytes = sink.get_ref().bytes_sent().saturating_sub(egress_before);
                 front
                     .credit_meter
                     .finish(in_flight, variant, metered_op, egress_bytes);

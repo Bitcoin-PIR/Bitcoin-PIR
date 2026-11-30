@@ -65,6 +65,8 @@ pub struct CliArgs {
     /// dropped before allocating a WebSocket parser.
     pub max_connections: usize,
     pub websocket_handshake_timeout_ms: u64,
+    /// How long a connection may send nothing, and how long it may leave a
+    /// response message untaken, before it is closed.
     pub connection_idle_timeout_ms: u64,
     /// Whether this server answers HarmonyPIR hint requests
     /// (`--serve-hints`). pir1 serves hints and queries; the HarmonyPIR

@@ -1,11 +1,15 @@
-use futures_util::SinkExt;
+use futures_util::{Sink, SinkExt};
 use pir_runtime_core::protocol::*;
 use pir_runtime_core::table::{DatabaseDescriptor, MappedDatabase};
 use std::fs::File;
+use std::future::Future;
 use std::io::Read;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 // ─── AMD VCEK chain loader ─────────────────────────────────────────────────
 //
@@ -121,6 +125,94 @@ pub fn current_unix_seconds_v1() -> Result<u64, String> {
         return Err("system clock returned zero Unix time".to_owned());
     }
     Ok(now)
+}
+
+/// Fails a write the peer has not taken after `timeout`, and every write
+/// after it: that message may be half sent or lost, so later responses
+/// would no longer line up with their requests. A peer that stops reading
+/// would otherwise keep its frame open for good, with its free-lane slot
+/// and the threads still producing its response.
+pub struct WriteTimeoutSink<S> {
+    inner: S,
+    timeout: Duration,
+    /// Runs while a write is pending.
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+    timed_out: bool,
+}
+
+impl<S> WriteTimeoutSink<S> {
+    pub fn new(inner: S, timeout: Duration) -> Self {
+        Self {
+            inner,
+            timeout,
+            deadline: None,
+            timed_out: false,
+        }
+    }
+
+    pub fn get_ref(&self) -> &S {
+        &self.inner
+    }
+
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
+    }
+}
+
+type WritePoll = Poll<Result<(), WsError>>;
+
+impl<S> WriteTimeoutSink<S>
+where
+    S: Sink<Message, Error = WsError> + Unpin,
+{
+    fn poll_bounded(
+        &mut self,
+        cx: &mut Context<'_>,
+        poll: fn(Pin<&mut S>, &mut Context<'_>) -> WritePoll,
+    ) -> WritePoll {
+        if !self.timed_out {
+            match poll(Pin::new(&mut self.inner), cx) {
+                Poll::Ready(result) => {
+                    self.deadline = None;
+                    return Poll::Ready(result);
+                }
+                Poll::Pending => {
+                    let timeout = self.timeout;
+                    let deadline = self
+                        .deadline
+                        .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+                    if deadline.as_mut().poll(cx).is_pending() {
+                        return Poll::Pending;
+                    }
+                    self.timed_out = true;
+                }
+            }
+        }
+        Poll::Ready(Err(WsError::Io(std::io::ErrorKind::TimedOut.into())))
+    }
+}
+
+impl<S> Sink<Message> for WriteTimeoutSink<S>
+where
+    S: Sink<Message, Error = WsError> + Unpin,
+{
+    type Error = WsError;
+
+    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> WritePoll {
+        self.poll_bounded(cx, S::poll_ready)
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), WsError> {
+        Pin::new(&mut self.inner).start_send(item)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> WritePoll {
+        self.poll_bounded(cx, S::poll_flush)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> WritePoll {
+        self.poll_bounded(cx, S::poll_close)
+    }
 }
 
 /// Like [`send_resp`], but when `allow_chunk` is set and the framed
