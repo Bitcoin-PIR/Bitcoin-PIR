@@ -4,7 +4,6 @@ use crate::io::*;
 use crate::onion::PirCommand;
 use crate::state::{UnifiedServerData, V2HalfPending};
 use crate::unsafe_debug_log;
-use rayon::prelude::*;
 use runtime::hint_pool;
 use runtime::onionpir::*;
 use runtime::protocol::*;
@@ -227,18 +226,28 @@ where
                 }
                 let s = Arc::clone(&server);
 
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<(u8, u32, u32, u32, Vec<u8>)>(4);
-                spawn_heavy(&free_pool, move || {
-                    let db = s.state.get_db(db_id).expect("db_id checked before spawn");
-                    group_ids.par_iter().for_each_with(tx, |tx, &bid| {
-                        // Validated above; an Err here would only
-                        // drop this group's record, not the process.
-                        if let Ok(result) =
-                            compute_hints_for_group(db, &prp_key, prp_backend, level, bid)
-                        {
-                            let _ = tx.blocking_send(result);
-                        }
+                // One slot per pool thread: a group is computed only once it
+                // holds a slot, so every thread can have one.
+                let slots = free_pool
+                    .as_ref()
+                    .map_or_else(rayon::current_num_threads, |pool| {
+                        pool.current_num_threads()
                     });
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<HintRecord>(slots);
+                // Not `spawn_heavy`: this thread waits for the connection
+                // to take each record, which a job on a pool must not do.
+                // The hints alone are computed on the pool (`stream_hints`).
+                tokio::task::spawn_blocking(move || {
+                    let db = s.state.get_db(db_id).expect("db_id checked before spawn");
+                    stream_hints(
+                        db,
+                        free_pool.as_deref(),
+                        &prp_key,
+                        prp_backend,
+                        level,
+                        &group_ids,
+                        &tx,
+                    );
                 });
 
                 // Coalesce per-group records into ~HINT_BATCH_BYTES
