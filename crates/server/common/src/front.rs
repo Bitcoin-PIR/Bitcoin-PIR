@@ -84,6 +84,10 @@ pub struct Frame<'a, S> {
 /// on a best-effort free lane (docs/CREDITS.md "Access policy") runs it on
 /// that lane's small low-priority pool, so its rayon work cannot crowd out
 /// paid frames; every other frame runs as before.
+///
+/// `work` must not wait for another frame: a pool thread waiting for a
+/// stolen part of its job runs other queued jobs on top of it, so a job
+/// that blocks on the one underneath never returns.
 pub fn spawn_heavy<F, R>(
     free_pool: &Option<Arc<rayon::ThreadPool>>,
     work: F,

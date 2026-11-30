@@ -316,20 +316,20 @@ impl UnifiedServerData {
         &self,
         query: &BatchQuery,
         db: &MappedDatabase,
-        free: bool,
+        pool: Option<&rayon::ThreadPool>,
     ) -> (BatchResult, std::time::Duration, std::time::Duration) {
         let keys = Self::dpf_keys(query, &db.index, params::INDEX_CUCKOO_NUM_HASHES);
-        self.scan_batch(&db.index, free, keys, 0, 0)
+        self.scan_batch(&db.index, pool, keys, 0, 0)
     }
 
     pub(crate) fn process_chunk_batch(
         &self,
         query: &BatchQuery,
         db: &MappedDatabase,
-        free: bool,
+        pool: Option<&rayon::ThreadPool>,
     ) -> (BatchResult, std::time::Duration, std::time::Duration) {
         let keys = Self::dpf_keys(query, &db.chunk, usize::MAX);
-        self.scan_batch(&db.chunk, free, keys, 1, query.round_id)
+        self.scan_batch(&db.chunk, pool, keys, 1, query.round_id)
     }
 
     /// Generic DPF batch evaluation against any MappedSubTable.
@@ -337,21 +337,21 @@ impl UnifiedServerData {
         &self,
         query: &BatchQuery,
         table: &MappedSubTable,
-        free: bool,
+        pool: Option<&rayon::ThreadPool>,
     ) -> (BatchResult, std::time::Duration, std::time::Duration) {
         let keys = Self::dpf_keys(query, table, usize::MAX);
-        self.scan_batch(table, free, keys, query.level, query.round_id)
+        self.scan_batch(table, pool, keys, query.level, query.round_id)
     }
 
     fn scan_batch(
         &self,
         table: &MappedSubTable,
-        free: bool,
+        pool: Option<&rayon::ThreadPool>,
         keys: Vec<Vec<DpfKey>>,
         level: u8,
         round_id: u16,
     ) -> (BatchResult, std::time::Duration, std::time::Duration) {
-        let r = self.dpf_scans.scan(table, free, keys);
+        let r = self.dpf_scans.scan(table, pool, keys);
         (
             BatchResult {
                 level,

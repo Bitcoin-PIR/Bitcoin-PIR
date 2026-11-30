@@ -48,13 +48,20 @@ enum Reply {
 impl ScanBatcher {
     /// Evaluate `keys[g]` over group `g` of `table`, sharing the scan with
     /// any concurrent queries on the same table and lane. Blocks until done.
+    ///
+    /// `pool` is the free lane's pool for a query admitted on it. Only the
+    /// scan runs there; the wait for another query's scan happens on the
+    /// calling thread, which must not be a rayon worker: a worker waiting
+    /// for a stolen part of its scan runs other queued pool jobs on top of
+    /// it, and a query that then waited here for that scan would never be
+    /// answered.
     pub(crate) fn scan(
         &self,
         table: &MappedSubTable,
-        free: bool,
+        pool: Option<&rayon::ThreadPool>,
         keys: Vec<Vec<DpfKey>>,
     ) -> ScanResult {
-        let id = (table as *const MappedSubTable as usize, free);
+        let id = (table as *const MappedSubTable as usize, pool.is_some());
         let (reply, rx) = mpsc::channel();
         let scan_now = {
             let mut lanes = self.lanes.lock().unwrap();
@@ -73,7 +80,10 @@ impl ScanBatcher {
             let mut lanes = self.lanes.lock().unwrap();
             lanes.get_mut(&id).unwrap().queued.drain(..).collect()
         };
-        let results = scan_jobs(table, &jobs);
+        let results = match pool {
+            Some(pool) => pool.install(|| scan_jobs(table, &jobs)),
+            None => scan_jobs(table, &jobs),
+        };
         for (job, result) in jobs.iter().zip(results) {
             let _ = job.reply.send(Reply::Done(result));
         }
