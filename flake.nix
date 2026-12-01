@@ -125,11 +125,14 @@
           # 2026-12-01 re-pin: onionpir 06f87df → 91df4d1 (builds for
           # MinGW; nothing changes off Windows). Hash computed the same
           # way, with `nix hash path` on the exported tree.
+          # 2026-12-01 re-pin: onionpir 91df4d1 → a25a994 (the client
+          # RNG's state is filled from the OS instead of one 32-bit word).
+          # Hash computed the same way.
           outputHashes = {
             "fastprp-0.1.0"    = "sha256-GVTeA1yBdpOj0GHcKTqQZz+1+AvV+tBkvUewTnNSlAo=";
             "harmonypir-0.1.0" = "sha256-f3IMAESCQf1iSBBgiztCImjL/QdkZjbxCiaKxyKI57Y=";
             "libdpf-0.1.0"     = "sha256-Hu4yEsxiNugk0dZe02Fz70DzOGKf9v52fhRgXtV8Vnw=";
-            "onionpir-0.2.0"   = "sha256-wwFgcjxeNYL2h9hdAnXRTo8j8r32Lr5Q2UP0nl6Ji/A=";
+            "onionpir-0.2.0"   = "sha256-JoT6GVCycWJffQKECUFbi/yOBRtG2Z5lMAxDsnIU1cs=";
           };
         };
 
