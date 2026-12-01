@@ -1,4 +1,6 @@
-use bpir_desktop_lib::config::{build_argv, ConfigStore, ServiceSettings, DEFAULT_SERVICE};
+use pir_node_manager::config::{
+    build_argv, ConfigStore, ServiceSettings, Supervisor, DEFAULT_SERVICE,
+};
 use std::path::PathBuf;
 
 #[test]
@@ -189,10 +191,7 @@ fn hand_copied_pir2_settings_reuse_the_current_binary_catalog_and_identity() {
 
     let store = ConfigStore::load(config_dir, temporary.path().join("unused")).unwrap();
     let service = store.service("pir2").unwrap();
-    assert_eq!(
-        service.supervisor,
-        bpir_desktop_lib::config::Supervisor::Launchd
-    );
+    assert_eq!(service.supervisor, Supervisor::Launchd);
     assert_eq!(service.server_binary, Some(binary));
     assert_eq!(service.active_catalog, Some(catalog.clone()));
     let argv = build_argv(&service);

@@ -1,19 +1,19 @@
-use crate::config::{ServiceSettings, Supervisor};
 use crate::launchd::LaunchdManager;
-use crate::process::{ProcessManager, ProcessSnapshot};
+use pir_node_manager::config::{ServiceSettings, Supervisor};
+use pir_node_manager::process::{ProcessManager, ProcessSnapshot};
 use std::sync::Arc;
 use tauri::{AppHandle, Runtime};
 
 /// The per-service process owner selected in node.toml.
 pub enum ServiceManager<R: Runtime = tauri::Wry> {
-    App(Arc<ProcessManager<R>>),
+    App(Arc<ProcessManager>),
     Launchd(Arc<LaunchdManager<R>>),
 }
 
 impl<R: Runtime> ServiceManager<R> {
     pub fn new(app: AppHandle<R>, settings: &ServiceSettings) -> Result<Self, String> {
         match settings.supervisor {
-            Supervisor::App => Ok(Self::App(Arc::new(ProcessManager::new(app, settings)))),
+            Supervisor::App => Ok(Self::App(Arc::new(crate::process::manager(&app, settings)))),
             Supervisor::Launchd => {
                 #[cfg(target_os = "macos")]
                 {
