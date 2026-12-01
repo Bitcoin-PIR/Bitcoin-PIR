@@ -63,9 +63,26 @@ derived values.
 | Node | RAM | Disk | CPU per single-address lookup | Egress per lookup |
 | --- | --- | --- | --- | --- |
 | Server 1 (DPF + HarmonyPIR query) | ≥ 32 GB (server-1 runbook floor); a DPF lookup scans 18.4 GB of tables, read from disk when they are not in page cache; concurrent lookups share one scan | ≥ 60 GB free per generation | DPF 7.7 CPU-s; HarmonyPIR query ≈ 50 ms (analytical) | DPF 9.6 MB; HarmonyPIR 46 MB |
-| OnionPIR | a few GB to run (*estimate*); a lookup reads ≈ 28 GB of NTT data in sequential passes (the CHUNK step one pass over the 15.5 GB shared store), and RAM beyond that only caches it | same | 664 CPU-s, ≈ 55 s on 12 threads | 6.5 MB down, 15 MB up |
+| OnionPIR | ≈ 3 GB of its own (measured, below); a lookup reads ≈ 28 GB of NTT data in sequential passes (the CHUNK step one pass over the 15.5 GB shared store), and RAM beyond that only caches it | same | 664 CPU-s, ≈ 55 s on 12 threads | 6.5 MB down, 15 MB up |
 | Server 0 + hint server | as OnionPIR when combined | same, plus the pool directory | DPF 7.7 CPU-s; 130 CPU-s per hint-pool entry, 142 per fresh HarmonyPIR client | 131 MB per fresh HarmonyPIR client |
 | Direct ORAM | 8 GB SEV-SNP guest, 4 vCPU (reference: AMD EPYC Milan) | proofs, ≈ 5 GB of `oram-direct-inputs/`, the ORAM pages | gas model 2 ms per padded slot (provisional) | small |
+
+RAM in the table is mostly page cache. The tables are read-only file
+mappings, which the OS caches and can evict; what the process cannot give
+back is small. Measured at `7adf64cb` on an Apple M2 Ultra (64 GB, NVMe),
+generation 948454 with both databases, one lookup at a time:
+
+| Flags | Own memory, idle | Own memory, peak | Files mapped |
+| --- | --- | --- | --- |
+| `--role secondary --serve-queries` | 36 MB | 71 MB (DPF lookups) | 20 GB |
+| `--role primary --serve-queries` | 0.66 GB | 3.2 GB (DPF and OnionPIR lookups) | 52 GB |
+
+The first DPF lookup after start, its tables not yet cached, took 57 s and
+left 18 GB of them in the cache; the next took 0.7 s. So a node with less RAM than its tables starts
+and answers, but every lookup that misses the cache waits for the disk: the
+32 GB floor keeps the DPF tables cached beside the rest of the system, it is
+not what the process allocates. Both shapes reached `Listening` in 107 s.
+Not measured: concurrent OnionPIR lookups, the hint pool, Linux.
 
 x86_64 builds enable AES-NI, SSSE3, SSE4.1 and PCLMULQDQ
 (`.cargo/config.toml`) and compile the OnionPIR engine for `x86-64-v3`
