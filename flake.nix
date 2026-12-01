@@ -122,11 +122,14 @@
           # were computed outside Nix, by NAR-serialising the checkout
           # (the same computation reproduces the fastprp and libdpf
           # entries), and have not been through a `nix build`.
+          # 2026-12-01 re-pin: onionpir 06f87df → 91df4d1 (builds for
+          # MinGW; nothing changes off Windows). Hash computed the same
+          # way, with `nix hash path` on the exported tree.
           outputHashes = {
             "fastprp-0.1.0"    = "sha256-GVTeA1yBdpOj0GHcKTqQZz+1+AvV+tBkvUewTnNSlAo=";
             "harmonypir-0.1.0" = "sha256-f3IMAESCQf1iSBBgiztCImjL/QdkZjbxCiaKxyKI57Y=";
             "libdpf-0.1.0"     = "sha256-Hu4yEsxiNugk0dZe02Fz70DzOGKf9v52fhRgXtV8Vnw=";
-            "onionpir-0.2.0"   = "sha256-8mlg5YZgTxvhAWqH9xfD+lcCUWKiM9EwlchVFv5qMW8=";
+            "onionpir-0.2.0"   = "sha256-wwFgcjxeNYL2h9hdAnXRTo8j8r32Lr5Q2UP0nl6Ji/A=";
           };
         };
 
