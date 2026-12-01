@@ -270,7 +270,8 @@ fn resolve_server_binary<R: Runtime>(app: &AppHandle<R>, settings: &ServiceSetti
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     candidates.push(manifest.join("binaries").join(&filename));
-    let workspace = manifest.join("../..");
+    // Three levels up: apps/desktop/src-tauri -> the workspace root.
+    let workspace = manifest.join("../../..");
     candidates.push(
         workspace
             .join("target")
