@@ -5,6 +5,28 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// The application identifier: names the per-user directories below.
+pub const APP_IDENTIFIER: &str = "org.bitcoinpir.node";
+
+/// Where `node.toml` lives, and where a new `node.toml` puts its data.
+pub struct NodeDirs {
+    pub config: PathBuf,
+    pub data: PathBuf,
+}
+
+impl NodeDirs {
+    /// The per-user directories of [`APP_IDENTIFIER`], computed the way
+    /// Tauri computes an app's.
+    pub fn platform() -> Result<Self, String> {
+        let config = dirs::config_dir().ok_or("No per-user configuration directory")?;
+        let data = dirs::data_dir().ok_or("No per-user data directory")?;
+        Ok(Self {
+            config: config.join(APP_IDENTIFIER),
+            data: data.join(APP_IDENTIFIER).join("data"),
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeRole {
@@ -184,6 +206,11 @@ impl ConfigStore {
             settings_path,
             settings: Mutex::new(settings),
         })
+    }
+
+    /// The path of `node.toml`.
+    pub fn settings_path(&self) -> &Path {
+        &self.settings_path
     }
 
     pub fn settings(&self) -> DesktopSettings {

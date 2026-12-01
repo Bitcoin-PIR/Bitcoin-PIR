@@ -1,0 +1,27 @@
+[package]
+name = "pir-node-manager"
+version = "0.1.0"
+edition = "2021"
+
+# What the desktop app and the `bpir-node` command line share: `node.toml`,
+# one supervised `unified_server` process per service, and the health probe.
+# Not published to crates.io.
+publish = false
+
+[dependencies]
+pir-runtime-core = { path = "../../protocol/runtime" }
+pir-sdk-client = { path = "../../sdk/client", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tokio = { version = "1", features = ["full"] }
+sha2 = "0.10"
+hex = "0.4"
+tempfile = "3"
+# The version Tauri resolves its application directories with, so both
+# front ends find the same `node.toml`.
+dirs = "7"
+
+[dev-dependencies]
+tokio-tungstenite = { version = "0.24", default-features = false }
+futures-util = "0.3"

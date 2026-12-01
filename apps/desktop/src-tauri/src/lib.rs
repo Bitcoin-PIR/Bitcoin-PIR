@@ -1,9 +1,8 @@
-pub mod config;
-pub mod health;
 pub mod ipc;
 pub mod process;
 
 use ipc::DesktopState;
+use pir_node_manager::config::{ConfigStore, NodeDirs};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -14,9 +13,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let config_dir = app.path().app_config_dir()?;
-            let data_dir = app.path().app_data_dir()?.join("data");
-            let config = config::ConfigStore::load(config_dir, data_dir)?;
+            let dirs = NodeDirs::platform()?;
+            let config = ConfigStore::load(dirs.config, dirs.data)?;
             app.manage(DesktopState::new(config));
             setup_tray(app.handle())?;
             setup_close_to_tray(app.handle())?;
@@ -95,5 +93,19 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `bpir-node` finds `node.toml` through the same identifier.
+    #[test]
+    fn the_bundle_identifier_is_the_shared_one() {
+        let conf = include_str!("../tauri.conf.json");
+        let line = format!(
+            "\"identifier\": \"{}\"",
+            pir_node_manager::config::APP_IDENTIFIER
+        );
+        assert!(conf.contains(&line));
     }
 }

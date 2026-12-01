@@ -1,5 +1,5 @@
-use bpir_desktop_lib::health::probe;
 use futures_util::{SinkExt, StreamExt};
+use pir_node_manager::health::probe;
 use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
@@ -18,7 +18,7 @@ async fn probe_reads_get_info_json_from_a_loopback_peer() {
         let mut response = ((json.len() + 1) as u32).to_le_bytes().to_vec();
         response.push(0x03);
         response.extend_from_slice(json);
-        socket.send(Message::Binary(response.into())).await.unwrap();
+        socket.send(Message::Binary(response)).await.unwrap();
         let _ = socket.close(None).await;
     });
 
