@@ -48,4 +48,20 @@ ignore = [
     # sev ships on p384 0.14 and `cargo tree -i crypto-bigint@0.5.5` is
     # empty.
     "RUSTSEC-2026-0387",
+    # RUSTSEC-2026-0620 — scalar multiplication bug in curve25519-dalek's
+    # AVX-512 backend (fixed only in 5.1.0). Cargo.lock carries two copies:
+    #   - 5.0.0 via ed25519-dalek 3.0.0 <- iroh 1.5.0 (pir-sdk-client):
+    #     bumped to 5.1.0 in the same change.
+    #   - 4.1.3 via ed25519-dalek 2.2.0 (pir-identity, pir-directory-nostr,
+    #     rootbundle): no patched 4.x exists, and the fix means the
+    #     curve25519-dalek 5 line, i.e. ed25519-dalek 3.0.0 — a breaking
+    #     change across the identity crates, deferred.
+    # The 4.x backend picks AVX-512 only on nightly; the 5.x one needs
+    # --cfg curve25519_dalek_backend="avx512" or avx512ifma/vl
+    # target-features. The toolchain is stable 1.94.1 and
+    # .cargo/config.toml sets only aes/ssse3/sse4.1/pclmulqdq, so both
+    # copies compile their serial/AVX2 backend. This entry also silences
+    # the advisory for the 5.x copy, so keep it at >= 5.1.0.
+    # Re-check: drop once ed25519-dalek 2.x has left the lockfile.
+    "RUSTSEC-2026-0620",
 ]
