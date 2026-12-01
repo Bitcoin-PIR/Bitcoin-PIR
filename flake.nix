@@ -128,11 +128,14 @@
           # 2026-12-01 re-pin: onionpir 91df4d1 → a25a994 (the client
           # RNG's state is filled from the OS instead of one 32-bit word).
           # Hash computed the same way.
+          # 2026-12-01 re-pin: onionpir a25a994 → 3709a17 (client keys,
+          # masks and noise now use an OS-seeded ChaCha20 CSPRNG). The NAR
+          # serializer reproduced a25a994's hash before computing this one.
           outputHashes = {
             "fastprp-0.1.0"    = "sha256-GVTeA1yBdpOj0GHcKTqQZz+1+AvV+tBkvUewTnNSlAo=";
             "harmonypir-0.1.0" = "sha256-f3IMAESCQf1iSBBgiztCImjL/QdkZjbxCiaKxyKI57Y=";
             "libdpf-0.1.0"     = "sha256-Hu4yEsxiNugk0dZe02Fz70DzOGKf9v52fhRgXtV8Vnw=";
-            "onionpir-0.2.0"   = "sha256-JoT6GVCycWJffQKECUFbi/yOBRtG2Z5lMAxDsnIU1cs=";
+            "onionpir-0.2.0"   = "sha256-EyiKudJoIr7Q0mAsOsrrLc2IxWQBtfLr2dtiodZ5/E4=";
           };
         };
 
