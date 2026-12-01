@@ -21,10 +21,25 @@ if (!host) {
   throw new Error("Could not determine the Rust host triple");
 }
 
+// On Windows the sidecar is built for the GNU target with MinGW-w64: the
+// OnionPIR engine needs `unsigned __int128`, which the Microsoft compiler does
+// not have. The shell stays on MSVC, and Tauri looks a sidecar up by the
+// shell's triple, so the file keeps the host triple in its name.
+const sidecarTarget = process.platform === "win32" ? "x86_64-pc-windows-gnu" : undefined;
+
 const profile = release ? "release" : "debug";
 const build = spawnSync(
   "cargo",
-  ["build", "--locked", "-p", "runtime", "--bin", "unified_server", ...(release ? ["--release"] : [])],
+  [
+    "build",
+    "--locked",
+    "-p",
+    "runtime",
+    "--bin",
+    "unified_server",
+    ...(sidecarTarget ? ["--target", sidecarTarget] : []),
+    ...(release ? ["--release"] : []),
+  ],
   { cwd: root, stdio: "inherit" },
 );
 if (build.status !== 0) {
@@ -32,7 +47,13 @@ if (build.status !== 0) {
 }
 
 const extension = process.platform === "win32" ? ".exe" : "";
-const source = resolve(root, "target", profile, `unified_server${extension}`);
+const source = resolve(
+  root,
+  "target",
+  ...(sidecarTarget ? [sidecarTarget] : []),
+  profile,
+  `unified_server${extension}`,
+);
 const destination = resolve(destinationDir, `unified_server-${host}${extension}`);
 mkdirSync(destinationDir, { recursive: true });
 copyFileSync(source, destination);
