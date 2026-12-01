@@ -1,0 +1,22 @@
+[package]
+name = "bpir-node"
+version = "0.1.0"
+edition = "2021"
+description = "Command line for the BitcoinPIR services of one machine"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# The desktop app's counterpart for machines without a window: the same
+# `node.toml`, the same supervised processes (pir-node-manager).
+
+[[bin]]
+name = "bpir-node"
+path = "src/main.rs"
+
+[dependencies]
+pir-node-manager = { path = "../../crates/node/manager" }
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
+
+[dev-dependencies]
+tempfile = "3"

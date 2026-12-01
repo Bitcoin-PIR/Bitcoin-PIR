@@ -1,4 +1,4 @@
-use bpir_desktop_lib::config::{build_argv, ConfigStore, ServiceSettings, DEFAULT_SERVICE};
+use pir_node_manager::config::{build_argv, ConfigStore, ServiceSettings, DEFAULT_SERVICE};
 use std::path::PathBuf;
 
 #[test]
@@ -108,8 +108,9 @@ fn a_version_1_file_becomes_one_service_and_services_keep_separate_catalogs() {
     std::fs::write(
         config_dir.join("node.toml"),
         format!(
+            // A literal string: a Windows path's backslashes are not escapes.
             r#"schema_version = 1
-data_dir = "{}"
+data_dir = '{}'
 bind_address = "127.0.0.1"
 port = 9000
 role = "secondary"

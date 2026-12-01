@@ -1,6 +1,6 @@
-use crate::config::{local_endpoint, ConfigSnapshot, ConfigStore, DesktopSettings};
-use crate::health::{probe, HealthReport};
-use crate::process::{ProcessManager, ProcessSnapshot};
+use pir_node_manager::config::{local_endpoint, ConfigSnapshot, ConfigStore, DesktopSettings};
+use pir_node_manager::health::{probe, HealthReport};
+use pir_node_manager::process::{ProcessManager, ProcessSnapshot};
 use pir_runtime_core::config::ServerConfig;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -29,7 +29,7 @@ impl DesktopState {
         Ok(Arc::clone(
             processes
                 .entry(service.to_owned())
-                .or_insert_with(|| Arc::new(ProcessManager::new(app.clone(), &settings))),
+                .or_insert_with(|| Arc::new(crate::process::manager(app, &settings))),
         ))
     }
 

@@ -399,6 +399,29 @@ in; keep the Mac awake (`sudo pmset -a sleep 0 disablesleep 1`).
 `launchctl print` no longer finds it, or `bootstrap` fails with
 `5: Input/output error`.
 
+Several services on one host: `bpir-node` (`cargo build --locked --release -p
+bpir-node`) is the desktop app without the window. Both keep one `node.toml`
+with a `[[service]]` per process, so a node set up in one runs from the other.
+
+```sh
+bpir-node --config-dir /srv/bpir/node add s1 --port 8091
+bpir-node --config-dir /srv/bpir/node set s1 --role secondary --serve-queries true \
+    -- --identity-key-path /srv/bpir/identity/server.key …   # flags it has no field for
+bpir-node --config-dir /srv/bpir/node import s1 /srv/bpir/data
+bpir-node --config-dir /srv/bpir/node show                      # each service's full command line
+bpir-node --config-dir /srv/bpir/node run                       # ExecStart; all services, or the ones named
+bpir-node --config-dir /srv/bpir/node status                    # GET_INFO_JSON per service; non-zero if one is silent
+```
+
+`run` starts one `unified_server` per service (the service's `server_binary`,
+else `BPIR_UNIFIED_SERVER`, else the one beside `bpir-node`, else `PATH`),
+prints each log line under the service's name, starts a service again 5 s
+after it exits while the others keep running, and stops them all on SIGINT or
+SIGTERM. Without `--config-dir` it uses the desktop app's `node.toml`. A new
+`node.toml` starts with a service `node`: configure or `remove` it. `import`
+copies the bundle's `databases.toml` with absolute paths; the data stays
+where it is.
+
 ### 6.5 Direct ORAM node
 
 Direct ORAM runs inside an AMD SEV-SNP guest booted from the BitcoinPIR
