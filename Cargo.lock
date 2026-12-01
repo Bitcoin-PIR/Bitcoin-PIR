@@ -4239,7 +4239,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "onionpir"
 version = "0.2.0"
-source = "git+https://github.com/Bitcoin-PIR/OnionPIRv2-fork.git?rev=a25a9940f407fec79c1689a4f6f3e2a2ca956f10#a25a9940f407fec79c1689a4f6f3e2a2ca956f10"
+source = "git+https://github.com/Bitcoin-PIR/OnionPIRv2-fork.git?rev=3709a172e72c1e8dbcb9729c27e2dbacce6f7a6a#3709a172e72c1e8dbcb9729c27e2dbacce6f7a6a"
 dependencies = [
  "cmake",
 ]

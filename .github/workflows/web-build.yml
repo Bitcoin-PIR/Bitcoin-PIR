@@ -1,7 +1,8 @@
 name: Web client build + tests
 
-# PR-time gate for the web client and its WASM dependencies: builds the
-# wasm crate for wasm32 (wasm-pack), typechecks web/src (`npm run build` =
+# PR-time gate for the web client and its WASM dependencies: rebuilds the
+# pinned OnionPIR C++ artifact and checks it byte-for-byte, builds the wasm
+# crate for wasm32 (wasm-pack), typechecks web/src (`npm run build` =
 # `tsc --noEmit`), runs the vitest suite, and builds the production bundle
 # with its CSP check (`npm run build-web`).
 
@@ -58,6 +59,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The C++ client is a second, independent WASM artifact. Rebuild it from
+      # the exact onionpir revision in Cargo.lock and compare both output files;
+      # wasm-pack/vitest alone would keep testing a stale checked-in binary.
+      - name: Install pinned Emscripten 5.0.7
+        run: |
+          git init --quiet "$RUNNER_TEMP/emsdk"
+          git -C "$RUNNER_TEMP/emsdk" remote add origin https://github.com/emscripten-core/emsdk.git
+          git -C "$RUNNER_TEMP/emsdk" fetch --depth 1 origin 41190c21c662e9cc1962aea94e71cbae9fd2fc87
+          git -C "$RUNNER_TEMP/emsdk" checkout --quiet --detach FETCH_HEAD
+          "$RUNNER_TEMP/emsdk/emsdk" install 5.0.7
+          "$RUNNER_TEMP/emsdk/emsdk" activate 5.0.7
+
+      - name: Rebuild pinned OnionPIR C++ WASM
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          python3 scripts/check-onionpir-wasm.py
 
       - name: Install pinned Rust toolchain (with wasm32 target)
         run: |

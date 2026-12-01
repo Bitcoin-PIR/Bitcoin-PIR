@@ -2,29 +2,35 @@
 
 The checked-in OnionPIR browser artifacts are generated from
 `Bitcoin-PIR/OnionPIRv2-fork` commit
-`3f815ba86bc8cb2db5d892a006c1ee7fcbaf7e4b` plus the strict-CSP build
-change in [OnionPIRv2-fork PR #3](https://github.com/Bitcoin-PIR/OnionPIRv2-fork/pull/3)
-(`0d8b556`).
+`3709a172e72c1e8dbcb9729c27e2dbacce6f7a6a`
+([PR #7](https://github.com/Bitcoin-PIR/OnionPIRv2-fork/pull/7)). This includes
+OS-seeded ChaCha20 for client keys, masks, and noise.
 
-Build environment and command used for the current artifacts:
+Build environment and commands, run from that fork revision's repository root:
 
 ```text
 Emscripten 5.0.7
-cd wasm
-EMSDK_PYTHON=/opt/homebrew/opt/python@3.14/bin/python3.14 ./build.sh --clean
+emsdk commit 41190c21c662e9cc1962aea94e71cbae9fd2fc87
+Emscripten release commit 6cd98e86d7749ff98b82b7f2ae78eb4f01942788
+
+source /path/to/emsdk/emsdk_env.sh
+emcmake cmake -S wasm -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 ```
 
 The source build pins `DYNAMIC_EXECUTION=0` and `EMBIND_AOT=1`; the shipped
-loader must contain neither `eval(...)` nor `new Function`. The BitcoinPIR
-production build gate initializes the generated embind module and fails if
-dynamic execution reappears.
+loader contains neither `eval(...)` nor `new Function`. The reproducibility
+check below rejects both constructs, and the production build separately
+verifies the three pages' CSP declarations.
+
+From a BitcoinPIR checkout, `python3 scripts/check-onionpir-wasm.py` verifies
+that Cargo.lock, the three dependent manifests, and this file name the same
+revision, then rebuilds from that revision and compares both artifacts
+byte-for-byte. The web-build CI job runs this check with the emsdk commit above.
 
 SHA-256:
 
 ```text
-1aba78be3752fe0697729d58a0af52a8715fb0646e24cb62e40cdc6b31f90246  onionpir_client.mjs
-3c223e79fc3fb1f786fe9688d0505483f06c1dd62593e99716868923e670a7e8  onionpir_client.wasm
+2d07058b6a169dd6953ebf5d3f20bd5c971c385efaffc17fb7e12c8e2ba1e0d5  onionpir_client.mjs
+6ed35ea2a91d854aa0286f8f849ce93ce3f53500f32dc0da346ee2b1699a1485  onionpir_client.wasm
 ```
-
-The strict-CSP rebuild changed only the JavaScript loader. The WebAssembly
-module hash is identical to the pre-CSP artifact.
