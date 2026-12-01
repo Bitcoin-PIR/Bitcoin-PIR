@@ -1,0 +1,62 @@
+# Windows lane for the desktop app. The MinGW-built sidecar and the MSI
+# bundle are what this exercises; the Linux lanes (rust-ci.yml) cannot.
+#
+# Requires the Windows sidecar path (apps/desktop/scripts/prepare-sidecar.mjs
+# building x86_64-pc-windows-gnu), so merge after the sidecar PR it was
+# verified with.
+
+name: Windows desktop
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/desktop/**'
+      - 'crates/node/**'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/windows-desktop.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/desktop/**'
+      - 'crates/node/**'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/windows-desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows (sidecar, tests, MSI)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain and the GNU target
+        run: |
+          rustup toolchain install --profile minimal
+          rustup target add x86_64-pc-windows-gnu
+      - name: Sidecar (MinGW)
+        working-directory: apps/desktop
+        run: node scripts/prepare-sidecar.mjs --release
+      - name: Sidecar runs
+        run: apps/desktop/src-tauri/binaries/unified_server-x86_64-pc-windows-msvc.exe --version
+      - name: Desktop crate tests
+        run: cargo test --locked -p bpir-desktop
+      - name: MSI bundle (MSVC shell, MinGW sidecar)
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npx tauri build --config src-tauri/tauri.bundle.json --bundles msi
