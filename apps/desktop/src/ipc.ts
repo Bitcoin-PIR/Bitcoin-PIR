@@ -25,6 +25,9 @@ export interface ServiceSettings {
   serve_queries: boolean;
   serve_hints: boolean;
   extra_args: string[];
+  supervisor: "app" | "launchd";
+  launchd_label: string | null;
+  log_dir: string | null;
 }
 
 /** node.toml. */
