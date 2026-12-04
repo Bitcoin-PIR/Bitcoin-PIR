@@ -147,3 +147,59 @@ close_to_tray = false
     assert!(store.save_settings(settings).is_err());
     assert!(store.snapshot("missing").is_err());
 }
+
+#[test]
+fn hand_copied_pir2_settings_reuse_the_current_binary_catalog_and_identity() {
+    let temporary = tempfile::tempdir().unwrap();
+    let config_dir = temporary.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let catalog = temporary.path().join("current data/databases.toml");
+    std::fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+    std::fs::write(&catalog, "database = []\n").unwrap();
+    let binary = temporary.path().join("current bin/unified_server");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, "unchanged").unwrap();
+    let logs = temporary.path().join("logs");
+    std::fs::write(
+        config_dir.join("node.toml"),
+        format!(
+            "schema_version = 2\n\
+             data_dir = '{}'\n\
+             close_to_tray = true\n\
+             [[service]]\n\
+             name = 'pir2'\n\
+             active_catalog = '{}'\n\
+             server_binary = '{}'\n\
+             bind_address = '127.0.0.1'\n\
+             port = 8092\n\
+             role = 'secondary'\n\
+             serve_queries = true\n\
+             serve_hints = false\n\
+             extra_args = ['--identity-key-path', '/nodes/identity/server.key', '--identity-server-id', 'pir2-macbook-v1']\n\
+             supervisor = 'launchd'\n\
+             launchd_label = 'org.bitcoinpir.pir2-macbook'\n\
+             log_dir = '{}'\n",
+            temporary.path().join("app data").display(),
+            catalog.display(),
+            binary.display(),
+            logs.display(),
+        ),
+    )
+    .unwrap();
+
+    let store = ConfigStore::load(config_dir, temporary.path().join("unused")).unwrap();
+    let service = store.service("pir2").unwrap();
+    assert_eq!(
+        service.supervisor,
+        bpir_desktop_lib::config::Supervisor::Launchd
+    );
+    assert_eq!(service.server_binary, Some(binary));
+    assert_eq!(service.active_catalog, Some(catalog.clone()));
+    let argv = build_argv(&service);
+    assert!(argv.contains(&catalog.to_string_lossy().into_owned()));
+    assert!(argv
+        .windows(2)
+        .any(|pair| pair == ["--identity-server-id", "pir2-macbook-v1"]));
+    let snapshot = store.snapshot("pir2").unwrap();
+    assert_eq!(snapshot.catalog.unwrap().databases.len(), 0);
+}

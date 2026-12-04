@@ -1,6 +1,7 @@
 use crate::config::{local_endpoint, ConfigSnapshot, ConfigStore, DesktopSettings};
 use crate::health::{probe, HealthReport};
-use crate::process::{ProcessManager, ProcessSnapshot};
+use crate::process::{ProcessSnapshot, ProcessStatus};
+use crate::service::ServiceManager;
 use pir_runtime_core::config::ServerConfig;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -10,8 +11,8 @@ use tauri::{AppHandle, State};
 
 pub struct DesktopState {
     pub config: ConfigStore,
-    /// One process manager per service that has been looked at, by name.
-    pub processes: Mutex<HashMap<String, Arc<ProcessManager>>>,
+    /// One service manager per service that has been looked at, by name.
+    pub processes: Mutex<HashMap<String, Arc<ServiceManager>>>,
 }
 
 impl DesktopState {
@@ -23,18 +24,44 @@ impl DesktopState {
     }
 
     /// The process manager of a configured service.
-    fn process(&self, app: &AppHandle, service: &str) -> Result<Arc<ProcessManager>, String> {
+    async fn process(&self, app: &AppHandle, service: &str) -> Result<Arc<ServiceManager>, String> {
         let settings = self.config.service(service)?;
-        let mut processes = self.processes.lock().expect("process map mutex");
-        Ok(Arc::clone(
-            processes
-                .entry(service.to_owned())
-                .or_insert_with(|| Arc::new(ProcessManager::new(app.clone(), &settings))),
-        ))
+        let existing = self
+            .processes
+            .lock()
+            .expect("process map mutex")
+            .get(service)
+            .cloned();
+        if let Some(manager) = existing {
+            if manager.configuration_matches(&settings) {
+                return Ok(manager);
+            }
+            let status = manager.snapshot().await?.status;
+            if matches!(
+                status,
+                ProcessStatus::Starting | ProcessStatus::Running | ProcessStatus::Stopping
+            ) {
+                return Err("Stop the running service before changing its supervisor".to_owned());
+            }
+        }
+        let manager = Arc::new(ServiceManager::new(app.clone(), &settings)?);
+        self.processes
+            .lock()
+            .expect("process map mutex")
+            .insert(service.to_owned(), Arc::clone(&manager));
+        Ok(manager)
     }
 
-    /// Every process manager created so far.
-    pub fn all_processes(&self) -> Vec<Arc<ProcessManager>> {
+    fn existing_process(&self, service: &str) -> Option<Arc<ServiceManager>> {
+        self.processes
+            .lock()
+            .expect("process map mutex")
+            .get(service)
+            .cloned()
+    }
+
+    /// Every service manager created so far.
+    pub fn all_processes(&self) -> Vec<Arc<ServiceManager>> {
         self.processes
             .lock()
             .expect("process map mutex")
@@ -151,7 +178,10 @@ pub async fn get_process_state(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> CommandResult<ProcessSnapshot> {
-    let process = result(state.process(&app, &service))?;
+    let process = match state.existing_process(&service) {
+        Some(process) => process,
+        None => result(state.process(&app, &service).await)?,
+    };
     result(process.snapshot().await)
 }
 
@@ -161,7 +191,7 @@ pub async fn start_server(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> CommandResult<ProcessSnapshot> {
-    let process = result(state.process(&app, &service))?;
+    let process = result(state.process(&app, &service).await)?;
     let settings = result(state.config.service(&service))?;
     result(process.start(settings).await)
 }
@@ -172,7 +202,10 @@ pub async fn stop_server(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> CommandResult<ProcessSnapshot> {
-    let process = result(state.process(&app, &service))?;
+    let process = match state.existing_process(&service) {
+        Some(process) => process,
+        None => result(state.process(&app, &service).await)?,
+    };
     result(process.stop().await)
 }
 
@@ -182,8 +215,20 @@ pub async fn restart_server(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> CommandResult<ProcessSnapshot> {
-    let process = result(state.process(&app, &service))?;
     let settings = result(state.config.service(&service))?;
+    if let Some(process) = state.existing_process(&service) {
+        if !process.configuration_matches(&settings) {
+            result(process.stop().await)?;
+            state
+                .processes
+                .lock()
+                .expect("process map mutex")
+                .remove(&service);
+            let process = result(state.process(&app, &service).await)?;
+            return result(process.start(settings).await);
+        }
+    }
+    let process = result(state.process(&app, &service).await)?;
     result(process.restart(settings).await)
 }
 
@@ -193,7 +238,10 @@ pub async fn read_logs(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> CommandResult<Vec<String>> {
-    let process = result(state.process(&app, &service))?;
+    let process = match state.existing_process(&service) {
+        Some(process) => process,
+        None => result(state.process(&app, &service).await)?,
+    };
     Ok(process.logs().await)
 }
 

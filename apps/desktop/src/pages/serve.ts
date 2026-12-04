@@ -47,6 +47,9 @@ export function newService(settings: DesktopSettings, name: string): ServiceSett
     serve_queries: false,
     serve_hints: false,
     extra_args: [],
+    supervisor: "app",
+    launchd_label: null,
+    log_dir: null,
   };
 }
 
