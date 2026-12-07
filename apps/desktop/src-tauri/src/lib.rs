@@ -1,7 +1,9 @@
 pub mod config;
 pub mod health;
 pub mod ipc;
+pub mod launchd;
 pub mod process;
+pub mod service;
 
 use ipc::DesktopState;
 use tauri::image::Image;
@@ -42,7 +44,7 @@ pub fn run() {
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Show BitcoinPIR Node", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit and Stop Services", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit BitcoinPIR Node", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
     TrayIconBuilder::new()
         .title("BPIR")
@@ -57,7 +59,9 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     for process in processes {
-                        let _ = process.stop().await;
+                        if process.stops_on_quit() {
+                            let _ = process.stop().await;
+                        }
                     }
                     app.exit(0);
                 });

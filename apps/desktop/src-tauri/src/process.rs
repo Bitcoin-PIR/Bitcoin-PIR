@@ -34,7 +34,7 @@ pub struct ProcessSnapshot {
 }
 
 impl ProcessSnapshot {
-    fn stopped(settings: &ServiceSettings) -> Self {
+    pub(crate) fn stopped(settings: &ServiceSettings) -> Self {
         Self {
             service: settings.name.clone(),
             status: ProcessStatus::Stopped,
@@ -245,7 +245,10 @@ fn refresh_exit(inner: &mut ProcessInner) {
     }
 }
 
-fn resolve_server_binary<R: Runtime>(app: &AppHandle<R>, settings: &ServiceSettings) -> PathBuf {
+pub(crate) fn resolve_server_binary<R: Runtime>(
+    app: &AppHandle<R>,
+    settings: &ServiceSettings,
+) -> PathBuf {
     if let Some(path) = &settings.server_binary {
         return path.clone();
     }

@@ -12,6 +12,14 @@ pub enum NodeRole {
     Secondary,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Supervisor {
+    #[default]
+    App,
+    Launchd,
+}
+
 /// One managed server process: its listener, role, catalog and binary.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ServiceSettings {
@@ -25,6 +33,12 @@ pub struct ServiceSettings {
     pub serve_queries: bool,
     pub serve_hints: bool,
     pub extra_args: Vec<String>,
+    #[serde(default)]
+    pub supervisor: Supervisor,
+    #[serde(default)]
+    pub launchd_label: Option<String>,
+    #[serde(default)]
+    pub log_dir: Option<PathBuf>,
 }
 
 /// The service a fresh install starts with, and the one a version 1
@@ -43,6 +57,9 @@ impl ServiceSettings {
             serve_queries: false,
             serve_hints: false,
             extra_args: Vec::new(),
+            supervisor: Supervisor::App,
+            launchd_label: None,
+            log_dir: None,
         }
     }
 }
@@ -115,6 +132,9 @@ fn parse_settings(raw: &str) -> Result<DesktopSettings, String> {
                 serve_queries: old.serve_queries,
                 serve_hints: old.serve_hints,
                 extra_args: old.extra_args,
+                supervisor: Supervisor::App,
+                launchd_label: None,
+                log_dir: None,
             }],
         }
     } else {
@@ -135,6 +155,18 @@ fn parse_settings(raw: &str) -> Result<DesktopSettings, String> {
         }
         if !seen.insert(name) {
             return Err(format!("Service name `{name}` is used twice"));
+        }
+        if let Some(label) = &service.launchd_label {
+            if label.is_empty()
+                || label.len() > 128
+                || !label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+            {
+                return Err(format!(
+                    "LaunchAgent label `{label}` must use only letters, digits, `.`, `-` and `_`"
+                ));
+            }
         }
     }
     if settings.services.is_empty() {
@@ -387,7 +419,7 @@ fn absolute_string(parent: &Path, path: &Path) -> String {
     .into_owned()
 }
 
-fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
