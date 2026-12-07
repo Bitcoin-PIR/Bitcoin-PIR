@@ -60,6 +60,8 @@
 //! [`Aead::nonce_for`]. Each side maintains independent send/recv
 //! counters; reuse or skip is a decryption error (replay protection).
 
+#![forbid(unsafe_code)]
+
 use chacha20poly1305::{
     aead::{Aead as RustCryptoAead, KeyInit},
     ChaCha20Poly1305,

@@ -44,6 +44,8 @@
 //! REQ_ANNOUNCE) lives in `pir-runtime-core`. Operator tooling for
 //! offline signing lives in `bpir-admin`.
 
+#![forbid(unsafe_code)]
+
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 /// Length of an Ed25519 public key (RFC 8032).

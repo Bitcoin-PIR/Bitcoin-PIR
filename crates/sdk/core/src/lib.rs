@@ -18,6 +18,8 @@
 //! The backend clients (`DpfClient`, `HarmonyClient`, `OnionClient`,
 //! `OramClient`) live in `pir-sdk-client`.
 
+#![forbid(unsafe_code)]
+
 pub mod client;
 pub mod error;
 pub mod leakage;

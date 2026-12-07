@@ -42,6 +42,7 @@
 //!   the report's MEASUREMENT against an operator-published value
 //!   (e.g. `bpir-admin attest --expect-measurement`).
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 use sev::firmware::guest::AttestationReport;

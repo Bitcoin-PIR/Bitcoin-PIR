@@ -12,6 +12,9 @@ on:
       - 'apps/**'
       - 'crates/**'
       - 'scripts/rust-ci-lane.sh'
+      - 'scripts/**'
+      - 'AGENTS.md'
+      - 'docs/**'
       - '.github/workflows/rust-ci.yml'
   pull_request:
     branches: [main]
@@ -24,6 +27,9 @@ on:
       - 'apps/**'
       - 'crates/**'
       - 'scripts/rust-ci-lane.sh'
+      - 'scripts/**'
+      - 'AGENTS.md'
+      - 'docs/**'
       - '.github/workflows/rust-ci.yml'
   workflow_dispatch:
 

@@ -3,6 +3,8 @@
 //! This crate intentionally contains only pure parsing and verification logic.
 //! It does not build databases, fetch SEV-SNP reports, or talk to servers.
 
+#![forbid(unsafe_code)]
+
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
