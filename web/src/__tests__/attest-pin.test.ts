@@ -92,15 +92,11 @@ describe('pin prose hygiene', () => {
   it('never copies attest-pin hex identities into active markdown prose', () => {
     const __dirname = dirname(fileURLToPath(import.meta.url));
     const repoRoot = resolve(__dirname, '../../..');
-    const step2HistoricalExemption = new Set([
-      'aebb29df12e045ef5279036263aba3b8f8e9e816e05b04a58f57e63b3b25756b',
-      'cf4fc1f1dd400622a5b6f39eca7f764a30570c30cc668e04f00e8a3356c2a2ee',
-    ]);
     const candidates = new Set<string>();
     const addHex = (s?: string) => {
       if (!s) return;
       const lower = s.toLowerCase();
-      if (/^[0-9a-f]{40,}$/.test(lower) && !/^0+$/.test(lower) && !step2HistoricalExemption.has(lower)) {
+      if (/^[0-9a-f]{40,}$/.test(lower) && !/^0+$/.test(lower)) {
         candidates.add(lower);
       }
     };

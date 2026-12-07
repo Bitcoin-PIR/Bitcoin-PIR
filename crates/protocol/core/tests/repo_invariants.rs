@@ -430,18 +430,11 @@ fn active_markdown_does_not_copy_attest_pin_hex_values() {
     };
     let pins_ts =
         fs::read_to_string(root.join("web/src/attest-pin.ts")).expect("read attest-pin.ts");
-    let mut pins = extract_pin_hex_literals(&pins_ts);
+    let pins = extract_pin_hex_literals(&pins_ts);
     assert!(
         !pins.is_empty(),
         "expected hex pins in web/src/attest-pin.ts"
     );
-    // Step 2/3 temporary exemption for the two historical Bitcoin Core MuHashes inside
-    // baseline 3209d11b docs/DATABASE_ARTIFACT_RETENTION.md (removed in Step 4 after pruning).
-    const STEP2_HISTORICAL_MUHASH_EXEMPTION: &[&str] = &[
-        "aebb29df12e045ef5279036263aba3b8f8e9e816e05b04a58f57e63b3b25756b",
-        "cf4fc1f1dd400622a5b6f39eca7f764a30570c30cc668e04f00e8a3356c2a2ee",
-    ];
-    pins.retain(|h| !STEP2_HISTORICAL_MUHASH_EXEMPTION.contains(&h.as_str()));
 
     let mut md_files = Vec::new();
     collect_files(
@@ -469,5 +462,153 @@ fn active_markdown_does_not_copy_attest_pin_hex_values() {
                 "{rel} copies pinned hex identity `{hex}` from web/src/attest-pin.ts; link attest-pin.ts instead"
             );
         }
+    }
+}
+
+fn extract_markdown_link_targets(markdown: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut active_fence: Option<&str> = None;
+
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if let Some(fence) = active_fence {
+            if trimmed.starts_with(fence) {
+                active_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            active_fence = Some("```");
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            active_fence = Some("~~~");
+            continue;
+        }
+
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'`' {
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+                let mut j = i + 2;
+                let mut depth = 1usize;
+                while j < bytes.len() && depth > 0 {
+                    match bytes[j] {
+                        b'\\' => j += 2,
+                        b'(' => {
+                            depth += 1;
+                            j += 1;
+                        }
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                            j += 1;
+                        }
+                        _ => j += 1,
+                    }
+                }
+                if depth == 0 {
+                    let raw = line[i + 2..j].trim();
+                    let target = if let Some(inner) = raw.strip_prefix('<') {
+                        inner.split('>').next().unwrap_or("").trim()
+                    } else {
+                        raw.split_whitespace().next().unwrap_or("")
+                    };
+                    if !target.is_empty() {
+                        targets.push(target.to_string());
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    targets
+}
+
+#[test]
+fn retained_markdown_relative_links_resolve() {
+    let Some(root) = workspace_root() else {
+        return;
+    };
+    let mut files = Vec::new();
+    collect_files(
+        &root,
+        &["target", "vendor", ".git", "node_modules"],
+        &mut files,
+    );
+
+    for path in files {
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let rel = rel_slash(&root, &path);
+        if rel.starts_with("docs/history/") && rel != "docs/history/README.md" {
+            continue;
+        }
+        let parent = path.parent().expect("markdown parent dir");
+        let text = fs::read_to_string(&path).expect("read .md");
+        for target in extract_markdown_link_targets(&text) {
+            if target.starts_with("http://")
+                || target.starts_with("https://")
+                || target.starts_with("mailto:")
+                || target.starts_with('#')
+            {
+                continue;
+            }
+            let clean = target.split('#').next().unwrap_or("").trim();
+            if clean.is_empty() {
+                continue;
+            }
+            let resolved = parent.join(clean);
+            assert!(
+                resolved.exists(),
+                "{rel} has broken relative markdown link `{target}` (resolved `{}`)",
+                resolved.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn pure_rust_crates_forbid_unsafe_code() {
+    let Some(root) = workspace_root() else {
+        return;
+    };
+    const PURE_RUST_ENTRYPOINTS: &[&str] = &[
+        "crates/protocol/core/src/lib.rs",
+        "crates/protocol/channel/src/lib.rs",
+        "crates/trust/identity/src/lib.rs",
+        "crates/trust/attest-verify/src/lib.rs",
+        "crates/trust/db-attest/src/lib.rs",
+        "crates/trust/pir-credit/src/lib.rs",
+        "crates/directory/nostr/src/lib.rs",
+        "crates/sdk/core/src/lib.rs",
+        "crates/sdk/wasm/src/lib.rs",
+        "apps/directory-relay/src/lib.rs",
+        "apps/admin/src/main.rs",
+    ];
+    for rel in PURE_RUST_ENTRYPOINTS {
+        let text = fs::read_to_string(root.join(rel)).expect("read crate entrypoint");
+        assert!(
+            text.contains("#![forbid(unsafe_code)]"),
+            "{rel} must retain `#![forbid(unsafe_code)]`"
+        );
     }
 }
