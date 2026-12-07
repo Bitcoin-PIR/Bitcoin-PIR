@@ -1,0 +1,11 @@
+# Reference catalog of generation 976083 with paths relative to this file:
+# singleton V2 snapshot layout staged by scripts/stage_vpsbg_tier3_generation.sh
+# and verified by scripts/data-bundle.sh.
+
+[[database]]
+name = "main"
+type = "full"
+path = "generations/976083/db0/server-db"
+proof_v2_dir = "generations/976083/db0"
+base_height = 0
+height = 976083

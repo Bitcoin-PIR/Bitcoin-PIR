@@ -78,15 +78,6 @@ fn oversized_rs_files_and_type_decls_are_ratcheted() {
     let Some(root) = workspace_root() else {
         return;
     };
-    const LEGACY_OVER_1500: &[(&str, usize, usize)] = &[
-        ("apps/admin/src/directory_publish.rs", 1589, 16),
-        ("crates/protocol/runtime/src/protocol.rs", 3058, 20),
-        ("crates/sdk/client/src/dpf.rs", 3926, 9),
-        ("crates/sdk/client/src/merkle_verify.rs", 2132, 11),
-        ("crates/sdk/client/src/onion.rs", 4372, 11),
-        ("crates/sdk/client/src/onion_merkle.rs", 1708, 6),
-        ("crates/sdk/wasm/src/client.rs", 2952, 11),
-    ];
 
     let mut files = Vec::new();
     for dir in ["crates", "apps", "tools"] {
@@ -103,20 +94,11 @@ fn oversized_rs_files_and_type_decls_are_ratcheted() {
         let rel = rel_slash(&root, &path);
         let text = fs::read_to_string(&path).expect("read .rs");
         let lines = text.lines().count();
-        if let Some((_, max_lines, max_decls)) =
-            LEGACY_OVER_1500.iter().find(|&&(p, _, _)| p == rel)
-        {
-            let decls = count_type_decls(&text);
-            assert!(
-                lines <= *max_lines && decls <= *max_decls,
-                "{rel} grew past legacy ratchet (lines={lines}/{max_lines}, decls={decls}/{max_decls}): extract a module first"
-            );
-        } else {
-            assert!(
-                lines <= 1500,
-                "{rel} has {lines} lines (> 1500 ceiling): extract a module"
-            );
-        }
+        let decls = count_type_decls(&text);
+        assert!(
+            lines <= 1500 && decls <= 25,
+            "{rel} exceeds module ceiling (lines={lines}/1500, decls={decls}/25): extract a module"
+        );
     }
 }
 
@@ -128,7 +110,6 @@ fn new_tests_go_in_tests_rs_or_crate_tests_dir() {
     const LEGACY_INLINE_TEST_CAPS: &[(&str, usize)] = &[
         ("apps/admin/src/api_key.rs", 2),
         ("apps/admin/src/directory_artifact.rs", 5),
-        ("apps/admin/src/directory_publish.rs", 11),
         ("apps/admin/src/keygen.rs", 1),
         ("apps/admin/src/sign_identity.rs", 1),
         ("apps/directory-relay/src/lib.rs", 1),
@@ -163,11 +144,7 @@ fn new_tests_go_in_tests_rs_or_crate_tests_dir() {
         ("crates/sdk/client/src/credits.rs", 5),
         ("crates/sdk/client/src/db_proof.rs", 11),
         ("crates/sdk/client/src/directory.rs", 5),
-        ("crates/sdk/client/src/dpf.rs", 32),
         ("crates/sdk/client/src/hint_cache.rs", 21),
-        ("crates/sdk/client/src/merkle_verify.rs", 21),
-        ("crates/sdk/client/src/onion.rs", 48),
-        ("crates/sdk/client/src/onion_merkle.rs", 27),
         ("crates/sdk/client/src/oram.rs", 9),
         ("crates/sdk/client/src/protocol.rs", 7),
         ("crates/sdk/client/src/verified_roots.rs", 2),
@@ -176,7 +153,6 @@ fn new_tests_go_in_tests_rs_or_crate_tests_dir() {
         ("crates/sdk/core/src/leakage.rs", 16),
         ("crates/sdk/core/src/metrics.rs", 24),
         ("crates/sdk/core/src/sync.rs", 23),
-        ("crates/sdk/wasm/src/client.rs", 12),
         ("crates/sdk/wasm/src/harmony_wire.rs", 11),
         ("crates/sdk/wasm/src/lib.rs", 11),
         ("crates/sdk/wasm/src/merkle_verify.rs", 13),
@@ -610,5 +586,43 @@ fn pure_rust_crates_forbid_unsafe_code() {
             text.contains("#![forbid(unsafe_code)]"),
             "{rel} must retain `#![forbid(unsafe_code)]`"
         );
+    }
+}
+
+#[test]
+fn web_html_github_repo_links_resolve() {
+    let Some(root) = workspace_root() else {
+        return;
+    };
+    const PREFIXES: &[&str] = &[
+        "https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/",
+        "https://github.com/Bitcoin-PIR/Bitcoin-PIR/tree/main/",
+    ];
+    let mut files = Vec::new();
+    collect_files(&root.join("web"), &["node_modules", "dist"], &mut files);
+    for path in files {
+        if path.extension().and_then(|e| e.to_str()) != Some("html") {
+            continue;
+        }
+        let rel = rel_slash(&root, &path);
+        let text = fs::read_to_string(&path).expect("read .html");
+        for prefix in PREFIXES {
+            let mut rest = text.as_str();
+            while let Some(pos) = rest.find(prefix) {
+                rest = &rest[pos + prefix.len()..];
+                let end = rest
+                    .find(|c: char| matches!(c, '"' | '\'' | '>' | '#') || c.is_whitespace())
+                    .unwrap_or(rest.len());
+                let target_rel = &rest[..end];
+                assert!(
+                    !target_rel.is_empty(),
+                    "{rel} has empty GitHub main link under {prefix}"
+                );
+                assert!(
+                    root.join(target_rel).exists(),
+                    "{rel} links missing repo path `{target_rel}` via {prefix}"
+                );
+            }
+        }
     }
 }

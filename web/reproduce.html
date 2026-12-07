@@ -438,7 +438,7 @@
                             Wire-level enforcement keeps the roles explicit:
                             <code>--serve-hints</code> and <code>--serve-queries</code>
                             are checked by
-                            <a href="https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/apps/server/src/bin/unified_server.rs" target="_blank" rel="noopener"><code>apps/server/src/bin/unified_server.rs</code></a>.
+                            <a href="https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/crates/server/common/src/serve.rs" target="_blank" rel="noopener"><code>crates/server/common/src/serve.rs</code></a>.
                             A client asking <code>pir2</code> for hints gets a clean
                             wire-level rejection rather than a silent fall-through.
                         </p>
@@ -672,7 +672,7 @@ BPIR_UNIFIED_SERVER_BIN="$PWD/target/release/unified_server" \
 
                 <section id="db-proof" class="tab-panel" role="tabpanel" aria-labelledby="tab-db-proof">
                     <section>
-                        <h2>Pinned database proof <span class="badge ok">delta 940611 to 948454</span></h2>
+                        <h2>Pinned database proof <span class="badge ok">snapshot 976083 (v2)</span></h2>
                         <p>
                             Runtime attestation proves which server binary is running.
                             Database build attestation proves that the served PIR Merkle
@@ -683,76 +683,65 @@ BPIR_UNIFIED_SERVER_BIN="$PWD/target/release/unified_server" \
                             <table class="pin-table">
                                 <tr>
                                     <td>db_id</td>
-                                    <td>1</td>
+                                    <td>0</td>
                                 </tr>
                                 <tr>
                                     <td>build kind</td>
-                                    <td>delta</td>
+                                    <td>snapshot (BuildEvidence v2)</td>
                                 </tr>
                                 <tr>
-                                    <td>from block</td>
-                                    <td>940611 · 000000000000000000002c41243b3d74d135942031ef15f547bca1ce8f85eb99</td>
-                                </tr>
-                                <tr>
-                                    <td>to block</td>
-                                    <td>948454 · 00000000000000000001ef683c02c383315db7e917c69d20f79e05985560a4e4</td>
+                                    <td>block</td>
+                                    <td>976083 · 000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161</td>
                                 </tr>
                                 <tr>
                                     <td>MuHash</td>
-                                    <td>cf4fc1f1dd400622a5b6f39eca7f764a30570c30cc668e04f00e8a3356c2a2ee</td>
+                                    <td>0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f</td>
                                 </tr>
                                 <tr>
                                     <td>bucket root</td>
-                                    <td>e2ba2eee6788424309a95f771893d5401cc8e3ceec6188dc2708900e211a910a</td>
+                                    <td>07ddba5b2d7944232253010ad69ee26860ea80a902dcbae2f10e9748739b7b0e</td>
                                 </tr>
                                 <tr>
                                     <td>onion root</td>
-                                    <td>f86baa3966a61cdcd70d8c0ad9bed233f591806eb351db2ae35ac0192a3fe997</td>
+                                    <td>84f60536af4904b77fef108c18d465d97532fbbf4f08d20c4c07240bb1937d21</td>
                                 </tr>
                                 <tr>
                                     <td>builder binary</td>
-                                    <td>34a677847b9be6580385c73f163279c81561772f8d3ad782d0ca08f1c01fad4a</td>
+                                    <td>94143bb8c1d06bc3158e8de4f73b6bd134b827a95de60522742299f2a7ffe95b</td>
                                 </tr>
                                 <tr>
                                     <td>builder commit</td>
-                                    <td>01e8db91d76037cd5562fce85c40e832ad156431</td>
+                                    <td>5e9fade73c01b40989204205b494dfc6dfef6efb</td>
                                 </tr>
                                 <tr>
                                     <td>params hash</td>
-                                    <td>2b3e488c04433ed8bd293fd3adab72b49bf52346b81160365486d76f9b4d4e39</td>
+                                    <td>f66729f042bcce7c205056b5dc5fcd766f32191fc95db3f442dd74bcbc228dd4</td>
                                 </tr>
                             </table>
                         </div>
                         <p class="meta">
                             Source of truth:
-                            <a href="https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/web/src/attest-pin.ts" target="_blank" rel="noopener"><code>web/src/attest-pin.ts::PRODUCTION_DB_PROOF_PINS</code></a>
-                            and
+                            <a href="https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/web/src/attest-pin.ts" target="_blank" rel="noopener"><code>web/src/attest-pin.ts::PRODUCTION_ONION_DB_PROOF_V2_PINS</code></a>
+                            (and <code>PRODUCTION_ORAM_DB_PROOF_V2_PINS</code>) and
                             <a href="https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/docs/history/DB_BUILD_ATTESTATION_PLAN.md" target="_blank" rel="noopener"><code>docs/history/DB_BUILD_ATTESTATION_PLAN.md</code></a>.
                         </p>
                     </section>
 
                     <section>
-                        <h2>Verify the live database proof</h2>
+                        <h2>Verify a staged database proof</h2>
 	<pre><code>cargo build --release --bin bpir-admin -p bpir-admin
-	./target/release/bpir-admin db-proof verify-live \
-	    --server wss://weikeng1.bitcoinpir.org \
-	    --db-id 1 \
-	    --expect-build-kind delta \
-	    --expect-from-height 940611 \
-	    --expect-height 948454 \
-	    --expect-from-block-hash 000000000000000000002c41243b3d74d135942031ef15f547bca1ce8f85eb99 \
-	    --expect-block-hash 00000000000000000001ef683c02c383315db7e917c69d20f79e05985560a4e4 \
-	    --expect-muhash cf4fc1f1dd400622a5b6f39eca7f764a30570c30cc668e04f00e8a3356c2a2ee \
-	    --expect-bucket-root e2ba2eee6788424309a95f771893d5401cc8e3ceec6188dc2708900e211a910a \
-	    --expect-onion-root f86baa3966a61cdcd70d8c0ad9bed233f591806eb351db2ae35ac0192a3fe997 \
-	    --expect-builder-binary-sha256 34a677847b9be6580385c73f163279c81561772f8d3ad782d0ca08f1c01fad4a \
-	    --expect-builder-git-commit 01e8db91d76037cd5562fce85c40e832ad156431 \
+	./target/release/bpir-admin db-proof verify \
+	    --proof-dir /path/to/generations/976083/db0 \
+	    --expect-build-kind snapshot \
+	    --expect-height 976083 \
+	    --expect-block-hash 000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161 \
+	    --expect-muhash 0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f \
+	    --expect-bucket-root 07ddba5b2d7944232253010ad69ee26860ea80a902dcbae2f10e9748739b7b0e \
+	    --expect-onion-root 84f60536af4904b77fef108c18d465d97532fbbf4f08d20c4c07240bb1937d21 \
+	    --expect-builder-binary-sha256 94143bb8c1d06bc3158e8de4f73b6bd134b827a95de60522742299f2a7ffe95b \
+	    --expect-builder-git-commit 5e9fade73c01b40989204205b494dfc6dfef6efb \
 	    --expect-network-magic f9beb4d9 \
-	    --expect-params-hash 2b3e488c04433ed8bd293fd3adab72b49bf52346b81160365486d76f9b4d4e39</code></pre>
-                        <p>
-                            Repeat with <code>--server wss://weikeng1.bitcoinpir.org</code>
-                            to confirm both hosts serve the same self-verifying proof bundle.
-                        </p>
+	    --expect-params-hash f66729f042bcce7c205056b5dc5fcd766f32191fc95db3f442dd74bcbc228dd4</code></pre>
                     </section>
                 </section>
 

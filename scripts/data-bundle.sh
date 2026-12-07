@@ -2,8 +2,7 @@
 # The public data bundle of a database generation: the directories the
 # reference catalog (databases.toml) names, served read-only from object
 # storage (Cloudflare R2 behind https://data.bitcoinpir.org) together with a
-# hash list. Publishing side: docs/runbooks/data-bundle.md. Operator side:
-# docs/OPERATOR_GUIDE.md section 3.
+# hash list.
 #
 # Usage:
 #   scripts/data-bundle.sh hash   DATA_ROOT CATALOG           > SHA256SUMS
@@ -34,12 +33,15 @@ usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; }
 
 if command -v sha256sum >/dev/null 2>&1; then SHA=(sha256sum); else SHA=(shasum -a 256); fi
 
-# catalog_dirs CATALOG DATA_ROOT: the catalog's directories relative to DATA_ROOT.
+# catalog_dirs CATALOG DATA_ROOT: the catalog's top-most directories relative to DATA_ROOT.
+# Prune subdirectories nested under another catalog directory (such as server-db under db0)
+# so `hash` and `upload` never emit duplicate entries.
 catalog_dirs() {
   local root=${2%/}
   grep -oE '^(path|proof_dir|proof_v2_dir)[[:space:]]*=[[:space:]]*"[^"]+"' "$1" |
     sed -E 's/^[a-z_2]+[[:space:]]*=[[:space:]]*"([^"]+)"/\1/' |
-    sed -E "s#^${root}/##" | sort -u
+    sed -E "s#^${root}/##" | sort -u |
+    awk '{ ok = 1; for (i = 1; i <= n; i++) if (index($0 "/", kept[i] "/") == 1) { ok = 0; break } if (ok) { kept[++n] = $0; print } }'
 }
 
 # hash_file FILE: sha256 of FILE, read with O_DIRECT when dd supports it here.
