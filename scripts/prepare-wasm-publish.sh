@@ -83,13 +83,18 @@ trap 'rm -f "$TMP_JSON"' EXIT
 # shellcheck disable=SC2016  # jq program uses $KW etc as jq vars, not shell.
 # npm auto-includes package.json / README / `LICENSE` / `LICENCE` (case
 # insensitive) regardless of the `files` array. It does NOT auto-include
-# hyphenated variants like `LICENSE-MIT` or `LICENSE-APACHE`, and it does
-# NOT auto-include `CHANGELOG.md`. We explicitly list all four.
+# hyphenated variants like `LICENSE-MIT` or `LICENSE-APACHE`, and only
+# includes `CHANGELOG.md` if present in the crate directory.
 #
 # We deliberately keep the wasm-bindgen-generated
 # `pir_sdk_wasm_bg.wasm.d.ts` out of `files`: downstream TS consumers
 # pull types through `pir_sdk_wasm.d.ts`, which re-exports what they
 # need. Matches wasm-pack's default publish shape.
+EXTRA_FILES='["LICENSE-MIT","LICENSE-APACHE"]'
+if [[ -f "$CRATE_DIR/CHANGELOG.md" ]]; then
+  EXTRA_FILES='["CHANGELOG.md","LICENSE-MIT","LICENSE-APACHE"]'
+fi
+
 jq \
   --arg repo "$REPOSITORY_URL" \
   --arg home "$HOMEPAGE_URL" \
@@ -97,6 +102,7 @@ jq \
   --arg author "$AUTHOR" \
   --arg desc "$DESCRIPTION" \
   --argjson kw "$KEYWORDS_JSON" \
+  --argjson extra "$EXTRA_FILES" \
   '. + {
     description: $desc,
     author: $author,
@@ -104,11 +110,7 @@ jq \
     repository: { type: "git", url: ("git+" + $repo + ".git") },
     bugs: { url: $bugs },
     keywords: $kw,
-    files: ((.files // []) + [
-      "CHANGELOG.md",
-      "LICENSE-MIT",
-      "LICENSE-APACHE"
-    ] | unique)
+    files: ((.files // []) + $extra | unique)
   }' "$PKG_JSON" > "$TMP_JSON"
 
 mv "$TMP_JSON" "$PKG_JSON"

@@ -21,6 +21,8 @@
 //! `pir-sdk-client::attest` and are tested independently.
 //! This crate only orchestrates them.
 
+#![forbid(unsafe_code)]
+
 use clap::{Parser, Subcommand};
 
 mod api_key;
