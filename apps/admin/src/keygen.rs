@@ -110,25 +110,4 @@ fn default_keyfile_path() -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keeps_an_existing_key_unless_forced() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested/key");
-        let run_once = |force| {
-            run(KeygenArgs {
-                out: Some(path.clone()),
-                force,
-            })
-        };
-        run_once(false).unwrap();
-        let first = read_secret_bytes::<32>(&path).unwrap();
-        assert!(run_once(false).unwrap_err().contains("already exists"));
-        run_once(true).unwrap();
-        assert_ne!(read_secret_bytes::<32>(&path).unwrap(), first);
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-}
+mod tests;

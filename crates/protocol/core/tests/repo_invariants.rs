@@ -64,15 +64,6 @@ fn has_inline_mod_tests(text: &str) -> bool {
     })
 }
 
-fn count_test_attrs(text: &str) -> usize {
-    text.lines()
-        .filter(|line| {
-            let t = line.trim();
-            t == "#[test]" || t.starts_with("#[tokio::test")
-        })
-        .count()
-}
-
 #[test]
 fn oversized_rs_files_and_type_decls_are_ratcheted() {
     let Some(root) = workspace_root() else {
@@ -107,71 +98,6 @@ fn new_tests_go_in_tests_rs_or_crate_tests_dir() {
     let Some(root) = workspace_root() else {
         return;
     };
-    const LEGACY_INLINE_TEST_CAPS: &[(&str, usize)] = &[
-        ("apps/admin/src/api_key.rs", 2),
-        ("apps/admin/src/directory_artifact.rs", 5),
-        ("apps/admin/src/keygen.rs", 1),
-        ("apps/admin/src/sign_identity.rs", 1),
-        ("apps/directory-relay/src/lib.rs", 1),
-        ("apps/directory-relay/src/main.rs", 1),
-        ("apps/directory-relay/src/store.rs", 8),
-        ("apps/directory-relay/src/wire.rs", 5),
-        ("apps/server/src/hint_pool.rs", 8),
-        ("crates/directory/nostr/src/assertion.rs", 7),
-        ("crates/protocol/channel/src/lib.rs", 17),
-        ("crates/protocol/core/src/attest.rs", 18),
-        ("crates/protocol/core/src/codec.rs", 6),
-        ("crates/protocol/core/src/cuckoo.rs", 11),
-        ("crates/protocol/core/src/hash.rs", 5),
-        ("crates/protocol/core/src/merkle.rs", 2),
-        ("crates/protocol/core/src/onion_unpack.rs", 8),
-        ("crates/protocol/core/src/params.rs", 3),
-        ("crates/protocol/core/src/pbc.rs", 2),
-        ("crates/protocol/core/src/seeds.rs", 11),
-        ("crates/protocol/runtime/src/attest.rs", 4),
-        ("crates/protocol/runtime/src/channel.rs", 3),
-        ("crates/protocol/runtime/src/config.rs", 1),
-        ("crates/protocol/runtime/src/db_proof.rs", 2),
-        ("crates/protocol/runtime/src/identity.rs", 5),
-        ("crates/protocol/runtime/src/manifest.rs", 14),
-        ("crates/protocol/runtime/src/table.rs", 4),
-        ("crates/sdk/client/src/announce.rs", 17),
-        ("crates/sdk/client/src/attest.rs", 10),
-        ("crates/sdk/client/src/channel.rs", 4),
-        ("crates/sdk/client/src/connection.rs", 13),
-        ("crates/sdk/client/src/credit_frames.rs", 4),
-        ("crates/sdk/client/src/credit_transport.rs", 14),
-        ("crates/sdk/client/src/credits.rs", 5),
-        ("crates/sdk/client/src/db_proof.rs", 11),
-        ("crates/sdk/client/src/directory.rs", 5),
-        ("crates/sdk/client/src/hint_cache.rs", 21),
-        ("crates/sdk/client/src/oram.rs", 9),
-        ("crates/sdk/client/src/protocol.rs", 7),
-        ("crates/sdk/client/src/verified_roots.rs", 2),
-        ("crates/sdk/client/src/wasm_chunk.rs", 2),
-        ("crates/sdk/core/src/error.rs", 17),
-        ("crates/sdk/core/src/leakage.rs", 16),
-        ("crates/sdk/core/src/metrics.rs", 24),
-        ("crates/sdk/core/src/sync.rs", 23),
-        ("crates/sdk/wasm/src/harmony_wire.rs", 11),
-        ("crates/sdk/wasm/src/lib.rs", 11),
-        ("crates/sdk/wasm/src/merkle_verify.rs", 13),
-        ("crates/sdk/wasm/src/metrics.rs", 8),
-        ("crates/server/common/src/access_gate.rs", 10),
-        ("crates/server/common/src/api_keys.rs", 2),
-        ("crates/server/common/src/credit_gate.rs", 3),
-        ("crates/server/common/src/credit_issuer.rs", 9),
-        ("crates/server/common/src/credit_meter.rs", 7),
-        ("crates/trust/attest-verify/src/lib.rs", 11),
-        ("crates/trust/attest-verify/src/policy.rs", 17),
-        ("crates/trust/db-attest/src/lib.rs", 5),
-        ("crates/trust/identity/src/lib.rs", 18),
-        ("crates/trust/pir-credit/src/access.rs", 5),
-        ("crates/trust/pir-credit/src/gas.rs", 6),
-        ("crates/trust/pir-credit/src/issuer.rs", 3),
-        ("crates/trust/pir-credit/src/meter.rs", 2),
-        ("crates/trust/pir-credit/src/params.rs", 4),
-    ];
 
     let mut files = Vec::new();
     for dir in ["crates", "apps", "tools"] {
@@ -190,22 +116,10 @@ fn new_tests_go_in_tests_rs_or_crate_tests_dir() {
             continue;
         }
         let text = fs::read_to_string(&path).expect("read .rs");
-        if has_inline_mod_tests(&text) {
-            let count = count_test_attrs(&text);
-            let cap = LEGACY_INLINE_TEST_CAPS
-                .iter()
-                .find(|&&(p, _)| p == rel)
-                .map(|&(_, c)| c)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{rel} adds an inline `mod tests {{ ... }}` block; put new tests in src/foo/tests.rs or crate tests/"
-                    )
-                });
-            assert!(
-                count <= cap,
-                "{rel} added inline #[test] ({count} > {cap}); put new tests in src/foo/tests.rs or crate tests/"
-            );
-        }
+        assert!(
+            !has_inline_mod_tests(&text),
+            "{rel} adds an inline `mod tests {{ ... }}` block; put new tests in src/foo/tests.rs or crate tests/"
+        );
     }
 }
 
@@ -312,8 +226,7 @@ fn production_server_request_paths_have_no_per_query_logs() {
         "crates/server/common/src/access_gate.rs",
     ] {
         let text = fs::read_to_string(root.join(rel)).expect("read server path");
-        let code = text.split("\nmod tests {").next().unwrap_or(&text);
-        check_no_raw_logging_calls(rel, code);
+        check_no_raw_logging_calls(rel, &text);
     }
 
     let serve_rs = fs::read_to_string(root.join("crates/server/common/src/serve.rs")).unwrap();
