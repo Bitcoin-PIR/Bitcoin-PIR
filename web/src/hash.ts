@@ -255,14 +255,17 @@ function base58check(payload: Uint8Array): string {
 
 /**
  * Convert a scriptPubKey hex to a Bitcoin address.
+ * Supports P2PKH, P2SH, SegWit v0 (Bech32), and SegWit v1-v16 (Bech32m).
  * Returns the address string, or null if the script type is not recognized.
  */
 export function scriptPubKeyToAddress(spkHex: string): string | null {
-  const len = spkHex.length;
+  if (!spkHex || spkHex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(spkHex)) return null;
+  const lower = spkHex.toLowerCase();
+  const len = lower.length;
 
   // P2PKH: OP_DUP OP_HASH160 <20> <hash> OP_EQUALVERIFY OP_CHECKSIG
-  if (len === 50 && spkHex.startsWith('76a914') && spkHex.endsWith('88ac')) {
-    const hash = hexToBytes(spkHex.slice(6, 46));
+  if (len === 50 && lower.startsWith('76a914') && lower.endsWith('88ac')) {
+    const hash = hexToBytes(lower.slice(6, 46));
     const payload = new Uint8Array(21);
     payload[0] = 0x00; // mainnet P2PKH
     payload.set(hash, 1);
@@ -270,33 +273,32 @@ export function scriptPubKeyToAddress(spkHex: string): string | null {
   }
 
   // P2SH: OP_HASH160 <20> <hash> OP_EQUAL
-  if (len === 46 && spkHex.startsWith('a914') && spkHex.endsWith('87')) {
-    const hash = hexToBytes(spkHex.slice(4, 44));
+  if (len === 46 && lower.startsWith('a914') && lower.endsWith('87')) {
+    const hash = hexToBytes(lower.slice(4, 44));
     const payload = new Uint8Array(21);
     payload[0] = 0x05; // mainnet P2SH
     payload.set(hash, 1);
     return base58check(payload);
   }
 
-  // P2WPKH: OP_0 <20> <hash>
-  if (len === 44 && spkHex.startsWith('0014')) {
-    const hash = hexToBytes(spkHex.slice(4));
-    const data5 = convertBits(hash, 8, 5, true);
-    return bech32Encode('bc', [0, ...data5], 1); // bech32
-  }
-
-  // P2WSH: OP_0 <32> <hash>
-  if (len === 68 && spkHex.startsWith('0020')) {
-    const hash = hexToBytes(spkHex.slice(4));
-    const data5 = convertBits(hash, 8, 5, true);
-    return bech32Encode('bc', [0, ...data5], 1); // bech32
-  }
-
-  // P2TR: OP_1 <32> <key>
-  if (len === 68 && spkHex.startsWith('5120')) {
-    const key = hexToBytes(spkHex.slice(4));
-    const data5 = convertBits(key, 8, 5, true);
-    return bech32Encode('bc', [1, ...data5], 0x2bc830a3); // bech32m
+  // SegWit witness program (BIP-141 / BIP-173 / BIP-350):
+  // OP_0 (0x00) with 20B or 32B direct push -> Bech32 (v0)
+  // OP_1..OP_16 (0x51..0x60) with 2..40B direct push -> Bech32m (v1..v16)
+  const bytes = hexToBytes(lower);
+  if (bytes.length >= 4 && bytes.length <= 42) {
+    const op = bytes[0];
+    const pushLen = bytes[1];
+    if (pushLen >= 2 && pushLen <= 40 && bytes.length === 2 + pushLen) {
+      if (op === 0x00 && (pushLen === 20 || pushLen === 32)) {
+        const data5 = convertBits(bytes.slice(2), 8, 5, true);
+        return bech32Encode('bc', [0, ...data5], 1);
+      }
+      if (op >= 0x51 && op <= 0x60) {
+        const witnessVersion = op - 0x50;
+        const data5 = convertBits(bytes.slice(2), 8, 5, true);
+        return bech32Encode('bc', [witnessVersion, ...data5], 0x2bc830a3);
+      }
+    }
   }
 
   return null;
@@ -341,11 +343,19 @@ function base58checkDecode(str: string): Uint8Array {
 
 /** Bech32/Bech32m decode: returns { hrp, witnessVersion, program } */
 function bech32Decode(str: string): { hrp: string; witnessVersion: number; program: Uint8Array } | null {
+  if (str.length < 8 || str.length > 90) return null;
+
   const lower = str.toLowerCase();
+  if (str !== lower && str !== str.toUpperCase()) return null;
+
   const pos = lower.lastIndexOf('1');
   if (pos < 1 || pos + 7 > lower.length) return null;
 
   const hrp = lower.slice(0, pos);
+  for (let i = 0; i < hrp.length; i++) {
+    const code = hrp.charCodeAt(i);
+    if (code < 33 || code > 126) return null;
+  }
   const dataChars = lower.slice(pos + 1);
 
   // Decode 5-bit values
@@ -369,14 +379,19 @@ function bech32Decode(str: string): { hrp: string; witnessVersion: number; progr
   if (payload5.length < 1) return null;
 
   const witnessVersion = payload5[0];
+  if (witnessVersion > 16) return null;
+
+  // Validate: bech32 for v0, bech32m for v1+
+  if (witnessVersion === 0 && encoding !== 1) return null;
+  if (witnessVersion >= 1 && encoding !== 2) return null;
+
   // Convert remaining 5-bit groups back to 8-bit
   const programBits = payload5.slice(1);
   const program = convertBitsNoPad(programBits, 5, 8);
   if (!program) return null;
 
-  // Validate: bech32 for v0, bech32m for v1+
-  if (witnessVersion === 0 && encoding !== 1) return null;
-  if (witnessVersion >= 1 && encoding !== 2) return null;
+  if (program.length < 2 || program.length > 40) return null;
+  if (witnessVersion === 0 && program.length !== 20 && program.length !== 32) return null;
 
   return { hrp, witnessVersion, program: new Uint8Array(program) };
 }
@@ -401,7 +416,7 @@ function convertBitsNoPad(data: number[], fromBits: number, toBits: number): num
 
 /**
  * Convert a Bitcoin address to its scriptPubKey hex.
- * Supports P2PKH (1...), P2SH (3...), P2WPKH/P2WSH (bc1q...), P2TR (bc1p...).
+ * Supports P2PKH (1...), P2SH (3...), SegWit v0 (bc1q...), and SegWit v1-v16 Bech32m (bc1p..., bc1z..., etc.).
  * Returns null if the address is not recognized.
  */
 export function addressToScriptPubKey(address: string): string | null {
@@ -413,20 +428,14 @@ export function addressToScriptPubKey(address: string): string | null {
     const decoded = bech32Decode(trimmed);
     if (!decoded || decoded.hrp !== 'bc') return null;
 
-    const progHex = bytesToHex(decoded.program);
-    if (decoded.witnessVersion === 0 && decoded.program.length === 20) {
-      return '0014' + progHex;  // P2WPKH
-    }
-    if (decoded.witnessVersion === 0 && decoded.program.length === 32) {
-      return '0020' + progHex;  // P2WSH
-    }
-    if (decoded.witnessVersion === 1 && decoded.program.length === 32) {
-      return '5120' + progHex;  // P2TR
-    }
-    return null;
+    const versionOp = decoded.witnessVersion === 0 ? 0x00 : 0x50 + decoded.witnessVersion;
+    const opHex = versionOp.toString(16).padStart(2, '0');
+    const lenHex = decoded.program.length.toString(16).padStart(2, '0');
+    return opHex + lenHex + bytesToHex(decoded.program);
   }
 
   // Try base58check (1... or 3...)
+  if (trimmed.length > 50) return null;
   try {
     const payload = base58checkDecode(trimmed);
     if (payload.length === 21) {
