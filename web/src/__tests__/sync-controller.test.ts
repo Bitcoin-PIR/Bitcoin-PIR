@@ -22,7 +22,7 @@ function memoryStorage(): Storage {
   };
 }
 
-const scriptHash = new Uint8Array(32).fill(7);
+const scriptHash = new Uint8Array(20).fill(7);
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -115,7 +115,7 @@ describe('SyncController', () => {
     };
 
     await expect(controller.execute(plan, {
-      scriptHashes: [scriptHash, new Uint8Array(32).fill(8)],
+      scriptHashes: [scriptHash, new Uint8Array(20).fill(8)],
       queryStep: async () => [{ value: 'only one result' }],
       mergeStep: (_snapshot, next) => next,
     })).rejects.toThrow('returned 1 results; expected 2');
