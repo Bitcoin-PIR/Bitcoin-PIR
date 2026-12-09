@@ -22,6 +22,7 @@ import {
   parseDirectOramManifestBinding,
   reportDataForBuildEvidence,
   verifyOramSourceProof,
+  type AttestedBuildEvidence,
   type OramSourceLiveRuntime,
   type OramSourceProofManifest,
 } from '../oram-source-proof.js';
@@ -88,6 +89,35 @@ describe('ORAM-only manifest root', () => {
     expect(attestedRootBindsManifest(oramOnlyManifestRootHex('33'.repeat(32)), root)).toBe(false);
     expect(attestedRootBindsManifest('0'.repeat(64), root)).toBe(false);
     expect(attestedRootBindsManifest('', '')).toBe(false);
+  });
+});
+
+describe('DB V3 build params hash', () => {
+  // Shared with `pir-db-attest` and `vendor/rootbundle/tests/golden_vectors.rs`.
+  // DPF and Onion bin counts differ so the two pairs cannot be swapped unnoticed.
+  const evidence = (onionEntrySize: number) => ({
+    version: 3,
+    indexBinsPerTable: 565_684,
+    chunkBinsPerTable: 1_064_454,
+    onionEntrySize,
+    onionLayoutV2: {
+      totalPackedEntries: 964_962,
+      indexBinsPerTable: 10_452,
+      chunkBinsPerTable: 38_572,
+    },
+  }) as AttestedBuildEvidence;
+
+  it('matches the Rust golden and binds every Onion dimension', () => {
+    const base = evidence(3_328);
+    const hash = paramsHashV3ForAttestedBuildEvidence(base);
+    expect(hash).toBe('4b03f497a612b545ca3ba9e4907a60ad3e48cddca2b23ac4ccbf055140e96775');
+    expect(paramsHashV3ForAttestedBuildEvidence(evidence(7_680))).toBe(
+      '29a2bbe737d31e6e4237d91c9c79733a7710f32ad9876b3acf3b90f26fc93802',
+    );
+    for (const key of ['totalPackedEntries', 'indexBinsPerTable', 'chunkBinsPerTable'] as const) {
+      const onionLayoutV2 = { ...base.onionLayoutV2!, [key]: base.onionLayoutV2![key] + 1 };
+      expect(paramsHashV3ForAttestedBuildEvidence({ ...base, onionLayoutV2 })).not.toBe(hash);
+    }
   });
 });
 

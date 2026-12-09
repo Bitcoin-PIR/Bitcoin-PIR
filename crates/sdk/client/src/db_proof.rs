@@ -308,16 +308,11 @@ fn verify_against_catalog_and_policy(
                         "V3 evidence cannot prove a V2 database".into(),
                     ));
                 }
-                let params = BuildParamsV3 {
-                    index_bins_per_table: evidence.index_bins_per_table,
-                    chunk_bins_per_table: evidence.chunk_bins_per_table,
-                    ..BuildParamsV3::current(
-                        layout.total_packed_entries,
-                        evidence.index_bins_per_table,
-                        evidence.chunk_bins_per_table,
-                        layout.entry_size,
-                    )
-                };
+                let params = BuildParamsV3::current(
+                    evidence.index_bins_per_table,
+                    evidence.chunk_bins_per_table,
+                    layout,
+                );
                 params.validate().map_err(|e| {
                     PirError::VerificationFailed(format!("invalid V3 build params: {e}"))
                 })?;
@@ -531,14 +526,25 @@ fn verify_catalog_query_parameters(db_info: &DatabaseInfo) -> PirResult<()> {
         db_info.dpf_n_chunk as usize,
     )?;
 
+    // DB V3 seeds live in their own domain (`seed/v2`); the two are never
+    // interchangeable, so the catalog schema selects the derivation.
+    let v3 = db_info.schema == DbSchema::V3;
     let (expected_tag_seed, expected_index_seed, expected_chunk_seed) = match db_info.chain_anchor()
     {
         Some(HeaderAnchor::Snapshot(anchor)) => {
-            let seeds = SnapshotSeeds::derive(&anchor);
+            let seeds = if v3 {
+                SnapshotSeeds::derive_v3(&anchor)
+            } else {
+                SnapshotSeeds::derive(&anchor)
+            };
             (seeds.index_tag, seeds.index_master, seeds.chunk_master)
         }
         Some(HeaderAnchor::Delta(anchor)) => {
-            let seeds = DeltaSeeds::derive(&anchor);
+            let seeds = if v3 {
+                DeltaSeeds::derive_v3(&anchor)
+            } else {
+                DeltaSeeds::derive(&anchor)
+            };
             (seeds.index_tag, seeds.index_master, seeds.chunk_master)
         }
         None => {

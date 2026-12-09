@@ -6,24 +6,31 @@ pub const PARAMS_HASH_V3_DOMAIN: &[u8] = b"BPIR_BUILD_PARAMS_V3\0";
 /// from V1/V2 so all historical golden encodings remain unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuildParamsV3 {
-    pub total_packed_entries: u32,
     pub index_bins_per_table: u32,
     pub chunk_bins_per_table: u32,
     pub onion_entry_size: u32,
+    pub onion_total_packed_entries: u32,
+    pub onion_index_bins_per_table: u32,
+    pub onion_chunk_bins_per_table: u32,
 }
 
 impl BuildParamsV3 {
+    /// Same argument order as [`crate::BuildParamsV2::current_snapshot`].
     pub fn current(
-        total_packed_entries: u32,
         index_bins_per_table: u32,
         chunk_bins_per_table: u32,
         onion_entry_size: u32,
+        onion_total_packed_entries: u32,
+        onion_index_bins_per_table: u32,
+        onion_chunk_bins_per_table: u32,
     ) -> Self {
         Self {
-            total_packed_entries,
             index_bins_per_table,
             chunk_bins_per_table,
             onion_entry_size,
+            onion_total_packed_entries,
+            onion_index_bins_per_table,
+            onion_chunk_bins_per_table,
         }
     }
 
@@ -40,9 +47,9 @@ impl BuildParamsV3 {
         for n in [39u16, 23, slots, 80, 16, 32, 0] {
             put_u16(&mut out, n);
         }
-        put_u32(&mut out, self.total_packed_entries);
-        put_u32(&mut out, self.index_bins_per_table);
-        put_u32(&mut out, self.chunk_bins_per_table);
+        put_u32(&mut out, self.onion_total_packed_entries);
+        put_u32(&mut out, self.onion_index_bins_per_table);
+        put_u32(&mut out, self.onion_chunk_bins_per_table);
         out
     }
 

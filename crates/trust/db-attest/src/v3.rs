@@ -20,11 +20,12 @@ pub struct BuildParamsV3 {
 }
 
 impl BuildParamsV3 {
+    /// Current DB V3 constants around the DPF/Harmony bin counts and the
+    /// typed Onion layout. The Onion tables have their own bin counts.
     pub fn current(
-        total_packed_entries: u32,
         index_bins_per_table: u32,
         chunk_bins_per_table: u32,
-        entry_size: u32,
+        onion: OnionQueryLayoutV2,
     ) -> Self {
         Self {
             utxo_entry_bytes: 80,
@@ -35,12 +36,7 @@ impl BuildParamsV3 {
             onion_index_record_bytes: 39,
             index_bins_per_table,
             chunk_bins_per_table,
-            onion: OnionQueryLayoutV2::v3(
-                total_packed_entries,
-                index_bins_per_table,
-                chunk_bins_per_table,
-                entry_size,
-            ),
+            onion,
         }
     }
 

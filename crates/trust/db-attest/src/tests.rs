@@ -107,13 +107,18 @@ fn params_v2_matches_producer_golden_vector() {
 
 #[test]
 fn db_v3_params_evidence_and_domains() {
-    let params = BuildParamsV3::current(1_234_567, 450_000, 900_000, 7_680);
+    let params = BuildParamsV3::current(
+        450_000,
+        900_000,
+        OnionQueryLayoutV2::v3(1_234_567, 10_452, 38_572, 7_680),
+    );
     params.validate().unwrap();
     assert_eq!(params.encode().len(), 100);
     assert_eq!(params.onion.index_slots_per_bin, 333);
     assert_eq!(params.onion.index_slot_size, 23);
     assert_eq!(params.onion_index_record_bytes, 39);
-    let producer = rootbundle::BuildParamsV3::current(1_234_567, 450_000, 900_000, 7_680);
+    let producer =
+        rootbundle::BuildParamsV3::current(450_000, 900_000, 7_680, 1_234_567, 10_452, 38_572);
     assert_eq!(producer.encode(), params.encode());
     assert_eq!(producer.params_hash(), params.params_hash());
     let core_anchor = pir_core::seeds::ChainAnchor {
@@ -175,6 +180,48 @@ fn db_v3_params_evidence_and_domains() {
         1_234_567, 450_000, 900_000, 7_680,
     ));
     assert!(evidence.encode().is_err());
+}
+
+/// Shared with `vendor/rootbundle/tests/golden_vectors.rs` and
+/// `web/src/__tests__/oram-source-proof.test.ts`. DPF and Onion bin counts
+/// differ so the two pairs cannot be swapped unnoticed.
+#[test]
+fn db_v3_params_hash_matches_the_shared_golden_and_binds_every_dimension() {
+    for (entry_size, expected) in [
+        (
+            3_328,
+            "4b03f497a612b545ca3ba9e4907a60ad3e48cddca2b23ac4ccbf055140e96775",
+        ),
+        (
+            7_680,
+            "29a2bbe737d31e6e4237d91c9c79733a7710f32ad9876b3acf3b90f26fc93802",
+        ),
+    ] {
+        let params = BuildParamsV3::current(
+            565_684,
+            1_064_454,
+            OnionQueryLayoutV2::v3(964_962, 10_452, 38_572, entry_size),
+        );
+        params.validate().unwrap();
+        assert_eq!(hex::encode(params.params_hash()), expected);
+        assert_eq!(
+            rootbundle::BuildParamsV3::current(
+                565_684, 1_064_454, entry_size, 964_962, 10_452, 38_572
+            )
+            .params_hash(),
+            params.params_hash()
+        );
+
+        let mut changed = [params; 5];
+        changed[0].index_bins_per_table += 1;
+        changed[1].chunk_bins_per_table += 1;
+        changed[2].onion.total_packed_entries += 1;
+        changed[3].onion.index_bins_per_table += 1;
+        changed[4].onion.chunk_bins_per_table += 1;
+        for other in changed {
+            assert_ne!(other.params_hash(), params.params_hash());
+        }
+    }
 }
 
 #[test]
