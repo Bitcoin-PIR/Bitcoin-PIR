@@ -669,3 +669,88 @@ async fn secure_upgrade_closes_both_plaintext_secondary_transports() {
     assert!(hint_closed.load(Ordering::SeqCst));
     assert!(query_closed.load(Ordering::SeqCst));
 }
+
+#[test]
+fn v3_key_preamble_parser_handles_32_byte_key_and_rejects_mismatches() {
+    let key = [0x9du8; 32];
+    let mut body = vec![RESP_HARMONY_HINTS_KEY_V3, PRP_HMR12_256, 0xFF, 2];
+    body.extend_from_slice(&key);
+    let frame = response_frame(body);
+    assert_eq!(
+        parse_v3_key_preamble(&frame, 2, "v3-test").unwrap(),
+        V3KeyPreambleOutcome::Key {
+            prp_backend: PRP_HMR12_256,
+            prp_key: key,
+        }
+    );
+
+    // Reject V3 preamble carrying a 128-bit backend ID.
+    let mut wrong_backend = vec![RESP_HARMONY_HINTS_KEY_V3, PRP_HMR12, 0xFF, 2];
+    wrong_backend.extend_from_slice(&key);
+    assert!(parse_v3_key_preamble(&response_frame(wrong_backend), 2, "v3-test").is_err());
+
+    // Reject V2 preamble carrying a 256-bit backend ID.
+    let mut v2_with_256_backend = vec![RESP_HARMONY_HINTS_KEY, PRP_HMR12_256, 0xFF, 2];
+    v2_with_256_backend.extend_from_slice(&key[..16]);
+    assert!(parse_v2_key_preamble(&response_frame(v2_with_256_backend), 2, "v2-test").is_err());
+
+    // Exact V3 unavailable message returns PoolUnavailable.
+    let unavail = v2_error_frame(V3_HINT_POOL_UNAVAILABLE);
+    assert_eq!(
+        parse_v3_key_preamble(&unavail, 2, "v3-test").unwrap(),
+        V3KeyPreambleOutcome::PoolUnavailable
+    );
+}
+
+#[tokio::test]
+async fn v3_pool_unavailable_falls_back_to_req_harmony_hints_256() {
+    let mut db = session_db_info();
+    db.db_id = 0;
+    let mut hint_primary = MockTransport::new("wss://hint-primary");
+    hint_primary.enqueue_response(v2_error_frame(V3_HINT_POOL_UNAVAILABLE));
+    // Fallback calls 0x49 for INDEX (1 group) then CHUNK (1 group).
+    hint_primary.enqueue_response(v1_hint_frame(
+        0,
+        8,
+        4,
+        4,
+        4 * INDEX_SLOTS_PER_BIN * INDEX_SLOT_SIZE,
+    ));
+    hint_primary.enqueue_response(v1_hint_frame(
+        0,
+        8,
+        4,
+        4,
+        4 * CHUNK_SLOTS_PER_BIN * CHUNK_SLOT_SIZE,
+    ));
+
+    let mut client = HarmonyClient::new("wss://hint", "wss://query");
+    client.set_prp_backend(PRP_HMR12_256);
+    client.set_master_key_256([0x6cu8; 32]);
+    client.connect_with_transport(
+        Box::new(hint_primary),
+        Box::new(MockTransport::new("wss://query")),
+    );
+    client.catalog = Some(DatabaseCatalog {
+        databases: vec![db.clone()],
+    });
+
+    client.ensure_groups_ready(&db, None).await.unwrap();
+    assert_eq!(client.loaded_db_id, Some(db.db_id));
+    assert_eq!(client.cache_master_key_256(), [0x6cu8; 32]);
+
+    // Persisted bytes require matching 32-byte key.
+    let bytes = client.save_hints_bytes().unwrap().unwrap();
+    let mut restored = HarmonyClient::new("wss://hint", "wss://query");
+    restored.set_prp_backend(PRP_HMR12_256);
+    restored.set_master_key_256([0x6cu8; 32]);
+    restored.load_hints_bytes(&bytes, &db).unwrap();
+    assert_eq!(restored.loaded_db_id, Some(db.db_id));
+
+    let mut wrong_key = [0x6cu8; 32];
+    wrong_key[31] ^= 1;
+    let mut mismatch = HarmonyClient::new("wss://hint", "wss://query");
+    mismatch.set_prp_backend(PRP_HMR12_256);
+    mismatch.set_master_key_256(wrong_key);
+    assert!(mismatch.load_hints_bytes(&bytes, &db).is_err());
+}

@@ -252,19 +252,35 @@ pub async fn run(args: AttestArgs) -> Result<(), String> {
 /// report v2/v5 layout).
 const MEASUREMENT: std::ops::Range<usize> = 0x90..0x90 + 48;
 
+pub(crate) fn verify_vcek_chain_parts(
+    sev_snp_report: &[u8],
+    ark_pem: &[u8],
+    ask_pem: &[u8],
+    vcek_pem: &[u8],
+    ark_pin: [u8; 32],
+) -> Result<SnpReport, String> {
+    if ark_pem.is_empty() || ask_pem.is_empty() || vcek_pem.is_empty() {
+        return Err("the server returned no complete ARK/ASK/VCEK chain".into());
+    }
+    pir_attest_verify::verify_chain(ark_pem, ask_pem, vcek_pem, Some(ark_pin))
+        .map_err(|e| format!("AMD certificate-chain validation failed: {e}"))?;
+    pir_attest_verify::verify_report_against_vcek(sev_snp_report, vcek_pem)
+        .map_err(|e| format!("SEV-SNP report-signature validation failed: {e}"))
+}
+
 /// Verify ARK→ASK→VCEK against the pinned ARK fingerprint, then the
 /// report's signature against that VCEK; returns the verified report.
 pub(crate) fn verify_vcek_chain(
     r: &AttestResponse,
     ark_pin: [u8; 32],
 ) -> Result<SnpReport, String> {
-    if r.ark_pem.is_empty() || r.ask_pem.is_empty() || r.vcek_pem.is_empty() {
-        return Err("the server returned no complete ARK/ASK/VCEK chain".into());
-    }
-    pir_attest_verify::verify_chain(&r.ark_pem, &r.ask_pem, &r.vcek_pem, Some(ark_pin))
-        .map_err(|e| format!("AMD certificate-chain validation failed: {e}"))?;
-    pir_attest_verify::verify_report_against_vcek(&r.sev_snp_report, &r.vcek_pem)
-        .map_err(|e| format!("SEV-SNP report-signature validation failed: {e}"))
+    verify_vcek_chain_parts(
+        &r.sev_snp_report,
+        &r.ark_pem,
+        &r.ask_pem,
+        &r.vcek_pem,
+        ark_pin,
+    )
 }
 
 /// `B,T,S,M` as a TCB floor (no FMC: Milan reports carry none).

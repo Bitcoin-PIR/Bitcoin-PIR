@@ -29,7 +29,8 @@ pub mod types;
 
 // Re-export main types at crate root
 pub use client::{
-    ConnectionState, NoProgress, PirClient, PrintProgress, StateListener, SyncProgress,
+    ConnectionState, DualSchemaPirClient, NoProgress, PirClient, PrintProgress, StateListener,
+    SyncProgress,
 };
 pub use error::{ErrorKind, PirError, PirResult};
 pub use leakage::{

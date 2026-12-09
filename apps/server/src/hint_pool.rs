@@ -73,16 +73,68 @@ pub const fn default_prp_backend() -> u8 {
     }
 }
 
+pub const fn prp_backend_is_256(prp_backend: u8) -> bool {
+    matches!(prp_backend, remote::PRP_HMR12_256 | remote::PRP_FASTPRP_256)
+}
+
 pub fn validate_prp_backend(prp_backend: u8) -> Result<(), String> {
     match prp_backend {
-        remote::PRP_HMR12 => Ok(()),
+        remote::PRP_HMR12 | remote::PRP_HMR12_256 => Ok(()),
         #[cfg(feature = "fastprp")]
-        remote::PRP_FASTPRP => Ok(()),
+        remote::PRP_FASTPRP | remote::PRP_FASTPRP_256 => Ok(()),
         #[cfg(not(feature = "fastprp"))]
-        remote::PRP_FASTPRP => {
+        remote::PRP_FASTPRP | remote::PRP_FASTPRP_256 => {
             Err("FastPRP requested, but runtime was built without the `fastprp` feature".into())
         }
         other => Err(format!("unsupported HarmonyPIR PRP backend {}", other)),
+    }
+}
+
+/// Evaluate a group's full PRP table using either 128-bit or 256-bit backend.
+pub fn compute_batch_cell_of(
+    prp_backend: u8,
+    prp_key: &[u8],
+    group_idx: u32,
+    domain: usize,
+    padded_n: u32,
+) -> Result<Vec<usize>, String> {
+    validate_prp_backend(prp_backend)?;
+    let r = remote::compute_rounds(padded_n);
+    if prp_backend_is_256(prp_backend) {
+        let derived = remote::derive_group_key_256(prp_key, group_idx)
+            .map_err(|e| format!("derive 256-bit group key: {e}"))?;
+        match prp_backend {
+            #[cfg(feature = "fastprp")]
+            remote::PRP_FASTPRP_256 => {
+                use harmonypir::prp::fast::FastPrpWrapper;
+                Ok(FastPrpWrapper::new_256(&derived, domain).batch_forward())
+            }
+            remote::PRP_HMR12_256 => {
+                use harmonypir::prp::hoang::HoangPrp;
+                Ok(HoangPrp::new_256(domain, r, &derived).batch_forward())
+            }
+            _ => unreachable!("backend validated above"),
+        }
+    } else {
+        if prp_key.len() < 16 {
+            return Err(format!(
+                "128-bit PRP backend requires a >= 16-byte key, got {}",
+                prp_key.len()
+            ));
+        }
+        let derived = remote::derive_group_key(prp_key, group_idx);
+        match prp_backend {
+            #[cfg(feature = "fastprp")]
+            remote::PRP_FASTPRP => {
+                use harmonypir::prp::fast::FastPrpWrapper;
+                Ok(FastPrpWrapper::new(&derived, domain).batch_forward())
+            }
+            remote::PRP_HMR12 => {
+                use harmonypir::prp::hoang::HoangPrp;
+                Ok(HoangPrp::new(domain, r, &derived).batch_forward())
+            }
+            _ => unreachable!("backend validated above"),
+        }
     }
 }
 
@@ -92,8 +144,11 @@ pub fn validate_prp_backend(prp_backend: u8) -> Result<(), String> {
 /// INDEX and CHUNK."
 pub const HINT_LEVEL_ALL: u8 = 0xFF;
 
-/// Response variant byte for the key preamble frame.
+/// Response variant byte for the V2 key preamble frame (16-byte key).
 pub const RESP_HARMONY_HINTS_KEY: u8 = 0x44;
+
+/// Response variant byte for the V3 key preamble frame (32-byte AES-256 key).
+pub const RESP_HARMONY_HINTS_KEY_V3: u8 = 0x47;
 
 /// Response variant byte for per-group hint frames (reuses V1 format).
 pub const RESP_HARMONY_HINTS: u8 = 0x41;
@@ -113,13 +168,29 @@ pub fn build_key_preamble(prp_backend: u8, total_groups: u8, prp_key: &[u8; 16])
     frame
 }
 
+/// Build the V3 key preamble frame carrying a 32-byte AES-256 PRP key.
+pub fn build_key_preamble_v3(prp_backend: u8, total_groups: u8, prp_key: &[u8; 32]) -> Vec<u8> {
+    // Layout: [RESP_HARMONY_HINTS_KEY_V3][1B prp_backend][1B level_sentinel=0xFF][1B total_groups][32B prp_key]
+    let payload_len: u32 = 1 + 1 + 1 + 1 + 32;
+    let mut frame = Vec::with_capacity(4 + payload_len as usize);
+    frame.extend_from_slice(&payload_len.to_le_bytes());
+    frame.push(RESP_HARMONY_HINTS_KEY_V3);
+    frame.push(prp_backend);
+    frame.push(HINT_LEVEL_ALL);
+    frame.push(total_groups);
+    frame.extend_from_slice(prp_key);
+    frame
+}
+
 // ─── Pool entry ──────────────────────────────────────────────────────────────
 
 /// One pre-computed entry: a full set of per-group hint frames for both
 /// INDEX and CHUNK levels, bound to a randomly-generated PRP key.
 pub struct PoolEntry {
-    /// Server-generated PRP key.
+    /// Server-generated PRP key (first 16 bytes when 256-bit).
     pub prp_key: [u8; 16],
+    /// Full 32-byte AES-256 PRP key when `prp_backend` is 256-bit.
+    pub prp_key_256: Option<[u8; 32]>,
     /// PRP backend used.
     pub prp_backend: u8,
     /// Pre-serialized RESP_HARMONY_HINTS frames for INDEX groups (0..K-1).
@@ -140,6 +211,7 @@ pub struct PoolEntry {
 /// client connects, `try_take()` pops an entry — zero computation on the hot
 /// path.
 pub struct HintPool {
+    prp_backend: u8,
     entries: Arc<Mutex<VecDeque<PoolEntry>>>,
     shutdown: Arc<AtomicBool>,
     generator: Option<JoinHandle<()>>,
@@ -202,6 +274,7 @@ impl HintPool {
         let index_mmap = Arc::clone(&db.index.mmap);
         let chunk_mmap = Arc::clone(&db.chunk.mmap);
 
+        let pool_backend = config.prp_backend;
         let generator = {
             let entries = Arc::clone(&entries);
             let shutdown = Arc::clone(&shutdown);
@@ -220,10 +293,16 @@ impl HintPool {
         };
 
         Ok(HintPool {
+            prp_backend: pool_backend,
             entries,
             shutdown,
             generator: Some(generator),
         })
+    }
+
+    /// Configured PRP backend ID advertised/generated by this pool.
+    pub fn prp_backend(&self) -> u8 {
+        self.prp_backend
     }
 
     /// Pop one entry. A persisted entry's file is removed before the entry is
@@ -421,8 +500,11 @@ fn generation_loop(
 }
 
 #[cfg(feature = "test-only-unsafe-query-logging")]
-fn hex_prefix(key: &[u8; 16]) -> String {
-    key[..4].iter().map(|byte| format!("{byte:02x}")).collect()
+fn hex_prefix(key: &[u8]) -> String {
+    key.iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn generate_pool_entry(
@@ -436,8 +518,17 @@ fn generate_pool_entry(
     validate_prp_backend(config.prp_backend)?;
 
     use rand::RngCore;
+    let is_256 = prp_backend_is_256(config.prp_backend);
+    let mut prp_key_256 = [0u8; 32];
+    let key_slice: &[u8] = if is_256 {
+        rand::thread_rng().fill_bytes(&mut prp_key_256);
+        &prp_key_256
+    } else {
+        rand::thread_rng().fill_bytes(&mut prp_key_256[..16]);
+        &prp_key_256[..16]
+    };
     let mut prp_key = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut prp_key);
+    prp_key.copy_from_slice(&prp_key_256[..16]);
 
     let total_groups = (index_k + chunk_k) as u8;
 
@@ -446,7 +537,7 @@ fn generate_pool_entry(
         .into_par_iter()
         .map(|g| {
             compute_and_serialize_hint_frame(
-                &prp_key,
+                key_slice,
                 config.prp_backend,
                 0, // level = INDEX
                 g,
@@ -464,7 +555,7 @@ fn generate_pool_entry(
         .into_par_iter()
         .map(|g| {
             compute_and_serialize_hint_frame(
-                &prp_key,
+                key_slice,
                 config.prp_backend,
                 1, // level = CHUNK
                 g,
@@ -477,10 +568,15 @@ fn generate_pool_entry(
         })
         .collect::<Result<_, _>>()?;
 
-    let key_preamble = build_key_preamble(config.prp_backend, total_groups, &prp_key);
+    let key_preamble = if is_256 {
+        build_key_preamble_v3(config.prp_backend, total_groups, &prp_key_256)
+    } else {
+        build_key_preamble(config.prp_backend, total_groups, &prp_key)
+    };
 
     Ok(PoolEntry {
         prp_key,
+        prp_key_256: is_256.then_some(prp_key_256),
         prp_backend: config.prp_backend,
         index_frames,
         chunk_frames,
@@ -490,16 +586,6 @@ fn generate_pool_entry(
 }
 
 // ─── Hint computation (extracted from unified_server) ────────────────────────
-
-/// Derive a per-group PRP key from the master key. Must match the WASM client.
-fn derive_group_key(master_key: &[u8; 16], group_id: u32) -> [u8; 16] {
-    let mut key = *master_key;
-    let id_bytes = group_id.to_le_bytes();
-    for i in 0..4 {
-        key[12 + i] ^= id_bytes[i];
-    }
-    key
-}
 
 /// XOR src into dst element-wise.
 fn xor_into(dst: &mut [u8], src: &[u8]) {
@@ -517,7 +603,7 @@ use rayon::prelude::*;
 /// `unified_server/`, but returns the wire-ready frame directly.
 #[allow(clippy::too_many_arguments)] // Mirrors the wire computation's fixed inputs.
 fn compute_and_serialize_hint_frame(
-    prp_key: &[u8; 16],
+    prp_key: &[u8],
     prp_backend: u8,
     _level: u8,
     group_id: u32,
@@ -540,27 +626,9 @@ fn compute_and_serialize_hint_frame(
     let params = Params::new(pn, w, t).expect("valid params");
     let m = params.m;
 
-    let derived_key = derive_group_key(prp_key, k_offset + group_id);
     let domain = 2 * pn;
-    let r = remote::compute_rounds(padded_n);
-
-    // Batch PRP evaluation.
-    // PRP_ALF (= 2) is not part of the remote-client wire contract.
-    // for the rationale (panic on domain<65536 crashed pir-vpsbg).
-    let cell_of: Vec<usize> = match prp_backend {
-        #[cfg(feature = "fastprp")]
-        remote::PRP_FASTPRP => {
-            use harmonypir::prp::fast::FastPrpWrapper;
-            let prp = FastPrpWrapper::new(&derived_key, domain);
-            prp.batch_forward()
-        }
-        remote::PRP_HMR12 => {
-            use harmonypir::prp::hoang::HoangPrp;
-            let prp = HoangPrp::new(domain, r, &derived_key);
-            prp.batch_forward()
-        }
-        _ => unreachable!("backend validated above"),
-    };
+    let cell_of =
+        compute_batch_cell_of(prp_backend, prp_key, k_offset + group_id, domain, padded_n)?;
 
     // Scatter-XOR: for each row k, XOR its entry into hints[cell_of[k] / T].
     let mut hints: Vec<Vec<u8>> = (0..m).map(|_| vec![0u8; w]).collect();
@@ -593,8 +661,11 @@ fn compute_and_serialize_hint_frame(
 // ─── Disk persistence ────────────────────────────────────────────────────────
 
 const POOL_FILE_MAGIC: &[u8; 8] = b"HMPOOLV2";
+const POOL_FILE_MAGIC_V3: &[u8; 8] = b"HMPOOLV3";
 const POOL_FILE_VERSION: u16 = 2;
+const POOL_FILE_VERSION_V3: u16 = 3;
 const POOL_HEADER_LEN: usize = 96;
+const POOL_HEADER_LEN_V3: usize = 112;
 const POOL_CHECKSUM_LEN: usize = 32;
 const BINDING_MARKER_FILE: &str = ".hmpool-binding-v1";
 const BINDING_MARKER_TMP_PREFIX: &str = ".hmpool-binding-v1.tmp.";
@@ -603,9 +674,16 @@ const BINDING_MARKER_VERSION: u16 = 1;
 const BINDING_MARKER_LEN: usize = 96;
 const TMP_MARKER: &str = ".hints.tmp.";
 
-fn pool_file_name(prp_key: &[u8; 16]) -> String {
+fn pool_file_name(prp_key: &[u8]) -> String {
     let key_hex: String = prp_key.iter().map(|b| format!("{:02x}", b)).collect();
     format!("pool_{}.hints", key_hex)
+}
+
+fn entry_file_name(entry: &PoolEntry) -> String {
+    match &entry.prp_key_256 {
+        Some(k256) => pool_file_name(k256),
+        None => pool_file_name(&entry.prp_key),
+    }
 }
 
 /// Pool files hold PRP keys, so they are owner-only, like the directory.
@@ -694,7 +772,7 @@ fn persist_pool_entry(
     binding: &PoolFileBinding,
     entry: &PoolEntry,
 ) -> io::Result<PathBuf> {
-    let file_name = pool_file_name(&entry.prp_key);
+    let file_name = entry_file_name(entry);
     let path = pool_dir.join(&file_name);
     let stem = file_name
         .strip_suffix(".hints")
@@ -707,7 +785,9 @@ fn persist_pool_entry(
         .unwrap_or_default()
         .as_secs();
     let header = build_pool_header(binding, entry, body_len, created_ts)?;
+    let is_v3 = entry.prp_key_256.is_some();
     let checksum = entry_checksum(
+        is_v3,
         &header,
         &entry.index_frames,
         &entry.chunk_frames,
@@ -894,40 +974,63 @@ fn build_pool_header(
     entry: &PoolEntry,
     body_len: u64,
     created_ts: u64,
-) -> io::Result<[u8; POOL_HEADER_LEN]> {
+) -> io::Result<Vec<u8>> {
     let index_groups = u32::try_from(entry.index_frames.len())
         .map_err(|_| invalid_data("too many INDEX frames"))?;
     let chunk_groups = u32::try_from(entry.chunk_frames.len())
         .map_err(|_| invalid_data("too many CHUNK frames"))?;
-    let mut header = [0u8; POOL_HEADER_LEN];
-    header[0..8].copy_from_slice(POOL_FILE_MAGIC);
-    header[8..10].copy_from_slice(&POOL_FILE_VERSION.to_le_bytes());
-    header[10..12].copy_from_slice(&(POOL_HEADER_LEN as u16).to_le_bytes());
-    header[12] = entry.prp_backend;
-    header[13] = binding.bound_db_id;
-    // 14..16 reserved and required to remain zero.
-    header[16..48].copy_from_slice(&binding.fingerprint);
-    header[48..64].copy_from_slice(&entry.prp_key);
-    header[64..72].copy_from_slice(&created_ts.to_le_bytes());
-    header[72..76].copy_from_slice(&index_groups.to_le_bytes());
-    header[76..80].copy_from_slice(&chunk_groups.to_le_bytes());
-    header[80..88].copy_from_slice(&body_len.to_le_bytes());
-    // 88..96 reserved and required to remain zero.
-    Ok(header)
+    let is_256 = prp_backend_is_256(entry.prp_backend);
+    match (&entry.prp_key_256, is_256) {
+        (Some(key256), true) => {
+            let mut header = vec![0u8; POOL_HEADER_LEN_V3];
+            header[0..8].copy_from_slice(POOL_FILE_MAGIC_V3);
+            header[8..10].copy_from_slice(&POOL_FILE_VERSION_V3.to_le_bytes());
+            header[10..12].copy_from_slice(&(POOL_HEADER_LEN_V3 as u16).to_le_bytes());
+            header[12] = entry.prp_backend;
+            header[13] = binding.bound_db_id;
+            header[16..48].copy_from_slice(&binding.fingerprint);
+            header[48..80].copy_from_slice(key256);
+            header[80..88].copy_from_slice(&created_ts.to_le_bytes());
+            header[88..92].copy_from_slice(&index_groups.to_le_bytes());
+            header[92..96].copy_from_slice(&chunk_groups.to_le_bytes());
+            header[96..104].copy_from_slice(&body_len.to_le_bytes());
+            Ok(header)
+        }
+        (None, false) => {
+            let mut header = vec![0u8; POOL_HEADER_LEN];
+            header[0..8].copy_from_slice(POOL_FILE_MAGIC);
+            header[8..10].copy_from_slice(&POOL_FILE_VERSION.to_le_bytes());
+            header[10..12].copy_from_slice(&(POOL_HEADER_LEN as u16).to_le_bytes());
+            header[12] = entry.prp_backend;
+            header[13] = binding.bound_db_id;
+            header[16..48].copy_from_slice(&binding.fingerprint);
+            header[48..64].copy_from_slice(&entry.prp_key);
+            header[64..72].copy_from_slice(&created_ts.to_le_bytes());
+            header[72..76].copy_from_slice(&index_groups.to_le_bytes());
+            header[76..80].copy_from_slice(&chunk_groups.to_le_bytes());
+            header[80..88].copy_from_slice(&body_len.to_le_bytes());
+            Ok(header)
+        }
+        _ => Err(invalid_data("pool entry PRP backend / key width mismatch")),
+    }
 }
 
 fn entry_checksum(
-    header: &[u8; POOL_HEADER_LEN],
+    is_v3: bool,
+    header: &[u8],
     index_frames: &[Vec<u8>],
     chunk_frames: &[Vec<u8>],
     key_preamble: &[u8],
 ) -> [u8; 32] {
     // Hashing each large frame separately avoids constructing a second copy
     // of the complete (tens-of-MiB) pool file merely to checksum it.
-    let mut preimage = Vec::with_capacity(
-        32 + POOL_HEADER_LEN + (index_frames.len() + chunk_frames.len() + 1) * 40,
-    );
-    preimage.extend_from_slice(b"BitcoinPIR/harmony-hint-pool-file/v2\0");
+    let mut preimage =
+        Vec::with_capacity(32 + header.len() + (index_frames.len() + chunk_frames.len() + 1) * 40);
+    preimage.extend_from_slice(if is_v3 {
+        b"BitcoinPIR/harmony-hint-pool-file/v3\0"
+    } else {
+        b"BitcoinPIR/harmony-hint-pool-file/v2\0"
+    });
     preimage.extend_from_slice(header);
     for frame in index_frames
         .iter()
@@ -1028,19 +1131,31 @@ fn load_pool_file(
 ) -> io::Result<PoolEntry> {
     let file_len = file.metadata()?.len();
 
-    let mut header = [0u8; POOL_HEADER_LEN];
+    let mut header = vec![0u8; POOL_HEADER_LEN];
     file.read_exact(&mut header)?;
-    if &header[0..8] != POOL_FILE_MAGIC {
-        return Err(invalid_data("not a HarmonyPIR pool V2 file"));
-    }
-    if u16::from_le_bytes(header[8..10].try_into().unwrap()) != POOL_FILE_VERSION
-        || u16::from_le_bytes(header[10..12].try_into().unwrap()) as usize != POOL_HEADER_LEN
-    {
-        return Err(invalid_data(
-            "unsupported pool file version or header length",
-        ));
-    }
-    if header[14..16] != [0u8; 2] || header[88..96] != [0u8; 8] {
+    let is_v3 = if &header[0..8] == POOL_FILE_MAGIC {
+        if u16::from_le_bytes(header[8..10].try_into().unwrap()) != POOL_FILE_VERSION
+            || u16::from_le_bytes(header[10..12].try_into().unwrap()) as usize != POOL_HEADER_LEN
+        {
+            return Err(invalid_data("unsupported pool V2 header version or length"));
+        }
+        false
+    } else if &header[0..8] == POOL_FILE_MAGIC_V3 {
+        if u16::from_le_bytes(header[8..10].try_into().unwrap()) != POOL_FILE_VERSION_V3
+            || u16::from_le_bytes(header[10..12].try_into().unwrap()) as usize != POOL_HEADER_LEN_V3
+        {
+            return Err(invalid_data("unsupported pool V3 header version or length"));
+        }
+        header.resize(POOL_HEADER_LEN_V3, 0);
+        file.read_exact(&mut header[POOL_HEADER_LEN..])?;
+        true
+    } else {
+        return Err(invalid_data("not a HarmonyPIR pool V2/V3 file"));
+    };
+
+    let hdr_len = header.len();
+    let tail_off = hdr_len - 32;
+    if header[14..16] != [0u8; 2] || header[tail_off + 24..tail_off + 32] != [0u8; 8] {
         return Err(invalid_data("non-zero reserved pool header bytes"));
     }
 
@@ -1049,6 +1164,11 @@ fn load_pool_file(
     if prp_backend != binding.prp_backend {
         return Err(invalid_data("pool file PRP backend mismatch"));
     }
+    if prp_backend_is_256(prp_backend) != is_v3 {
+        return Err(invalid_data(
+            "pool file version disagrees with PRP backend width",
+        ));
+    }
     if header[13] != binding.bound_db_id {
         return Err(invalid_data("pool file database id mismatch"));
     }
@@ -1056,13 +1176,15 @@ fn load_pool_file(
         return Err(invalid_data("pool file database fingerprint mismatch"));
     }
 
-    let index_groups = u32::from_le_bytes(header[72..76].try_into().unwrap()) as usize;
-    let chunk_groups = u32::from_le_bytes(header[76..80].try_into().unwrap()) as usize;
+    let index_groups =
+        u32::from_le_bytes(header[tail_off + 8..tail_off + 12].try_into().unwrap()) as usize;
+    let chunk_groups =
+        u32::from_le_bytes(header[tail_off + 12..tail_off + 16].try_into().unwrap()) as usize;
     if index_groups != binding.index_groups || chunk_groups != binding.chunk_groups {
         return Err(invalid_data("pool file group geometry mismatch"));
     }
-    let body_len = u64::from_le_bytes(header[80..88].try_into().unwrap());
-    let expected_file_len = (POOL_HEADER_LEN as u64)
+    let body_len = u64::from_le_bytes(header[tail_off + 16..tail_off + 24].try_into().unwrap());
+    let expected_file_len = (hdr_len as u64)
         .checked_add(body_len)
         .and_then(|v| v.checked_add(POOL_CHECKSUM_LEN as u64))
         .ok_or_else(|| invalid_data("pool file length overflow"))?;
@@ -1075,7 +1197,17 @@ fn load_pool_file(
 
     let mut prp_key = [0u8; 16];
     prp_key.copy_from_slice(&header[48..64]);
-    let expected_name = pool_file_name(&prp_key);
+    let prp_key_256 = if is_v3 {
+        let mut full = [0u8; 32];
+        full.copy_from_slice(&header[48..80]);
+        Some(full)
+    } else {
+        None
+    };
+    let expected_name = match &prp_key_256 {
+        Some(k256) => pool_file_name(k256),
+        None => pool_file_name(&prp_key),
+    };
     if path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str()) {
         return Err(invalid_data("pool filename does not match its PRP key"));
     }
@@ -1096,7 +1228,10 @@ fn load_pool_file(
         validate_hint_frame(&frame, group, binding.chunk_bins, binding.chunk_entry_size)?;
         chunk_frames.push(frame);
     }
-    let expected_preamble = build_key_preamble(prp_backend, binding.total_groups(), &prp_key);
+    let expected_preamble = match &prp_key_256 {
+        Some(k256) => build_key_preamble_v3(prp_backend, binding.total_groups(), k256),
+        None => build_key_preamble(prp_backend, binding.total_groups(), &prp_key),
+    };
     let key_preamble = read_lp(file, &mut body_read, body_len, expected_preamble.len())?;
     if key_preamble != expected_preamble || body_read != body_len {
         return Err(invalid_data(
@@ -1106,7 +1241,8 @@ fn load_pool_file(
 
     let mut stored_checksum = [0u8; POOL_CHECKSUM_LEN];
     file.read_exact(&mut stored_checksum)?;
-    let expected_checksum = entry_checksum(&header, &index_frames, &chunk_frames, &key_preamble);
+    let expected_checksum =
+        entry_checksum(is_v3, &header, &index_frames, &chunk_frames, &key_preamble);
     if stored_checksum != expected_checksum {
         return Err(invalid_data("pool file checksum mismatch"));
     }
@@ -1116,6 +1252,7 @@ fn load_pool_file(
     }
     Ok(PoolEntry {
         prp_key,
+        prp_key_256,
         prp_backend,
         index_frames,
         chunk_frames,

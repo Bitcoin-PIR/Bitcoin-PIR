@@ -76,6 +76,8 @@ pub struct ManifestMeta {
 #[serde(deny_unknown_fields)]
 pub struct DirectOramManifestV1 {
     pub version: u32,
+    #[serde(default = "default_direct_oram_script_hash_len")]
+    pub script_hash_len: u32,
     pub index_sha256: String,
     pub index_bytes: u64,
     pub index_records: u64,
@@ -91,6 +93,7 @@ pub struct DirectOramManifestV1 {
 /// Hash-decoded direct section used by startup binding checks.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct ValidatedDirectOramManifestV1 {
+    pub script_hash_len: u32,
     pub index_sha256: [u8; 32],
     pub index_bytes: u64,
     pub index_records: u64,
@@ -103,9 +106,23 @@ pub struct ValidatedDirectOramManifestV1 {
     pub index_seed: u64,
 }
 
+fn default_direct_oram_script_hash_len() -> u32 {
+    20
+}
+
 impl DirectOramManifestV1 {
     pub fn validate(&self) -> Result<ValidatedDirectOramManifestV1, ManifestError> {
-        if self.version != 1 {
+        let record_size = match self.script_hash_len {
+            20 => 25,
+            32 => 37,
+            other => {
+                return Err(ManifestError::InvalidDirectOram(format!(
+                    "unsupported script_hash_len {other}"
+                )));
+            }
+        };
+        let expected_version = if self.script_hash_len == 32 { 2 } else { 1 };
+        if self.version != expected_version {
             return Err(ManifestError::InvalidDirectOram(format!(
                 "unsupported direct_oram version {}",
                 self.version
@@ -119,7 +136,7 @@ impl DirectOramManifestV1 {
             ));
         }
         if self.index_bytes
-            != self.index_records.checked_mul(25).ok_or_else(|| {
+            != self.index_records.checked_mul(record_size).ok_or_else(|| {
                 ManifestError::InvalidDirectOram("direct_oram INDEX byte count overflow".into())
             })?
         {
@@ -146,6 +163,7 @@ impl DirectOramManifestV1 {
             ));
         }
         Ok(ValidatedDirectOramManifestV1 {
+            script_hash_len: self.script_hash_len,
             index_sha256,
             index_bytes: self.index_bytes,
             index_records: self.index_records,

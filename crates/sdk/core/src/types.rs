@@ -4,8 +4,89 @@
 
 use pir_core::params::TableParams;
 
-/// A 20-byte script hash (HASH160 of the script).
+/// A 20-byte DB V2 script hash (HASH160 of the script).
 pub type ScriptHash = [u8; 20];
+/// A 32-byte DB V3 script hash (SHA-256 of the script).
+pub type ScriptHashV3 = [u8; 32];
+
+/// Script key accepted by dual-schema clients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ScriptKey {
+    Hash160([u8; 20]),
+    Sha256([u8; 32]),
+}
+
+impl ScriptKey {
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Hash160(hash) => hash,
+            Self::Sha256(hash) => hash,
+        }
+    }
+
+    pub const fn schema(&self) -> DbSchema {
+        match self {
+            Self::Hash160(_) => DbSchema::V2,
+            Self::Sha256(_) => DbSchema::V3,
+        }
+    }
+
+    pub fn schema_version(&self) -> u8 {
+        match self {
+            Self::Hash160(_) => 2,
+            Self::Sha256(_) => 3,
+        }
+    }
+
+    pub fn derive_groups(&self, k: usize) -> [usize; 3] {
+        match self {
+            Self::Hash160(hash) => pir_core::hash::derive_groups_3(hash, k),
+            Self::Sha256(hash) => pir_core::hash::derive_groups_3_v3(hash, k),
+        }
+    }
+
+    pub fn cuckoo_hash(&self, key: u64, bins: usize) -> usize {
+        match self {
+            Self::Hash160(hash) => pir_core::hash::cuckoo_hash(hash, key, bins),
+            Self::Sha256(hash) => pir_core::hash::cuckoo_hash_v3(hash, key, bins),
+        }
+    }
+
+    /// Return the slot-width tag. The V2 tag occupies the first eight bytes;
+    /// the remaining bytes are zero and must not be compared for V2 slots.
+    pub fn tag(&self, seed: u64) -> [u8; 16] {
+        let mut tag = [0u8; 16];
+        match self {
+            Self::Hash160(hash) => {
+                tag[..8].copy_from_slice(&pir_core::hash::compute_tag(seed, hash).to_le_bytes());
+            }
+            Self::Sha256(hash) => tag = pir_core::hash::compute_tag_v3(seed, hash),
+        }
+        tag
+    }
+}
+
+impl From<ScriptHash> for ScriptKey {
+    fn from(hash: ScriptHash) -> Self {
+        Self::Hash160(hash)
+    }
+}
+
+impl From<ScriptHashV3> for ScriptKey {
+    fn from(hash: ScriptHashV3) -> Self {
+        Self::Sha256(hash)
+    }
+}
+
+/// Database script-key and INDEX tag layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum DbSchema {
+    #[default]
+    V2,
+    V3,
+}
 
 /// A single UTXO entry returned from a PIR query.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,9 +217,41 @@ pub struct DatabaseInfo {
     /// Raw anchor bytes matching `anchor_kind` (empty / 36 / 72). Use
     /// [`DatabaseInfo::chain_anchor`] to reconstruct the typed anchor.
     pub anchor_bytes: Vec<u8>,
+    /// Script-key schema. Missing metadata defaults to DB V2.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub schema: DbSchema,
 }
 
 impl DatabaseInfo {
+    pub fn schema_version(&self) -> u8 {
+        match self.schema {
+            DbSchema::V2 => 2,
+            DbSchema::V3 => 3,
+        }
+    }
+
+    pub fn script_hash_len(&self) -> usize {
+        match self.schema {
+            DbSchema::V2 => 20,
+            DbSchema::V3 => 32,
+        }
+    }
+
+    pub fn tag_size(&self) -> usize {
+        match self.schema {
+            DbSchema::V2 => 8,
+            DbSchema::V3 => 16,
+        }
+    }
+
+    pub fn index_slot_size(&self) -> usize {
+        self.tag_size() + 4 + 1
+    }
+
+    pub fn onion_index_slot_size(&self) -> usize {
+        self.tag_size() + 4 + 2 + 1
+    }
+
     /// Returns the base height (0 for full snapshots).
     pub fn base_height(&self) -> u32 {
         self.kind.base_height()
@@ -180,6 +293,7 @@ impl DatabaseInfo {
             return Ok(()); // legacy DB — nothing to verify
         };
         let index_hdr = CuckooHeader {
+            schema_version: self.schema_version(),
             bins_per_table: self.index_bins as usize,
             master_seed: self.index_master_seed,
             tag_seed: self.tag_seed,
@@ -192,6 +306,7 @@ impl DatabaseInfo {
             Some(domain::INDEX_TAG_FINGERPRINT),
         )?;
         let chunk_hdr = CuckooHeader {
+            schema_version: self.schema_version(),
             bins_per_table: self.chunk_bins as usize,
             master_seed: self.chunk_master_seed,
             tag_seed: 0,
@@ -224,7 +339,7 @@ impl DatabaseInfo {
             master_seed: self.index_master_seed,
             slots_per_bin: 4,
             cuckoo_num_hashes: 2,
-            slot_size: pir_core::params::INDEX_SLOT_SIZE,
+            slot_size: self.index_slot_size(),
             dpf_n: self.dpf_n_index,
             magic: pir_core::params::INDEX_PARAMS.magic,
             header_size: pir_core::params::INDEX_PARAMS.header_size,

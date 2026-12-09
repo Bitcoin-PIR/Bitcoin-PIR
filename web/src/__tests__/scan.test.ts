@@ -65,6 +65,22 @@ describe('findEntryInOnionPirIndexResult', () => {
     expect(result).toBeNull();
   });
 
+  it('finds a 16-byte DB V3 tag at the widened offsets', () => {
+    const data = new Uint8Array(23);
+    const tag = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+    data.set(tag, 0);
+    writeU32LE(data, 16, 98765);
+    writeU16LE(data, 20, 5000);
+    data[22] = 3;
+    expect(findEntryInOnionPirIndexResult(data, tag, 1, 23)).toEqual({
+      entryId: 98765,
+      byteOffset: 5000,
+      numEntries: 3,
+    });
+    expect(findEntryInOnionPirIndexResult(data, tag, 1, 15)).toBeNull();
+    expect(findEntryInOnionPirIndexResult(data, tag.slice(0, 8), 1, 23)).toBeNull();
+  });
+
   it('reads the builder whale flag as a whale (numEntries 0)', () => {
     const data = new Uint8Array(SLOT_SIZE);
     writeU64LE(data, 0, 0xabcdn);

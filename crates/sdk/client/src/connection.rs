@@ -225,11 +225,21 @@ pub(crate) fn install_default_crypto_provider() {
     use std::sync::OnceLock;
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
-        // `install_default` returns `Err` if a provider was already installed
-        // by a different crate (or a previous call). Either way the post-
-        // condition "a provider is installed" holds, so the error is ignored.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // Install pure-Rust `ring` + `X25519MLKEM768` provider.
+        let _ = pir_channel::tls_pq::pq_ring_provider().install_default();
     });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn tls13_ws_connector() -> tokio_tungstenite::Connector {
+    use std::sync::OnceLock;
+    static TLS_CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    let cfg = Arc::clone(TLS_CONFIG.get_or_init(|| {
+        let roots =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Arc::new(pir_channel::tls_pq::tls13_client_config(roots))
+    }));
+    tokio_tungstenite::Connector::Rustls(cfg)
 }
 
 /// Apply the native operation deadline. Browser transports use the existing
@@ -260,7 +270,12 @@ async fn raw_connect(
 )> {
     install_default_crypto_provider();
     let config = ws_config();
-    let handshake = tokio_tungstenite::connect_async_with_config(url, Some(config), false);
+    let handshake = tokio_tungstenite::connect_async_tls_with_config(
+        url,
+        Some(config),
+        false,
+        Some(tls13_ws_connector()),
+    );
     let (ws, _) = match with_timeout(connect_timeout, handshake).await {
         Ok(Ok(ok)) => ok,
         Ok(Err(e)) => {

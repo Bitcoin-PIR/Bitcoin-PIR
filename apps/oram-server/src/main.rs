@@ -148,7 +148,7 @@ where
     } = frame;
     let variant = payload[0];
     match variant {
-        REQ_ORAM_LOOKUP => {
+        REQ_ORAM_LOOKUP | REQ_ORAM_LOOKUP_V2 => {
             if !request_was_encrypted {
                 let resp = Response::Error(
                     "REQ_ORAM_LOOKUP must be sent inside the encrypted channel".into(),
@@ -160,6 +160,13 @@ where
                 Ok(Request::OramLookup(q)) => {
                     let s = Arc::clone(&server);
                     let resp = spawn_heavy(&free_pool, move || s.handle_oram_lookup(&q))
+                        .await
+                        .unwrap();
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                }
+                Ok(Request::OramLookupV3(q)) => {
+                    let s = Arc::clone(&server);
+                    let resp = spawn_heavy(&free_pool, move || s.handle_oram_lookup_v3(&q))
                         .await
                         .unwrap();
                     let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
@@ -189,8 +196,27 @@ where
 
 impl OramServerData {
     fn handle_oram_lookup(&self, query: &OramLookupRequest) -> Response {
-        if self.front.state.get_db(query.db_id).is_none() {
+        self.handle_oram_lookup_t(query)
+    }
+
+    fn handle_oram_lookup_v3(&self, query: &OramLookupRequestV3) -> Response {
+        self.handle_oram_lookup_t(query)
+    }
+
+    fn handle_oram_lookup_t<const N: usize>(&self, query: &OramLookupRequestT<N>) -> Response {
+        let schema_version = match N {
+            20 => 2,
+            32 => 3,
+            _ => return Response::Error("unsupported ORAM script-key width".into()),
+        };
+        let Some(db) = self.front.state.get_db(query.db_id) else {
             return Response::Error(format!("unknown db_id {}", query.db_id));
+        };
+        if db.index.schema_version != schema_version {
+            return Response::Error(format!(
+                "ORAM opcode schema {} does not match DB {} schema {}",
+                schema_version, query.db_id, db.index.schema_version
+            ));
         }
         let Some(tables) = self.direct_oram.get(&query.db_id) else {
             return Response::Error(format!(
@@ -227,7 +253,7 @@ impl OramServerData {
             Ok(bytes) => bytes,
             Err(e) => return Response::Error(e),
         };
-        Response::OramLookupResult(OramLookupResult {
+        let result = OramLookupResult {
             db_id: query.db_id,
             items: lookup
                 .into_iter()
@@ -240,7 +266,12 @@ impl OramServerData {
                 })
                 .collect(),
             trailing_padding_bytes,
-        })
+        };
+        if N == 32 {
+            Response::OramLookupResultV3(result)
+        } else {
+            Response::OramLookupResult(result)
+        }
     }
 }
 
@@ -307,13 +338,19 @@ fn load_oram_only_database_v1(
             ))
         }
     };
-    let mut db = MappedDatabase::direct_oram_only(
+    let schema_version = if evidence.version == pir_db_attest::EVIDENCE_VERSION_V3 {
+        3
+    } else {
+        2
+    };
+    let mut db = MappedDatabase::direct_oram_only_with_schema(
         descriptor,
         manifest,
         manifest_root,
         evidence.index_bins_per_table as usize,
         evidence.chunk_bins_per_table as usize,
         anchor,
+        schema_version,
     )?;
     db.db_proof_v2 = Some(bundle);
     Ok(db)
@@ -357,6 +394,7 @@ async fn serve() {
     // disk; the attestation report binds its public half.
     let channel_keypair = pir_runtime_core::channel::ChannelKeypair::generate();
     let channel_pubkey = channel_keypair.public_bytes();
+    let channel_kem_ek = channel_keypair.kem_encapsulation_key_bytes().to_vec();
 
     println!("=== Direct ORAM Server ({}) ===", role_name);
     println!("  Bind:     {}:{}", args.bind_address, args.port);
@@ -503,8 +541,13 @@ async fn serve() {
     println!();
 
     // ── Channel key, VCEK chain, announcement bundle ────────────────────
-    let (state, credit_identity) =
-        front::build_server_state(&args, all_databases, channel_pubkey, true);
+    let (state, credit_identity) = front::build_server_state_with_kem(
+        &args,
+        all_databases,
+        channel_pubkey,
+        channel_kem_ek,
+        true,
+    );
 
     // Credits, access policy, API keys and the gas table.
     let oram_slots: BTreeMap<u8, u64> = direct_oram

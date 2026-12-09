@@ -291,3 +291,39 @@ fn invalid_endpoint_existing_output_and_wrong_directory_key_fail_closed() {
     let event_json = event.to_json_bytes().unwrap();
     assert!(verify_directory_entry_event_v1(&event_json, right.public_key(), NOW).is_err());
 }
+
+#[test]
+fn build_assertion_v2_creates_verifiable_hybrid_artifact() {
+    let directory = private_tempdir().unwrap();
+    let operator_path = directory.path().join("op-hybrid.key");
+    crate::keygen::run(crate::keygen::KeygenArgs {
+        out: Some(operator_path.clone()),
+        force: false,
+        hybrid: true,
+    })
+    .unwrap();
+    let out_path = directory.path().join("assertion-v2.bin");
+    let mut args = assertion_args(operator_path.clone(), out_path.clone());
+    args.endpoints = vec!["wss://pir-pq.example/v2".into()];
+    build_assertion_v2(args).unwrap();
+
+    let raw = fs::read(&out_path).unwrap();
+    let decoded = HybridOperatorAssertionV2::decode(&raw).unwrap();
+    let seed =
+        crate::keygen::read_secret_bytes::<HYBRID_ASSERTION_SEED_LEN>(&operator_path).unwrap();
+    let key = HybridDirectorySigningKey::from_seed(&seed);
+    let pid = derive_provider_id_v2(
+        &key.ed25519_pubkey(),
+        key.mldsa65_pubkey(),
+        &decoded.stable_server_id,
+    );
+    decoded
+        .verify_current_for(
+            &pid,
+            &key.ed25519_pubkey(),
+            key.mldsa65_pubkey(),
+            NOW,
+            &DirectoryAssertionRollbackGuardV1::initial(),
+        )
+        .unwrap();
+}

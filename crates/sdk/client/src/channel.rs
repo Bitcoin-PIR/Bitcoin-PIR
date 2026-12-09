@@ -29,19 +29,27 @@
 //!   as fatal — never fall back to cleartext.
 
 use async_trait::async_trait;
-use pir_channel::{ClientHandshake, Direction, Session, ENCRYPTED_FRAME_MAGIC, SESSION_KEY_LEN};
+use pir_channel::{
+    ClientHandshake, ClientHandshakeV2, Direction, Session, ENCRYPTED_FRAME_MAGIC, SESSION_KEY_LEN,
+};
 use pir_sdk::{PirError, PirResult};
 use zeroize::Zeroizing;
 
 use crate::transport::PirTransport;
 
 /// Re-export so callers don't need a direct `pir_channel` dep.
-pub use pir_channel::ChannelError;
+pub use pir_channel::{
+    ChannelError, MLKEM768_CT_LEN, MLKEM768_EK_LEN, MLKEM768_ENCAP_RAND_LEN, MLKEM768_SEED_LEN,
+};
 
 /// Opcode for `REQ_HANDSHAKE` (mirrors `pir_runtime_core::protocol::REQ_HANDSHAKE`).
 const REQ_HANDSHAKE: u8 = 0x06;
+/// Opcode for `REQ_HANDSHAKE_V2` (1-RTT X25519 + ML-KEM-768 hybrid handshake).
+const REQ_HANDSHAKE_V2: u8 = 0x14;
 /// Opcode for `RESP_HANDSHAKE`.
 const RESP_HANDSHAKE: u8 = 0x06;
+/// Opcode for `RESP_HANDSHAKE_V2`.
+const RESP_HANDSHAKE_V2: u8 = 0x14;
 /// Generic server-side error envelope opcode.
 const RESP_ERROR: u8 = 0xff;
 
@@ -108,6 +116,75 @@ pub async fn establish<T: PirTransport>(
     server_eph_pub.copy_from_slice(&resp[1..33]);
 
     let session = hs.complete_handshake(&server_static_pub, &server_eph_pub);
+    Ok(SecureChannelTransport::new(transport, session))
+}
+
+/// Run a 1-RTT hybrid X25519 + ML-KEM-768 handshake (`REQ_HANDSHAKE_V2`)
+/// against `transport` and return the AEAD-wrapped transport.
+#[allow(clippy::too_many_arguments)]
+pub async fn establish_v2<T: PirTransport>(
+    mut transport: T,
+    server_static_pub: [u8; 32],
+    server_static_kem_ek: &[u8; MLKEM768_EK_LEN],
+    x25519_eph_seed: [u8; 32],
+    kem_eph_seed: [u8; MLKEM768_SEED_LEN],
+    static_encap_rand: [u8; MLKEM768_ENCAP_RAND_LEN],
+    nonce: [u8; 32],
+) -> PirResult<SecureChannelTransport<T>> {
+    let hs = ClientHandshakeV2::new(
+        x25519_eph_seed,
+        kem_eph_seed,
+        static_encap_rand,
+        nonce,
+        &server_static_pub,
+        server_static_kem_ek,
+    )
+    .map_err(channel_err_to_pir)?;
+
+    let body_len = 1 + 32 + MLKEM768_EK_LEN + MLKEM768_CT_LEN + 32;
+    let mut req = Vec::with_capacity(4 + body_len);
+    req.extend_from_slice(&(body_len as u32).to_le_bytes());
+    req.push(REQ_HANDSHAKE_V2);
+    req.extend_from_slice(&hs.client_eph_x25519_pub());
+    req.extend_from_slice(hs.client_eph_kem_ek());
+    req.extend_from_slice(hs.ct_static());
+    req.extend_from_slice(&hs.nonce());
+
+    let resp = transport.roundtrip(&req).await?;
+    if resp.is_empty() {
+        return Err(PirError::Protocol(
+            "empty handshake v2 response from server".into(),
+        ));
+    }
+    match resp[0] {
+        RESP_HANDSHAKE_V2 => {}
+        RESP_ERROR => {
+            let msg = String::from_utf8_lossy(&resp[1..]).to_string();
+            return Err(PirError::ServerError(format!(
+                "handshake v2 rejected: {}",
+                msg
+            )));
+        }
+        v => {
+            return Err(PirError::Protocol(format!(
+                "unexpected response variant 0x{:02x} for handshake v2",
+                v
+            )));
+        }
+    }
+    if resp.len() != 1 + 32 + MLKEM768_CT_LEN {
+        return Err(PirError::Protocol(
+            "handshake v2 response has invalid length".into(),
+        ));
+    }
+    let server_eph_pub: [u8; 32] = resp[1..33].try_into().expect("checked 32B");
+    let ct_eph: [u8; MLKEM768_CT_LEN] = resp[33..33 + MLKEM768_CT_LEN]
+        .try_into()
+        .expect("checked CT len");
+
+    let session = hs
+        .complete_handshake(&server_eph_pub, &ct_eph)
+        .map_err(channel_err_to_pir)?;
     Ok(SecureChannelTransport::new(transport, session))
 }
 

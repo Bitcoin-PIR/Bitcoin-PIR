@@ -32,6 +32,7 @@ fn test_hint_frame(group: usize, bins: usize, entry_size: usize) -> Vec<u8> {
 fn test_entry(binding: &PoolFileBinding, prp_key: [u8; 16]) -> PoolEntry {
     PoolEntry {
         prp_key,
+        prp_key_256: None,
         prp_backend: binding.prp_backend,
         index_frames: (0..binding.index_groups)
             .map(|group| test_hint_frame(group, binding.index_bins, binding.index_entry_size))
@@ -44,8 +45,34 @@ fn test_entry(binding: &PoolFileBinding, prp_key: [u8; 16]) -> PoolEntry {
     }
 }
 
+fn test_entry_256(binding: &PoolFileBinding, prp_key_256: [u8; 32]) -> PoolEntry {
+    let mut prp_key = [0u8; 16];
+    prp_key.copy_from_slice(&prp_key_256[..16]);
+    PoolEntry {
+        prp_key,
+        prp_key_256: Some(prp_key_256),
+        prp_backend: binding.prp_backend,
+        index_frames: (0..binding.index_groups)
+            .map(|group| test_hint_frame(group, binding.index_bins, binding.index_entry_size))
+            .collect(),
+        chunk_frames: (0..binding.chunk_groups)
+            .map(|group| test_hint_frame(group, binding.chunk_bins, binding.chunk_entry_size))
+            .collect(),
+        key_preamble: build_key_preamble_v3(
+            binding.prp_backend,
+            binding.total_groups(),
+            &prp_key_256,
+        ),
+        persisted_path: None,
+    }
+}
+
 fn test_pool(entries: Vec<PoolEntry>) -> HintPool {
+    let prp_backend = entries
+        .first()
+        .map_or(remote::PRP_HMR12, |entry| entry.prp_backend);
     HintPool {
+        prp_backend,
         entries: Arc::new(Mutex::new(entries.into())),
         shutdown: Arc::new(AtomicBool::new(true)),
         generator: None,
@@ -64,6 +91,7 @@ fn test_mapped_subtable(
     pir_runtime_core::table::MappedSubTable {
         mmap: Arc::new(mmap),
         params,
+        schema_version: 2,
         bins_per_table: 0,
         table_byte_size: 0,
         data_offset: 0,
@@ -243,4 +271,33 @@ fn generation_timing_window_reports_aggregates_on_the_interval_only() {
 fn no_fastprp_build_defaults_to_hmr12() {
     assert_eq!(default_prp_backend(), remote::PRP_HMR12);
     assert!(validate_prp_backend(remote::PRP_FASTPRP).is_err());
+    assert!(validate_prp_backend(remote::PRP_FASTPRP_256).is_err());
+}
+
+#[test]
+fn persisted_v3_aes256_entry_round_trips_and_validates_32_byte_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut binding = test_binding(0x27);
+    binding.prp_backend = remote::PRP_HMR12_256;
+
+    assert!(open_pool_directory(dir.path(), &binding, 4)
+        .unwrap()
+        .is_empty());
+    let key256 = [0x9du8; 32];
+    let entry = test_entry_256(&binding, key256);
+    assert_eq!(entry.key_preamble.len(), 4 + 36);
+    assert_eq!(entry.key_preamble[4], RESP_HARMONY_HINTS_KEY_V3);
+
+    let path = persist_pool_entry(dir.path(), &binding, &entry).unwrap();
+    assert!(path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .ends_with(&format!("{}.hints", "9d".repeat(32))));
+
+    let loaded = open_pool_directory(dir.path(), &binding, 4).unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].prp_key_256, Some(key256));
+    assert_eq!(loaded[0].key_preamble, entry.key_preamble);
 }

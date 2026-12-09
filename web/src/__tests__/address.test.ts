@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { addressToScriptPubKey, scriptPubKeyToAddress } from '../hash.js';
+import {
+  addressToScriptPubKey,
+  scriptPubKeyToAddress,
+  scriptHash,
+  sha256,
+  hexToBytes,
+  bytesToHex,
+} from '../hash.js';
 
 describe('addressToScriptPubKey and scriptPubKeyToAddress', () => {
   describe('valid mainnet addresses and scriptPubKeys', () => {
@@ -153,6 +160,162 @@ describe('addressToScriptPubKey and scriptPubKeyToAddress', () => {
 
     it.each(invalidSpks)('rejects $name', ({ spk }) => {
       expect(scriptPubKeyToAddress(spk)).toBeNull();
+    });
+  });
+
+  describe('BIP-360 P2MR (SegWit v2) and SegWit v2-v16 parity', () => {
+    const p2mrVectors = [
+      {
+        name: 'zero',
+        address: 'bc1zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfaekas',
+        spk: '52200000000000000000000000000000000000000000000000000000000000000000',
+        hash160: '061b858da678d6e82ccfdf2a7368d143c6a92c24',
+        sha256: '379bfa9706fc3e3b0dbe80ff6615a46c781ca7124daf93e513c0f77f5bb12257',
+        badBech32V1: 'bc1zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqupf6cj',
+        testnetAddr: 'tb1zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq740e8l',
+      },
+      {
+        name: 'seq',
+        address: 'bc1zqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sqfj5af',
+        spk: '5220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f',
+        hash160: '5fd52de14e9db51b41aae7cf92dc219f09652bb8',
+        sha256: '63b4a8e982c9719835da6096d4cf74ff5baae4fddbc3a44137b6453f8480aa43',
+        badBech32V1: 'bc1zqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0s44zcct',
+        testnetAddr: 'tb1zqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0shpym8x',
+      },
+      {
+        name: 'ab',
+        address: 'bc1z4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4sn5lxde',
+        spk: '5220abababababababababababababababababababababababababababababababab',
+        hash160: 'f8ae11d4eec418333f8d2999bbf9988b617ee62c',
+        sha256: 'f1dd72fd4e0a20fae50f4af0dfe1e1de2df8de9d21fdfe79745c415bc9ebd79c',
+        badBech32V1: 'bc1z4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4sxg02gm',
+        testnetAddr: 'tb1z4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4syuffhk',
+      },
+    ];
+
+    it.each(p2mrVectors)(
+      'matches Rust bitcoin crate P2MR address, spk, HASH160 and SHA256 ($name)',
+      ({ address, spk, hash160: expectedH160, sha256: expectedS256 }) => {
+        expect(addressToScriptPubKey(address)).toBe(spk);
+        expect(scriptPubKeyToAddress(spk)).toBe(address);
+        const spkBytes = hexToBytes(spk);
+        expect(bytesToHex(scriptHash(spkBytes))).toBe(expectedH160);
+        expect(bytesToHex(sha256(spkBytes))).toBe(expectedS256);
+      },
+    );
+
+    const segwitV2ToV16Vectors: Array<{ version: number; char: string; address: string; spk: string }> = [
+      {
+        version: 2,
+        char: 'z',
+        address: 'bc1zyg3jgffxyu5zj23t9skjutesxyerxdp4xcmnswf68v7r603lgpqstc65l6',
+        spk: '522022232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f4041',
+      },
+      {
+        version: 3,
+        char: 'r',
+        address: 'bc1rxv6r2d3h8qun5weu85lr7szpgfp5g32x7j2k9j',
+        spk: '5314333435363738393a3b3c3d3e3f40414243444546',
+      },
+      {
+        version: 4,
+        char: 'y',
+        address: 'bc1yg3z5v36gf99yknzdfe84q52j2d2924jhtpv45k6ut4097crpvf3seuyq4v',
+        spk: '54204445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60616263',
+      },
+      {
+        version: 5,
+        char: '9',
+        address: 'bc1924t9wkzetfd4ch27tasxzcnrv3jkvemgy6rqac',
+        spk: '551455565758595a5b5c5d5e5f606162636465666768',
+      },
+      {
+        version: 6,
+        char: 'x',
+        address: 'bc1xvenks6t2ddkx6mn0wpchyum5w4m8w7re0fahclt707qgrq5rsjzsu2r88m',
+        spk: '5620666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485',
+      },
+      {
+        version: 7,
+        char: '8',
+        address: 'bc18wau8j7nm037huluqsxpg8py9s6rc3zv2zv75t6',
+        spk: '57147778797a7b7c7d7e7f808182838485868788898a',
+      },
+      {
+        version: 8,
+        char: 'g',
+        address: 'bc1g3zyc4zuv3k8glyy3j2fef9vkj7vfnx5mnjwea8aq5x328f9956ns9r59x7',
+        spk: '582088898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7',
+      },
+      {
+        version: 9,
+        char: 'f',
+        address: 'bc1fnxdfh8yan606pgdz5wj2tf484z5642av63njfm',
+        spk: '5914999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabac',
+      },
+      {
+        version: 10,
+        char: '2',
+        address: 'bc124246etdw47ctrv4nkj6mddachxath09ah6lupswzc0zvt3k8erysmc8zsj',
+        spk: '5a20aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9',
+      },
+      {
+        version: 11,
+        char: 't',
+        address: 'bc1thw7tm04lcrqu9s7ychrv0jxfet9uenwwyd6mt8',
+        spk: '5b14bbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdce',
+      },
+      {
+        version: 12,
+        char: 'v',
+        address: 'bc1venxuan7s68fd84x46mta3kw6m0wdmhklurs79clyuhnw068fat4s8xs4xt',
+        spk: '5c20cccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaeb',
+      },
+      {
+        version: 13,
+        char: 'd',
+        address: 'bc1dmh0dlc8put37fe0xul5wn6htank7amls8zzugg',
+        spk: '5d14dddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0',
+      },
+      {
+        version: 14,
+        char: 'w',
+        address: 'bc1wamhlpu0j7060tahhlrul47lulhl07qqpqgpsgpgxquyqjzstpsxs3dpqqg',
+        spk: '5e20eeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d',
+      },
+      {
+        version: 15,
+        char: '0',
+        address: 'bc10luqqzqsrqszsvpcgpy9qkrqdpc83qygjhgxfrv',
+        spk: '5f14ff000102030405060708090a0b0c0d0e0f101112',
+      },
+      {
+        version: 16,
+        char: 's',
+        address: 'bc1szqg3yyc5z5tpwxqergd3c8g7ruszzg3rysjjvfeg9y4zktpd9chsjsydax',
+        spk: '6020101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f',
+      },
+    ];
+
+    it.each(segwitV2ToV16Vectors)(
+      'round-trips SegWit v$version (bc1$char) Bech32m',
+      ({ version, char, address, spk }) => {
+        expect(address.startsWith(`bc1${char}`)).toBe(true);
+        expect(spk.startsWith((0x50 + version).toString(16))).toBe(true);
+        expect(addressToScriptPubKey(address)).toBe(spk);
+        expect(scriptPubKeyToAddress(spk)).toBe(address);
+      },
+    );
+
+    it('rejects P2MR with Bech32-v1 checksum, testnet HRP, mixed case, and out-of-bounds v2 lengths', () => {
+      for (const v of p2mrVectors) {
+        expect(addressToScriptPubKey(v.badBech32V1)).toBeNull();
+        expect(addressToScriptPubKey(v.testnetAddr)).toBeNull();
+      }
+      expect(addressToScriptPubKey('Bc1zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfaekas')).toBeNull();
+      expect(scriptPubKeyToAddress('520100')).toBeNull();
+      expect(scriptPubKeyToAddress('5229' + '00'.repeat(41))).toBeNull();
     });
   });
 });

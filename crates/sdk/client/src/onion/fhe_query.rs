@@ -285,7 +285,7 @@ impl OnionClient {
     #[tracing::instrument(level = "trace", skip_all, fields(backend = "onion", db_id = db_info.db_id, num_queries = script_hashes.len()))]
     pub(super) async fn query_index_level(
         &mut self,
-        script_hashes: &[ScriptHash],
+        script_hashes: &[ScriptKey],
         db_info: &DatabaseInfo,
         params: &OnionDbParams,
     ) -> PirResult<(Vec<Option<IndexResult>>, Vec<IndexBinMerkle>)> {
@@ -293,12 +293,17 @@ impl OnionClient {
         let bins = db_info.index_bins as usize;
         let tag_seed = db_info.tag_seed;
         let master_seed = db_info.index_master_seed;
+        if params.index_slot_size as usize != db_info.onion_index_slot_size() {
+            return Err(PirError::Protocol(format!(
+                "Onion INDEX slot size {} does not match DB schema {}",
+                params.index_slot_size,
+                db_info.schema_version()
+            )));
+        }
 
         // Plan PBC rounds.
-        let groups_per_sh: Vec<[usize; NUM_HASHES]> = script_hashes
-            .iter()
-            .map(|sh| pir_core::hash::derive_groups_3(sh, k))
-            .collect();
+        let groups_per_sh: Vec<[usize; NUM_HASHES]> =
+            script_hashes.iter().map(|sh| sh.derive_groups(k)).collect();
         let rounds = pir_core::pbc::pbc_plan_rounds(&groups_per_sh, k, NUM_HASHES, 500);
 
         let mut results: Vec<Option<IndexResult>> =
@@ -322,7 +327,7 @@ impl OnionClient {
                 for h in 0..INDEX_CUCKOO_NUM_HASHES {
                     let bin = if let Some(&sh_idx) = group_to_sh.get(&g) {
                         let key = pir_core::hash::derive_cuckoo_key(master_seed, g, h);
-                        pir_core::hash::cuckoo_hash(&script_hashes[sh_idx], key, bins) as u64
+                        script_hashes[sh_idx].cuckoo_hash(key, bins) as u64
                     } else {
                         rng.next_u64() % bins as u64
                     };
@@ -371,7 +376,7 @@ impl OnionClient {
             // found-vs-not-found and h-position.
             let index_client = self.get_level_client(db_info.db_id, false)?;
             for &(sh_idx, group) in round {
-                let tag = pir_core::hash::compute_tag(tag_seed, &script_hashes[sh_idx]);
+                let tag = script_hashes[sh_idx].tag(tag_seed);
                 for h in 0..INDEX_CUCKOO_NUM_HASHES {
                     let qi = group * INDEX_CUCKOO_NUM_HASHES + h;
                     if qi >= batch.len() {
@@ -428,9 +433,9 @@ impl OnionClient {
                     // Only record the first matching index result — the
                     // second probe is tracking-only for Merkle symmetry.
                     if results[sh_idx].is_none() {
-                        if let Some(ir) = scan_index_bin(
+                        if let Some(ir) = scan_index_bin_with_layout(
                             &entry,
-                            tag,
+                            &tag[..db_info.tag_size()],
                             params.index_slots_per_bin,
                             params.index_slot_size,
                         ) {
@@ -784,58 +789,13 @@ impl PirClient for OnionClient {
         plan: &SyncPlan,
         cached_results: Option<&[Option<QueryResult>]>,
     ) -> PirResult<SyncResult> {
-        require_sync_base(plan, script_hashes.len(), cached_results)?;
-        if plan.is_empty() {
-            return Ok(SyncResult {
-                results: cached_results
-                    .map(|r| r.to_vec())
-                    .unwrap_or_else(|| vec![None; script_hashes.len()]),
-                synced_height: plan.target_height,
-                was_fresh_sync: false,
-            });
-        }
-
-        let catalog = self
-            .catalog
-            .clone()
-            .ok_or_else(|| PirError::InvalidState("no catalog".into()))?;
-        let mut merged: Vec<Option<QueryResult>> = cached_results
-            .map(|r| r.to_vec())
-            .unwrap_or_else(|| vec![None; script_hashes.len()]);
-
-        for step in &plan.steps {
-            self.preflight_trusted_tree_tops(step.db_id).await?;
-        }
-
-        for (step_idx, step) in plan.steps.iter().enumerate() {
-            log::info!(
-                "[{}/{}] OnionPIR querying {} (db_id={}, height={})",
-                step_idx + 1,
-                plan.steps.len(),
-                step.name,
-                step.db_id,
-                step.tip_height
-            );
-
-            let db_info = catalog
-                .get(step.db_id)
-                .ok_or(PirError::DatabaseNotFound(step.db_id))?
-                .clone();
-
-            let step_results = self.execute_step(script_hashes, step, &db_info).await?;
-
-            if step.is_full() {
-                merged = step_results;
-            } else {
-                merged = merge_delta_batch(&merged, &step_results)?;
-            }
-        }
-
-        Ok(SyncResult {
-            results: merged,
-            synced_height: plan.target_height,
-            was_fresh_sync: plan.is_fresh_sync,
-        })
+        DualSchemaPirClient::sync_keys_with_plan(
+            self,
+            &v2_script_keys(script_hashes),
+            plan,
+            cached_results,
+        )
+        .await
     }
 
     #[tracing::instrument(level = "debug", skip_all, fields(backend = "onion", db_id, num_queries = script_hashes.len()))]
@@ -844,28 +804,6 @@ impl PirClient for OnionClient {
         script_hashes: &[ScriptHash],
         db_id: u8,
     ) -> PirResult<Vec<Option<QueryResult>>> {
-        if !self.is_connected() {
-            return Err(PirError::NotConnected);
-        }
-        let catalog = self
-            .catalog
-            .clone()
-            .ok_or_else(|| PirError::InvalidState("no catalog".into()))?;
-        let db_info = catalog
-            .get(db_id)
-            .ok_or(PirError::DatabaseNotFound(db_id))?
-            .clone();
-        self.preflight_trusted_tree_tops(db_id).await?;
-        // Fire the query lifecycle callbacks so a recorder can time
-        // the end-to-end round. `fire_*` is a no-op absent a recorder;
-        // the `Option<Instant>` returned by `fire_query_start` carries
-        // the start moment when a recorder is installed and is `None`
-        // otherwise (zero-overhead no-recorder path).
-        let num_queries = script_hashes.len();
-        let started_at = self.fire_query_start(db_id, num_queries);
-        let step = SyncStep::from_db_info(&db_info);
-        let result = self.execute_step(script_hashes, &step, &db_info).await;
-        self.fire_query_end(db_id, num_queries, result.is_ok(), started_at);
-        result
+        DualSchemaPirClient::query_keys(self, &v2_script_keys(script_hashes), db_id).await
     }
 }

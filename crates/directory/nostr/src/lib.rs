@@ -9,6 +9,7 @@
 
 mod announce;
 mod assertion;
+pub mod assertion_v2;
 mod catalog;
 mod checkpoint;
 mod entry;

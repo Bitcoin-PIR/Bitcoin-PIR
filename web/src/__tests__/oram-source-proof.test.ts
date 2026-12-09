@@ -17,6 +17,7 @@ import {
   oramOnlyManifestRootHex,
   oramSourceProofManifestPathForDbId,
   paramsHashV2ForAttestedBuildEvidence,
+  paramsHashV3ForAttestedBuildEvidence,
   parseAttestedBuildEvidence,
   parseDirectOramManifestBinding,
   reportDataForBuildEvidence,
@@ -338,6 +339,20 @@ describe('ORAM source input binding', () => {
     );
   });
 
+  it('parses V3 evidence with its own slot and report-data domains', async () => {
+    const manifest = await readCurrentManifest();
+    const evidence = await publicArtifactLoader(
+      manifest.attestedBuilder.artifacts.buildEvidence.path,
+    );
+    const v3 = evidence.slice();
+    new DataView(v3.buffer).setUint16(0, 3, true);
+    const parsed = parseAttestedBuildEvidence(v3);
+    expect(parsed.version).toBe(3);
+    expect(parsed.onionLayoutV2).toBeDefined();
+    expect(paramsHashV3ForAttestedBuildEvidence(parsed)).not.toBe(parsed.paramsHashHex);
+    expect(reportDataForBuildEvidence(v3)).not.toEqual(reportDataForBuildEvidence(evidence));
+  });
+
   it('matches the Rust V2 reattestation parser golden while rejecting it for production', async () => {
     const evidence = await readBase64Fixture('build-evidence-v2-reattest.base64');
     const reportData = await readBase64Fixture(
@@ -385,5 +400,16 @@ index_seed = 9223372036854775807
         valid.replace('index_seed = 9223372036854775807', 'index_seed = 18446744073709551615'),
       ),
     ).toThrow('exceeds its integer range');
+
+    const v3 = valid
+      .replace('version = 1', 'version = 2\nscript_hash_len = 32')
+      .replace('index_bytes = 25', 'index_bytes = 37');
+    expect(parseDirectOramManifestBinding(v3).script_hash_len).toBe('32');
+    expect(() =>
+      parseDirectOramManifestBinding(v3.replace('index_bytes = 37', 'index_bytes = 25')),
+    ).toThrow('INDEX bytes/records mismatch');
+    expect(() =>
+      parseDirectOramManifestBinding(v3.replace('script_hash_len = 32', 'script_hash_len = 20')),
+    ).toThrow('does not match script_hash_len 20');
   });
 });

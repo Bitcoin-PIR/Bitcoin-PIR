@@ -1,4 +1,5 @@
 use super::*;
+use crate::DbSchema;
 
 #[test]
 fn decode_delta_data_rejects_a_hostile_count_without_allocating_it() {
@@ -104,6 +105,7 @@ fn test_compute_sync_plan_at_tip() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: DbSchema::V2,
     });
 
     let plan = compute_sync_plan(&catalog, Some(100)).unwrap();
@@ -131,6 +133,7 @@ fn test_compute_sync_plan_fresh() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: DbSchema::V2,
     });
 
     let plan = compute_sync_plan(&catalog, None).unwrap();
@@ -167,6 +170,7 @@ fn build_chained_catalog(base: u32, step: u32, num_deltas: u8) -> DatabaseCatalo
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: DbSchema::V2,
     });
     let mut prev = base;
     for i in 0..num_deltas {
@@ -188,6 +192,7 @@ fn build_chained_catalog(base: u32, step: u32, num_deltas: u8) -> DatabaseCatalo
             chunk_master_seed: 0,
             anchor_kind: 0,
             anchor_bytes: Vec::new(),
+            schema: DbSchema::V2,
         });
         prev = next;
     }
@@ -257,6 +262,7 @@ fn test_compute_sync_plan_no_full_snapshot() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: DbSchema::V2,
     });
     // last_height = None → fresh sync → NoSyncPath
     assert!(compute_sync_plan(&catalog, None).is_err());
@@ -289,6 +295,7 @@ fn test_find_delta_chain_picks_shortest_path() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: DbSchema::V2,
     });
     // 3-step scenic route (1m → 1.005m → 1.010m → 1.020m).
     for (id, base, tip) in [
@@ -313,6 +320,7 @@ fn test_find_delta_chain_picks_shortest_path() {
             chunk_master_seed: 0,
             anchor_kind: 0,
             anchor_bytes: Vec::new(),
+            schema: DbSchema::V2,
         });
     }
     // 1-step shortcut (1m → 1.020m).
@@ -335,6 +343,7 @@ fn test_find_delta_chain_picks_shortest_path() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: DbSchema::V2,
     });
 
     let plan = compute_sync_plan(&catalog, Some(1_000_000)).unwrap();
@@ -369,6 +378,7 @@ fn test_find_delta_chain_no_path_returns_fresh() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: DbSchema::V2,
     });
     // Orphan delta (base height doesn't match anything in the
     // catalog reachable from last_height).
@@ -391,6 +401,7 @@ fn test_find_delta_chain_no_path_returns_fresh() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: DbSchema::V2,
     });
 
     // last_height = 500_000 → no chain to tip → fresh sync.

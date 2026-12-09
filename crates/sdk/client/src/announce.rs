@@ -32,7 +32,10 @@
 
 use crate::protocol::encode_request;
 use crate::transport::PirTransport;
-use pir_identity::{AnnouncementBundle, IdentityError};
+use pir_identity::{
+    hybrid::{AnnouncementBundleV2, HybridVerifyingKey, MLKEM768_EK_LEN},
+    AnnouncementBundle, IdentityError,
+};
 use pir_sdk::{PirError, PirResult};
 
 /// REQ_ANNOUNCE opcode (mirrors `pir_runtime_core::protocol::REQ_ANNOUNCE`).
@@ -224,18 +227,13 @@ pub async fn announce<T: PirTransport + ?Sized>(
 /// A `RESP_ERROR` envelope surfaces as [`PirError::ServerError`] (e.g.
 /// "announce not configured"); a wire-format violation as
 /// [`PirError::Protocol`].
-pub fn parse_announce_response(response: &[u8]) -> PirResult<AnnounceVerification> {
+fn extract_announce_bundle_bytes(response: &[u8]) -> PirResult<&[u8]> {
     if response.is_empty() {
         return Err(PirError::Protocol("empty announce response".into()));
     }
     match response[0] {
-        RESP_ANNOUNCE => { /* fall through */ }
+        RESP_ANNOUNCE => {}
         RESP_ERROR => {
-            // Server-side error envelope. Decoder is shared with the
-            // existing attest path — wire layout is
-            // [RESP_ERROR][u32 len LE][utf-8 msg]. Older servers (pre-
-            // REQ_ANNOUNCE) reject the opcode at the request decoder,
-            // surfacing the same envelope, so this branch covers both.
             let msg = if response.len() >= 5 {
                 let len = u32::from_le_bytes(response[1..5].try_into().unwrap()) as usize;
                 if 5 + len <= response.len() {
@@ -255,8 +253,6 @@ pub fn parse_announce_response(response: &[u8]) -> PirResult<AnnounceVerificatio
             )));
         }
     }
-
-    // Layout (after the variant byte): [u32 LE bundle_len][bundle_bytes]
     if response.len() < 1 + 4 {
         return Err(PirError::Protocol(
             "announce response missing 4-byte bundle length".into(),
@@ -268,13 +264,14 @@ pub fn parse_announce_response(response: &[u8]) -> PirResult<AnnounceVerificatio
             "announce response: declared bundle length exceeds payload".into(),
         ));
     }
-    let bundle_bytes = &response[5..5 + blen];
+    Ok(&response[5..5 + blen])
+}
+
+pub fn parse_announce_response(response: &[u8]) -> PirResult<AnnounceVerification> {
+    let bundle_bytes = extract_announce_bundle_bytes(response)?;
     let bundle = AnnouncementBundle::decode(bundle_bytes)
         .map_err(|e| PirError::Protocol(format!("decode AnnouncementBundle: {}", e)))?;
 
-    // Run the chain check. Verifying the operator's signature on the
-    // cert is a SEPARATE step (caller policy) — see
-    // `announce_with_pinned_operator`.
     let chain_result = bundle.verify_chain();
     let (chain_verified, chain_error) = match chain_result {
         Ok(()) => (true, None),
@@ -286,6 +283,105 @@ pub fn parse_announce_response(response: &[u8]) -> PirResult<AnnounceVerificatio
         chain_verified,
         chain_error,
     })
+}
+
+/// Verification result for a hybrid Ed25519 + ML-DSA-65 V2 announcement bundle.
+#[derive(Clone, Debug)]
+pub struct AnnounceV2Verification {
+    pub bundle: AnnouncementBundleV2,
+    pub chain_verified: bool,
+    pub chain_error: Option<IdentityError>,
+}
+
+impl AnnounceV2Verification {
+    pub fn check_pinned_operator(
+        &self,
+        pinned_operator: &HybridVerifyingKey,
+        now_unix_seconds: i64,
+    ) -> PirResult<()> {
+        if &self.bundle.cert.operator_pubkey != pinned_operator {
+            return Err(PirError::Protocol(format!(
+                "announce v2: operator_pubkey ({}) does not match pinned operator ({})",
+                short_hex(&self.bundle.cert.operator_pubkey.ed25519),
+                short_hex(&pinned_operator.ed25519),
+            )));
+        }
+        self.bundle
+            .cert
+            .verify()
+            .map_err(|e| PirError::Protocol(format!("announce v2: cert.verify failed: {}", e)))?;
+        if now_unix_seconds != 0 {
+            self.bundle
+                .cert
+                .check_validity(now_unix_seconds)
+                .map_err(|e| {
+                    PirError::Protocol(format!("announce v2: cert outside validity: {}", e))
+                })?;
+        }
+        if !self.chain_verified {
+            return Err(PirError::Protocol(format!(
+                "announce v2: chain check failed: {}",
+                self.chain_error
+                    .as_ref()
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "unknown".into())
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn check_channel_binding(
+        &self,
+        expected_channel_pub: &[u8; 32],
+        expected_channel_kem_ek: &[u8; MLKEM768_EK_LEN],
+    ) -> PirResult<()> {
+        if &self.bundle.manifest.channel_pub != expected_channel_pub {
+            return Err(PirError::Protocol(format!(
+                "announce v2: bundle channel_pub ({}) does not match handshake key ({})",
+                short_hex(&self.bundle.manifest.channel_pub),
+                short_hex(expected_channel_pub),
+            )));
+        }
+        if &*self.bundle.manifest.channel_kem_ek != expected_channel_kem_ek {
+            return Err(PirError::Protocol(
+                "announce v2: bundle channel_kem_ek does not match attested ML-KEM-768 key".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn parse_announce_v2_response(response: &[u8]) -> PirResult<AnnounceV2Verification> {
+    let bundle_bytes = extract_announce_bundle_bytes(response)?;
+    let bundle = AnnouncementBundleV2::decode(bundle_bytes)
+        .map_err(|e| PirError::Protocol(format!("decode AnnouncementBundleV2: {}", e)))?;
+    let (chain_verified, chain_error) = match bundle.verify_chain() {
+        Ok(()) => (true, None),
+        Err(e) => (false, Some(e)),
+    };
+    Ok(AnnounceV2Verification {
+        bundle,
+        chain_verified,
+        chain_error,
+    })
+}
+
+pub async fn announce_v2<T: PirTransport + ?Sized>(
+    transport: &mut T,
+) -> PirResult<AnnounceV2Verification> {
+    let request = encode_request(REQ_ANNOUNCE, &[]);
+    let response = transport.roundtrip(&request).await?;
+    parse_announce_v2_response(&response)
+}
+
+pub async fn announce_v2_with_pinned_operator<T: PirTransport + ?Sized>(
+    transport: &mut T,
+    pinned_operator: &HybridVerifyingKey,
+    now_unix_seconds: i64,
+) -> PirResult<AnnounceV2Verification> {
+    let v = announce_v2(transport).await?;
+    v.check_pinned_operator(pinned_operator, now_unix_seconds)?;
+    Ok(v)
 }
 
 /// Same as [`announce`] but ALSO verifies the IdentityCert against a

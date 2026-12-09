@@ -404,6 +404,41 @@ mod harmony_dos_guard_tests {
         assert!(error.contains("bound to db 0"));
         assert!(error.contains("requested db 1"));
     }
+
+    #[test]
+    fn compute_hints_aes256_matches_remote_client_and_rejects_short_key() {
+        let db = make_db();
+        let key256 = [0x6du8; 32];
+        let short_key = [0x6du8; 16];
+
+        assert!(
+            compute_hints_for_group(&db, &short_key, harmonypir::remote::PRP_HMR12_256, 0, 0)
+                .is_err()
+        );
+
+        let mut backends = vec![harmonypir::remote::PrpBackend::Hmr12Aes256];
+        #[cfg(feature = "fastprp")]
+        backends.push(harmonypir::remote::PrpBackend::FastPrpAes256);
+
+        for backend in backends {
+            let (gid, n, t, m, flat) = compute_hints_for_group(&db, &key256, backend as u8, 0, 2)
+                .expect("valid 256-bit hint computation");
+            assert_eq!(gid, 2);
+            let mut client = harmonypir::remote::RemoteClient::new_with_backend(
+                db.index.bins_per_table as u32,
+                db.index.params.bin_size() as u32,
+                0,
+                &key256,
+                2,
+                backend,
+            )
+            .unwrap();
+            assert_eq!(client.padded_n(), n);
+            assert_eq!(client.segment_size(), t);
+            assert_eq!(client.segment_count(), m);
+            client.load_hints(&flat).unwrap();
+        }
+    }
 }
 
 mod cli_informational_tests {
@@ -459,6 +494,7 @@ mod scan_batch_tests {
             mmap: Arc::new(map.make_read_only().unwrap()),
             table_byte_size: params.table_byte_size(bins),
             params,
+            schema_version: 2,
             bins_per_table: bins,
             data_offset: 0,
             tag_seed: 0,

@@ -27,19 +27,28 @@ use std::time::Instant;
 
 const DATA_DIR: &str = "/Volumes/Bitcoin/data/intermediate";
 const BLOCK_SIZE: usize = 40;
-const SCRIPT_HASH_SIZE: usize = 20;
+// Schema controls the grouped key and INDEX record widths.
 const MAX_CHUNKS_PER_SPK: usize = 255; // u8 max
 const ZERO_PAD: [u8; BLOCK_SIZE] = [0u8; BLOCK_SIZE];
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() != 3 {
-        eprintln!("Usage: {} <start_height> <end_height>", args[0]);
+    let schema_v3 = args.iter().any(|arg| arg == "--schema-v3");
+    let positional: Vec<&String> = args[1..]
+        .iter()
+        .filter(|arg| arg.as_str() != "--schema-v3")
+        .collect();
+    if positional.len() != 2 {
+        eprintln!(
+            "Usage: {} <start_height> <end_height> [--schema-v3]",
+            args[0]
+        );
         std::process::exit(1);
     }
 
-    let start_height: u64 = args[1].parse().expect("start_height");
-    let end_height: u64 = args[2].parse().expect("end_height");
+    let start_height: u64 = positional[0].parse().expect("start_height");
+    let end_height: u64 = positional[1].parse().expect("end_height");
+    let script_hash_size = if schema_v3 { 32 } else { 20 };
 
     let input_path = format!(
         "{}/delta_grouped_{}_{}.bin",
@@ -89,8 +98,8 @@ fn main() {
 
     for i in 0..num_scripts {
         // Read scripthash
-        let script_hash = &data[pos..pos + SCRIPT_HASH_SIZE];
-        pos += SCRIPT_HASH_SIZE;
+        let script_hash = &data[pos..pos + script_hash_size];
+        pos += script_hash_size;
 
         // Read the delta data for this scripthash (spent + new)
         let data_start = pos;

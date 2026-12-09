@@ -89,6 +89,30 @@ fn harmony_and_oram_frames() {
         classify_frame(&frame(REQ_HARMONY_HINTS_V2_HALF, &half)),
         Some((MeteredOp::HarmonyContinuation, 0))
     );
+    assert_eq!(
+        classify_frame(&frame(REQ_HARMONY_HINTS_V3, &[0xff, 0x00, 2])),
+        Some((MeteredOp::HarmonyPoolEntry, 2))
+    );
+    assert_eq!(
+        classify_frame(&frame(REQ_HARMONY_HINTS_V3, &[0xff, 0x00, 0x00])),
+        None
+    );
+    let mut half_v3 = vec![0x22; 16];
+    half_v3.push(1);
+    assert_eq!(
+        classify_frame(&frame(REQ_HARMONY_HINTS_V3_HALF, &half_v3)),
+        Some((MeteredOp::HarmonyContinuation, 0))
+    );
+    let mut hints_256 = vec![0xbb; 32];
+    hints_256.push(3);
+    hints_256.push(10);
+    hints_256.push(2);
+    hints_256.extend_from_slice(&[0, 1]);
+    hints_256.push(1);
+    assert_eq!(
+        classify_frame(&frame(REQ_HARMONY_HINTS_256, &hints_256)),
+        Some((MeteredOp::HarmonyHintSet { level: 10 }, 1))
+    );
     let mut batch = vec![10u8];
     batch.extend_from_slice(&3u16.to_le_bytes());
     batch.extend_from_slice(&2u16.to_le_bytes());
@@ -117,6 +141,13 @@ fn harmony_and_oram_frames() {
     assert_eq!(
         classify_frame(&frame(REQ_ORAM_LOOKUP, &oram)),
         Some((MeteredOp::OramLookup, 1))
+    );
+    let mut oram_v3 = vec![2u8];
+    oram_v3.extend_from_slice(&2u16.to_le_bytes());
+    oram_v3.extend_from_slice(&[0u8; 64]);
+    assert_eq!(
+        classify_frame(&frame(REQ_ORAM_LOOKUP_V2, &oram_v3)),
+        Some((MeteredOp::OramLookup, 2))
     );
 }
 
@@ -187,7 +218,13 @@ fn response_estimates_cover_the_corpora() {
         }) > 10_547_611
     );
     assert!(expected_response_bytes(MeteredOp::HarmonyHintSet { level: 10 }) > 7_219_586);
-    assert!(expected_response_bytes(MeteredOp::OnionIndexQuery) > 1_690_208);
+    assert!(expected_response_bytes(MeteredOp::OnionIndexQuery) > 150 * 38_912);
+    assert!(expected_response_bytes(MeteredOp::OnionChunkQuery) > 80 * 38_912);
+    assert!(
+        expected_response_bytes(MeteredOp::OnionSiblingQuery {
+            table: TableKind::Index
+        }) > 80 * 38_912
+    );
     assert!(
         expected_response_bytes(MeteredOp::DpfSiblingPass {
             table: TableKind::Chunk,

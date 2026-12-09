@@ -55,17 +55,27 @@ use crate::merkle::{sha256, Hash256};
 /// Length of an X25519 public key (RFC 7748 §6.1).
 pub const X25519_PUBKEY_LEN: usize = 32;
 
+/// Length of an ML-KEM-768 encapsulation key (FIPS 203).
+pub const MLKEM768_EK_LEN: usize = 1184;
+
 /// Domain-separation tag prefixed to the REPORT_DATA preimage.
 ///
 /// Bumped from `V1` to `V2` when `server_static_pub` was added to the
 /// preimage — see module docs for the migration story.
 pub const REPORT_DATA_DOMAIN_TAG: &[u8] = b"BPIR-ATTEST-V2";
 
+/// Domain-separation tag for V3 hybrid attestation (`X25519 + ML-KEM-768`).
+pub const REPORT_DATA_V3_DOMAIN_TAG: &[u8] = b"BPIR-ATTEST-V3";
+
 /// Domain-separation tag for the *attest nonce* derivation that binds
 /// the client's handshake ephemeral pubkey into the chip-signed
 /// REPORT_DATA. Distinct from [`REPORT_DATA_DOMAIN_TAG`] so a verifier
 /// cannot confuse a nonce preimage with a REPORT_DATA preimage.
 pub const ATTEST_NONCE_DOMAIN_TAG: &[u8] = b"BPIR-ATTEST-NONCE-V1";
+
+/// Domain-separation tag for V2 hybrid attest nonce binding both the client
+/// X25519 ephemeral public key and its ML-KEM-768 encapsulation key digest.
+pub const ATTEST_NONCE_V2_DOMAIN_TAG: &[u8] = b"BPIR-ATTEST-NONCE-V2";
 
 /// Derive the 32-byte attest nonce so the SEV-SNP report's REPORT_DATA
 /// commits to *this specific* client handshake ephemeral pubkey:
@@ -93,6 +103,23 @@ pub fn derive_attest_nonce(
     let mut preimage = Vec::with_capacity(ATTEST_NONCE_DOMAIN_TAG.len() + X25519_PUBKEY_LEN + 32);
     preimage.extend_from_slice(ATTEST_NONCE_DOMAIN_TAG);
     preimage.extend_from_slice(&client_eph_pub);
+    preimage.extend_from_slice(&random_32);
+    sha256(&preimage)
+}
+
+/// Derive the 32-byte hybrid attest nonce binding both the client's X25519
+/// ephemeral pubkey and its ML-KEM-768 encapsulation key digest.
+pub fn derive_attest_nonce_v2(
+    client_eph_x25519: [u8; X25519_PUBKEY_LEN],
+    client_eph_kem_ek: &[u8; MLKEM768_EK_LEN],
+    random_32: [u8; 32],
+) -> [u8; 32] {
+    let kem_digest = sha256(client_eph_kem_ek);
+    let mut preimage =
+        Vec::with_capacity(ATTEST_NONCE_V2_DOMAIN_TAG.len() + X25519_PUBKEY_LEN + 32 + 32);
+    preimage.extend_from_slice(ATTEST_NONCE_V2_DOMAIN_TAG);
+    preimage.extend_from_slice(&client_eph_x25519);
+    preimage.extend_from_slice(&kem_digest);
     preimage.extend_from_slice(&random_32);
     sha256(&preimage)
 }
@@ -164,6 +191,36 @@ pub fn build_report_data(
     preimage.extend_from_slice(&combined_root);
     preimage.extend_from_slice(&binary_sha256);
     preimage.extend_from_slice(&server_static_pub);
+    preimage.extend_from_slice(git_rev.as_bytes());
+
+    let h = sha256(&preimage);
+    let mut out = [0u8; 64];
+    out[..32].copy_from_slice(&h);
+    out
+}
+
+/// Build the V3 hybrid 64-byte REPORT_DATA payload binding both the server's
+/// X25519 static pubkey and its ML-KEM-768 encapsulation key digest.
+pub fn build_report_data_v3(
+    nonce: [u8; 32],
+    manifest_roots: &[Hash256],
+    binary_sha256: Hash256,
+    server_static_pub: [u8; X25519_PUBKEY_LEN],
+    server_static_kem_ek: &[u8; MLKEM768_EK_LEN],
+    git_rev: &str,
+) -> [u8; 64] {
+    let combined_root = combine_manifest_roots(manifest_roots);
+    let kem_digest = sha256(server_static_kem_ek);
+
+    let mut preimage = Vec::with_capacity(
+        REPORT_DATA_V3_DOMAIN_TAG.len() + 32 + 32 + 32 + 32 + 32 + git_rev.len(),
+    );
+    preimage.extend_from_slice(REPORT_DATA_V3_DOMAIN_TAG);
+    preimage.extend_from_slice(&nonce);
+    preimage.extend_from_slice(&combined_root);
+    preimage.extend_from_slice(&binary_sha256);
+    preimage.extend_from_slice(&server_static_pub);
+    preimage.extend_from_slice(&kem_digest);
     preimage.extend_from_slice(git_rev.as_bytes());
 
     let h = sha256(&preimage);

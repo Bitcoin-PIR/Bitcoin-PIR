@@ -95,6 +95,7 @@ fn session_db_info() -> DatabaseInfo {
         chunk_master_seed: 2,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: pir_sdk::DbSchema::V2,
     }
 }
 
@@ -965,6 +966,24 @@ fn decode_batch_response_rejects_truncated_and_trailing_frames() {
     );
 }
 
+#[test]
+fn db_v3_index_slot_layout() {
+    let tag = [0xabu8; 16];
+    let mut bin = vec![0u8; 2 * 21];
+    bin[..16].copy_from_slice(&tag);
+    bin[16..20].copy_from_slice(&42u32.to_le_bytes());
+    bin[20] = 7;
+    assert_eq!(
+        find_entry_in_index_result_with_layout(&bin, &tag, 21),
+        Some((42, 7))
+    );
+    assert_eq!(
+        find_entry_in_index_result_with_layout(&bin, &tag[..8], 13),
+        Some((0xABABABAB, 0xAB))
+    );
+    assert_eq!(find_entry_in_index_result_with_layout(&bin, &tag, 15), None);
+}
+
 fn tiny_db_info() -> DatabaseInfo {
     DatabaseInfo {
         db_id: 0,
@@ -989,5 +1008,6 @@ fn tiny_db_info() -> DatabaseInfo {
         chunk_master_seed: 2,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: pir_sdk::DbSchema::V2,
     }
 }

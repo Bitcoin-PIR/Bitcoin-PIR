@@ -1,0 +1,81 @@
+use sha2::{Digest, Sha256};
+
+pub const PARAMS_HASH_V3_DOMAIN: &[u8] = b"BPIR_BUILD_PARAMS_V3\0";
+
+/// Rootbundle-local encoding of the DB V3 build parameters. Kept separate
+/// from V1/V2 so all historical golden encodings remain unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildParamsV3 {
+    pub total_packed_entries: u32,
+    pub index_bins_per_table: u32,
+    pub chunk_bins_per_table: u32,
+    pub onion_entry_size: u32,
+}
+
+impl BuildParamsV3 {
+    pub fn current(
+        total_packed_entries: u32,
+        index_bins_per_table: u32,
+        chunk_bins_per_table: u32,
+        onion_entry_size: u32,
+    ) -> Self {
+        Self {
+            total_packed_entries,
+            index_bins_per_table,
+            chunk_bins_per_table,
+            onion_entry_size,
+        }
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(100);
+        put_u16(&mut out, 3);
+        for n in [80u16, 32, 32, 37, 40, 1, 16, 39] {
+            put_u16(&mut out, n);
+        }
+        encode_table(&mut out, 75, self.index_bins_per_table, 4, 21, true);
+        encode_table(&mut out, 80, self.chunk_bins_per_table, 3, 44, false);
+        put_u32(&mut out, self.onion_entry_size);
+        let slots = (self.onion_entry_size / 23) as u16;
+        for n in [39u16, 23, slots, 80, 16, 32, 0] {
+            put_u16(&mut out, n);
+        }
+        put_u32(&mut out, self.total_packed_entries);
+        put_u32(&mut out, self.index_bins_per_table);
+        put_u32(&mut out, self.chunk_bins_per_table);
+        out
+    }
+
+    pub fn params_hash(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(PARAMS_HASH_V3_DOMAIN);
+        h.update(self.encode());
+        h.finalize().into()
+    }
+}
+
+fn encode_table(out: &mut Vec<u8>, k: u16, bins: u32, slots: u16, slot_size: u16, tag: bool) {
+    put_u16(out, k);
+    put_u16(out, 3);
+    put_u32(out, bins);
+    put_u16(out, slots);
+    put_u16(out, 2);
+    put_u16(out, slot_size);
+    out.push(super::compute_dpf_n(bins));
+    let magic = if k == 75 {
+        0xBA7C_C000_C000_0004u64
+    } else {
+        0xBA7C_C000_C000_0002u64
+    };
+    out.extend_from_slice(&magic.to_le_bytes());
+    put_u16(out, if k == 75 { 40 } else { 32 });
+    out.push(u8::from(tag));
+}
+
+fn put_u16(out: &mut Vec<u8>, n: u16) {
+    out.extend_from_slice(&n.to_le_bytes());
+}
+
+fn put_u32(out: &mut Vec<u8>, n: u32) {
+    out.extend_from_slice(&n.to_le_bytes());
+}

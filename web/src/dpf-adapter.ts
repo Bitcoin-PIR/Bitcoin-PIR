@@ -11,6 +11,7 @@
 
 import { hexToBytes } from './hash.js';
 import {
+  catalogSchemaVersion,
   databaseCatalogFromWasmJson,
   type DatabaseCatalog,
   type DatabaseCatalogEntry,
@@ -161,7 +162,13 @@ export class BatchPirClientAdapter {
     const client = this.wasmClient;
     if (!client || !this.isConnected()) throw new Error('Not connected');
     onProgress?.('Level 1', 'sending batched INDEX queries');
-    const handles = await client.queryBatchVerified(packScriptHashes(scriptHashes), dbId);
+    const db = this.getCatalogEntry(dbId);
+    const packed = db
+      ? packScriptHashes(scriptHashes, catalogSchemaVersion(db))
+      : packScriptHashes(scriptHashes);
+    const handles = db
+      ? await client.queryBatchVerified(packed, dbId, catalogSchemaVersion(db))
+      : await client.queryBatchVerified(packed, dbId);
     onProgress?.('Decode', `translating ${handles.length} results`);
     return handles.map((handle) => {
       try {
@@ -244,12 +251,15 @@ export class BatchPirClientAdapter {
   }
 }
 
-/** Pack 20-byte HASH160s into one `Uint8Array(20 * N)`. */
-function packScriptHashes(hashes: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(hashes.length * 20);
+/** Pack schema-discriminated script keys into one contiguous array. */
+function packScriptHashes(hashes: Uint8Array[], schemaVersion: 2 | 3 = 2): Uint8Array {
+  const keyLength = schemaVersion === 3 ? 32 : 20;
+  const out = new Uint8Array(hashes.length * keyLength);
   hashes.forEach((hash, i) => {
-    if (hash.length !== 20) throw new Error(`scriptHash[${i}] must be 20 bytes, got ${hash.length}`);
-    out.set(hash, i * 20);
+    if (hash.length !== keyLength) {
+      throw new Error(`scriptKey[${i}] must be ${keyLength} bytes for schema ${schemaVersion}, got ${hash.length}`);
+    }
+    out.set(hash, i * keyLength);
   });
   return out;
 }

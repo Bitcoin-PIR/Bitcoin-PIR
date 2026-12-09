@@ -4,9 +4,11 @@ use crate::io::*;
 use crate::onion::PirCommand;
 use crate::state::{UnifiedServerData, V2HalfPending};
 use crate::unsafe_debug_log;
+use pir_runtime_core::channel::Session;
 use runtime::hint_pool;
 use runtime::onionpir::*;
 use runtime::protocol::*;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::oneshot;
@@ -193,423 +195,144 @@ where
         }
         REQ_HARMONY_HINTS => {
             if let Ok(Request::HarmonyHints(hint_req)) = Request::decode(payload) {
-                let t_start = Instant::now();
-                let level = hint_req.level;
-                let num = hint_req.group_ids.len();
-                let prp_key: [u8; 16] = hint_req.prp_key;
-                let prp_backend = hint_req.prp_backend;
-                let group_ids = hint_req.group_ids.clone();
-                let db_id = hint_req.db_id;
-                if let Err(msg) = hint_pool::validate_prp_backend(prp_backend) {
-                    let resp = Response::Error(msg);
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    return;
-                }
-                // Validate backend, db_id, level, and group_ids before
-                // spawning blocking work — all four come off
-                // the wire (S4: an out-of-range group_id or
-                // unknown level previously panicked inside the
-                // rayon pool, aborting the whole server).
-                match server.state.get_db(db_id) {
-                    None => {
-                        let resp = Response::Error(format!("unknown db_id {}", db_id));
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                        return;
-                    }
-                    Some(db) => {
-                        if let Err(msg) = validate_harmony_hints_request(db, level, &group_ids) {
-                            let resp = Response::Error(msg);
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                            return;
-                        }
-                    }
-                }
-                let s = Arc::clone(&server);
-
-                // One slot per pool thread: a group is computed only once it
-                // holds a slot, so every thread can have one.
-                let slots = free_pool
-                    .as_ref()
-                    .map_or_else(rayon::current_num_threads, |pool| {
-                        pool.current_num_threads()
-                    });
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<HintRecord>(slots);
-                // Not `spawn_heavy`: this thread waits for the connection
-                // to take each record, which a job on a pool must not do.
-                // The hints alone are computed on the pool (`stream_hints`).
-                tokio::task::spawn_blocking(move || {
-                    let db = s.state.get_db(db_id).expect("db_id checked before spawn");
-                    stream_hints(
-                        db,
-                        free_pool.as_deref(),
-                        &prp_key,
-                        prp_backend,
-                        level,
-                        &group_ids,
-                        &tx,
+                if hint_pool::prp_backend_is_256(hint_req.prp_backend) {
+                    let resp = Response::Error(
+                        "256-bit PRP backend requires REQ_HARMONY_HINTS_256 (0x49)".into(),
                     );
-                });
-
-                // Coalesce per-group records into ~HINT_BATCH_BYTES
-                // WS messages so the browser sees ~30 onmessage
-                // events instead of `num` (~155). Each record
-                // retains its per-record `[4B len][body]`
-                // framing inside the buffer (sealed
-                // individually if the channel is active) so
-                // the client's existing one-record-per-recv()
-                // contract holds — see `send_resp_batch` and
-                // `WsConnection::recv` for the demux.
-                let mut sent = 0;
-                let mut batches = 0usize;
-                let mut pending: Vec<Vec<u8>> = Vec::new();
-                let mut pending_bytes = 0usize;
-                while let Some((group_id, n, t, m, flat_hints)) = rx.recv().await {
-                    let hint_len = 1 + 1 + 4 + 4 + 4 + flat_hints.len();
-                    let mut record = Vec::with_capacity(4 + hint_len);
-                    record.extend_from_slice(&(hint_len as u32).to_le_bytes());
-                    record.push(RESP_HARMONY_HINTS);
-                    record.push(group_id);
-                    record.extend_from_slice(&n.to_le_bytes());
-                    record.extend_from_slice(&t.to_le_bytes());
-                    record.extend_from_slice(&m.to_le_bytes());
-                    record.extend_from_slice(&flat_hints);
-                    pending_bytes += record.len();
-                    pending.push(record);
-                    if pending_bytes >= HINT_BATCH_BYTES {
-                        let batch = std::mem::take(&mut pending);
-                        pending_bytes = 0;
-                        if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), batch).await
-                        {
-                            unsafe_debug_log!("[{}] Send error: {}", peer, e);
-                            break;
-                        }
-                        batches += 1;
-                    }
-                    sent += 1;
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
                 }
-                if !pending.is_empty() {
-                    if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), pending).await {
-                        unsafe_debug_log!("[{}] Final-batch send error: {}", peer, e);
-                    } else {
-                        batches += 1;
-                    }
-                }
-                unsafe_debug_log!(
-                    "[harmony-hint] db={} L{} {}/{} groups in {:.2?} ({} WS batches)",
-                    db_id,
-                    level,
-                    sent,
-                    num,
-                    t_start.elapsed(),
-                    batches
-                );
+                handle_harmony_hints_stream(
+                    server,
+                    free_pool,
+                    sink,
+                    channel_session,
+                    peer,
+                    hint_req.db_id,
+                    hint_req.level,
+                    hint_req.group_ids,
+                    hint_req.prp_backend,
+                    hint_req.prp_key.to_vec(),
+                )
+                .await;
             }
         }
-        REQ_HARMONY_HINTS_V2 => {
-            // V2: server generates PRP key, serves pre-computed frames from pool.
-            let t_start = Instant::now();
-            let v2_req = match Request::decode(payload) {
-                Ok(Request::HarmonyHintsV2(h)) => h,
-                Ok(other) => {
-                    let resp = Response::Error(format!(
-                        "unexpected request type for V2 hints: {:?}",
-                        other
-                    ));
+        REQ_HARMONY_HINTS_256 => {
+            if let Ok(Request::HarmonyHints256(hint_req)) = Request::decode(payload) {
+                if !hint_pool::prp_backend_is_256(hint_req.prp_backend) {
+                    let resp = Response::Error(
+                        "REQ_HARMONY_HINTS_256 (0x49) requires a 256-bit PRP backend".into(),
+                    );
                     let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
                     return;
                 }
-                Err(e) => {
-                    let resp = Response::Error(format!("V2 hint request decode error: {}", e));
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    return;
-                }
-            };
-            let db_id = v2_req.db_id;
-            if server.state.get_db(db_id).is_none() {
-                let resp = Response::Error(format!("unknown db_id {}", db_id));
-                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                return;
-            }
-
-            let pool = match server.hint_pools.get(&db_id) {
-                Some(pool) => pool,
-                None => {
-                    let resp = Response::Error(format!("V2 hints not available for db_id {db_id}"));
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    return;
-                }
-            };
-
-            let entry = match pool.try_take() {
-                Some(entry) => entry,
-                None => {
-                    let resp = Response::Error("V2 hint pool temporarily empty/unavailable".into());
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    return;
-                }
-            };
-
-            // 1. Send key preamble as its own (small) WS Binary
-            //    message — keeps the existing wire shape for the
-            //    preamble + makes the client's first recv()
-            //    return just the preamble. (The client picks the
-            //    PRP key out of it before building HarmonyGroup
-            //    instances.)
-            if let Err(e) =
-                send_resp(sink, channel_session.as_mut(), entry.key_preamble.clone()).await
-            {
-                unsafe_debug_log!("[{}] V2 preamble send error: {}", peer, e);
-                return;
-            }
-
-            // 2. Coalesce INDEX + CHUNK frames into
-            //    ~HINT_BATCH_BYTES WS messages. Each record
-            //    retains its per-record `[4B len][body]`
-            //    framing (sealed individually if the channel
-            //    is on) so the client's
-            //    one-record-per-recv() contract holds — see
-            //    `send_resp_batch` + `WsConnection::recv`
-            //    for the demux. A typical pool entry's ~155
-            //    frames now flush as ~10 WS messages
-            //    instead of 155.
-            let mut sent = 0usize;
-            let mut batches = 0usize;
-            let mut pending: Vec<Vec<u8>> = Vec::new();
-            let mut pending_bytes = 0usize;
-            let frame_iter = entry.index_frames.iter().chain(entry.chunk_frames.iter());
-            for frame in frame_iter {
-                pending_bytes += frame.len();
-                pending.push(frame.clone());
-                if pending_bytes >= HINT_BATCH_BYTES {
-                    let batch = std::mem::take(&mut pending);
-                    pending_bytes = 0;
-                    if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), batch).await {
-                        unsafe_debug_log!("[{}] V2 frame batch send error: {}", peer, e);
-                        break;
-                    }
-                    batches += 1;
-                }
-                sent += 1;
-            }
-            if !pending.is_empty() {
-                if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), pending).await {
-                    unsafe_debug_log!("[{}] V2 final-batch send error: {}", peer, e);
-                } else {
-                    batches += 1;
-                }
-            }
-
-            // 3. Terminal sentinel: group_id=0xFF signals
-            //    end-of-stream. Sent as its own (small) message
-            //    so the client's last recv() returns just the
-            //    sentinel, matching the legacy unbatched shape.
-            let terminal_len: u32 = 1 + 1; // variant + group_id
-            let mut terminal = Vec::with_capacity(4 + terminal_len as usize);
-            terminal.extend_from_slice(&terminal_len.to_le_bytes());
-            terminal.push(RESP_HARMONY_HINTS);
-            terminal.push(0xFFu8);
-            let _ = send_resp(sink, channel_session.as_mut(), terminal).await;
-
-            let elapsed = t_start.elapsed();
-            unsafe_debug_log!(
-                "[harmony-hint-v2] db={} {} groups served from pool ({} WS batches) in {:.2?}",
-                db_id,
-                sent,
-                batches,
-                elapsed,
-            );
-        }
-        REQ_HARMONY_HINTS_V2_HALF => {
-            // Half-stream V2: serve INDEX (side=0) or CHUNK
-            // (side=1) frames from a pool entry shared with
-            // a matching session_token request.
-            let t_start = Instant::now();
-            let v2half_req = match Request::decode(payload) {
-                Ok(Request::HarmonyHintsV2Half(h)) => h,
-                Ok(other) => {
-                    let resp = Response::Error(format!(
-                        "unexpected request type for V2 half hints: {:?}",
-                        other
-                    ));
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    return;
-                }
-                Err(e) => {
-                    let resp = Response::Error(format!("V2 half hint request decode error: {}", e));
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    return;
-                }
-            };
-            let db_id = v2half_req.db_id;
-            if server.state.get_db(db_id).is_none() {
-                let resp = Response::Error(format!("unknown db_id {}", db_id));
-                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                return;
-            }
-
-            let pool = match server.hint_pools.get(&db_id) {
-                Some(pool) => pool,
-                None => {
-                    let resp =
-                        Response::Error(format!("V2 half hints not available for db_id {db_id}"));
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    return;
-                }
-            };
-
-            let token = v2half_req.session_token;
-            let side = v2half_req.side;
-            let side_bit: u8 = 1 << side;
-
-            // Look up (or allocate) the pending entry for
-            // this token. Held under one short critical
-            // section — we drop the lock before serving
-            // frames because send/feed yield the task.
-            let entry_arc: Arc<hint_pool::PoolEntry> = {
-                let mut map = server.v2_half_pending.lock().await;
-                match map.get_mut(&token) {
-                    Some(pend) => {
-                        if let Err(message) = validate_harmony_v2_half_database(pend.db_id, db_id) {
-                            drop(map);
-                            let resp = Response::Error(message);
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                            return;
-                        }
-                        if pend.sides_served & side_bit != 0 {
-                            // Same side already served on
-                            // this token — protocol error.
-                            drop(map);
-                            let resp = Response::Error(format!(
-                                "V2 half: side {} already served for this token",
-                                side
-                            ));
-                            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                            return;
-                        }
-                        let arc = Arc::clone(&pend.entry);
-                        pend.sides_served |= side_bit;
-                        // If both sides now served, the
-                        // entry is no longer pending — drop
-                        // it from the map (the Arc keeps
-                        // the data alive in our local
-                        // `entry_arc` for the remainder of
-                        // this serve loop).
-                        if pend.sides_served == 0b11 {
-                            map.remove(&token);
-                        }
-                        arc
-                    }
-                    None => {
-                        // First half to arrive — allocate a
-                        // fresh pool entry.
-                        let entry = match pool.try_take() {
-                            Some(e) => e,
-                            None => {
-                                drop(map);
-                                let resp = Response::Error(
-                                    "V2 hint pool temporarily empty/unavailable".into(),
-                                );
-                                let _ =
-                                    send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                                return;
-                            }
-                        };
-                        let arc = Arc::new(entry);
-                        map.insert(
-                            token,
-                            V2HalfPending {
-                                db_id,
-                                entry: Arc::clone(&arc),
-                                sides_served: side_bit,
-                                created_at: Instant::now(),
-                            },
-                        );
-                        arc
-                    }
-                }
-            };
-
-            // 1. Send key preamble (same for both halves
-            //    since they share the entry). Kept as its own
-            //    small WS Binary message so the client's first
-            //    recv() returns just the preamble.
-            if let Err(e) = send_resp(
-                sink,
-                channel_session.as_mut(),
-                entry_arc.key_preamble.clone(),
-            )
-            .await
-            {
-                unsafe_debug_log!("[{}] V2-half preamble send error: {}", peer, e);
-                return;
-            }
-
-            // 2. Coalesce the selected half's frames into
-            //    ~HINT_BATCH_BYTES WS messages. Each record
-            //    retains its per-record `[4B len][body]`
-            //    framing (sealed individually if the
-            //    channel is on) so the client's
-            //    one-record-per-recv() contract holds. A
-            //    typical half (~78 INDEX or ~77 CHUNK
-            //    frames @ ~74 KB) now flushes as ~5 WS
-            //    messages instead of ~78.
-            let frames: &[Vec<u8>] = if side == 0 {
-                &entry_arc.index_frames
+                handle_harmony_hints_stream(
+                    server,
+                    free_pool,
+                    sink,
+                    channel_session,
+                    peer,
+                    hint_req.db_id,
+                    hint_req.level,
+                    hint_req.group_ids,
+                    hint_req.prp_backend,
+                    hint_req.prp_key.to_vec(),
+                )
+                .await;
             } else {
-                &entry_arc.chunk_frames
-            };
-            let mut sent = 0usize;
-            let mut batches = 0usize;
-            let mut pending: Vec<Vec<u8>> = Vec::new();
-            let mut pending_bytes = 0usize;
-            for frame in frames {
-                pending_bytes += frame.len();
-                pending.push(frame.clone());
-                if pending_bytes >= HINT_BATCH_BYTES {
-                    let batch = std::mem::take(&mut pending);
-                    pending_bytes = 0;
-                    if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), batch).await {
-                        unsafe_debug_log!(
-                            "[{}] V2-half frame batch send error (side={}, group={}): {}",
-                            peer,
-                            side,
-                            sent,
-                            e
-                        );
-                        break;
-                    }
-                    batches += 1;
-                }
-                sent += 1;
+                let resp = Response::Error("256-bit hint request decode error".into());
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
             }
-            if !pending.is_empty() {
-                if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), pending).await {
-                    unsafe_debug_log!(
-                        "[{}] V2-half final-batch send error (side={}): {}",
-                        peer,
-                        side,
-                        e
-                    );
-                } else {
-                    batches += 1;
-                }
-            }
-
-            // 3. Send terminal sentinel.
-            let terminal_len: u32 = 1 + 1;
-            let mut terminal = Vec::with_capacity(4 + terminal_len as usize);
-            terminal.extend_from_slice(&terminal_len.to_le_bytes());
-            terminal.push(RESP_HARMONY_HINTS);
-            terminal.push(0xFFu8);
-            let _ = send_resp(sink, channel_session.as_mut(), terminal).await;
-
-            let elapsed = t_start.elapsed();
-            let side_name = if side == 0 { "INDEX" } else { "CHUNK" };
-            unsafe_debug_log!(
-                            "[harmony-hint-v2-half] db={} side={} {} groups served from pool ({} WS batches) in {:.2?}",
-                            db_id, side_name, sent, batches, elapsed,
-                        );
         }
+        REQ_HARMONY_HINTS_V2 => match Request::decode(payload) {
+            Ok(Request::HarmonyHintsV2(h)) => {
+                handle_harmony_hints_pool_full(
+                    &server,
+                    sink,
+                    channel_session,
+                    peer,
+                    h.db_id,
+                    false,
+                )
+                .await;
+            }
+            Ok(other) => {
+                let resp =
+                    Response::Error(format!("unexpected request type for V2 hints: {:?}", other));
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+            Err(e) => {
+                let resp = Response::Error(format!("V2 hint request decode error: {}", e));
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+        },
+        REQ_HARMONY_HINTS_V3 => match Request::decode(payload) {
+            Ok(Request::HarmonyHintsV3(h)) => {
+                handle_harmony_hints_pool_full(&server, sink, channel_session, peer, h.db_id, true)
+                    .await;
+            }
+            Ok(other) => {
+                let resp =
+                    Response::Error(format!("unexpected request type for V3 hints: {:?}", other));
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+            Err(e) => {
+                let resp = Response::Error(format!("V3 hint request decode error: {}", e));
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+        },
+        REQ_HARMONY_HINTS_V2_HALF => match Request::decode(payload) {
+            Ok(Request::HarmonyHintsV2Half(h)) => {
+                handle_harmony_hints_pool_half(
+                    &server,
+                    sink,
+                    channel_session,
+                    peer,
+                    h.db_id,
+                    h.session_token,
+                    h.side,
+                    false,
+                )
+                .await;
+            }
+            Ok(other) => {
+                let resp = Response::Error(format!(
+                    "unexpected request type for V2 half hints: {:?}",
+                    other
+                ));
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+            Err(e) => {
+                let resp = Response::Error(format!("V2 half hint request decode error: {}", e));
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+        },
+        REQ_HARMONY_HINTS_V3_HALF => match Request::decode(payload) {
+            Ok(Request::HarmonyHintsV3Half(h)) => {
+                handle_harmony_hints_pool_half(
+                    &server,
+                    sink,
+                    channel_session,
+                    peer,
+                    h.db_id,
+                    h.session_token,
+                    h.side,
+                    true,
+                )
+                .await;
+            }
+            Ok(other) => {
+                let resp = Response::Error(format!(
+                    "unexpected request type for V3 half hints: {:?}",
+                    other
+                ));
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+            Err(e) => {
+                let resp = Response::Error(format!("V3 half hint request decode error: {}", e));
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            }
+        },
         REQ_HARMONY_BATCH_QUERY => {
             if let Ok(Request::HarmonyBatchQuery(q)) = Request::decode(payload) {
                 // Validate db_id before dispatching to a worker.
@@ -911,5 +634,341 @@ where
             ));
             let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_harmony_hints_stream<S>(
+    server: Arc<UnifiedServerData>,
+    free_pool: Option<Arc<rayon::ThreadPool>>,
+    sink: &mut S,
+    channel_session: &mut Option<Session>,
+    peer: SocketAddr,
+    db_id: u8,
+    level: u8,
+    group_ids: Vec<u8>,
+    prp_backend: u8,
+    prp_key: Vec<u8>,
+) where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin + Send,
+{
+    let t_start = Instant::now();
+    let num = group_ids.len();
+    if let Err(msg) = hint_pool::validate_prp_backend(prp_backend) {
+        let resp = Response::Error(msg);
+        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        return;
+    }
+    match server.state.get_db(db_id) {
+        None => {
+            let resp = Response::Error(format!("unknown db_id {}", db_id));
+            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            return;
+        }
+        Some(db) => {
+            if let Err(msg) = validate_harmony_hints_request(db, level, &group_ids) {
+                let resp = Response::Error(msg);
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                return;
+            }
+        }
+    }
+    let s = Arc::clone(&server);
+    let slots = free_pool
+        .as_ref()
+        .map_or_else(rayon::current_num_threads, |pool| {
+            pool.current_num_threads()
+        });
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<HintRecord>(slots);
+    tokio::task::spawn_blocking(move || {
+        let db = s.state.get_db(db_id).expect("db_id checked before spawn");
+        stream_hints(
+            db,
+            free_pool.as_deref(),
+            &prp_key,
+            prp_backend,
+            level,
+            &group_ids,
+            &tx,
+        );
+    });
+
+    let mut sent = 0;
+    let mut batches = 0usize;
+    let mut pending: Vec<Vec<u8>> = Vec::new();
+    let mut pending_bytes = 0usize;
+    while let Some((group_id, n, t, m, flat_hints)) = rx.recv().await {
+        let hint_len = 1 + 1 + 4 + 4 + 4 + flat_hints.len();
+        let mut record = Vec::with_capacity(4 + hint_len);
+        record.extend_from_slice(&(hint_len as u32).to_le_bytes());
+        record.push(RESP_HARMONY_HINTS);
+        record.push(group_id);
+        record.extend_from_slice(&n.to_le_bytes());
+        record.extend_from_slice(&t.to_le_bytes());
+        record.extend_from_slice(&m.to_le_bytes());
+        record.extend_from_slice(&flat_hints);
+        pending_bytes += record.len();
+        pending.push(record);
+        if pending_bytes >= HINT_BATCH_BYTES {
+            let batch = std::mem::take(&mut pending);
+            pending_bytes = 0;
+            if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), batch).await {
+                unsafe_debug_log!("[{}] Send error: {}", peer, e);
+                break;
+            }
+            batches += 1;
+        }
+        sent += 1;
+    }
+    if !pending.is_empty() {
+        if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), pending).await {
+            unsafe_debug_log!("[{}] Final-batch send error: {}", peer, e);
+        } else {
+            batches += 1;
+        }
+    }
+    unsafe_debug_log!(
+        "[harmony-hint] db={} L{} {}/{} groups in {:.2?} ({} WS batches)",
+        db_id,
+        level,
+        sent,
+        num,
+        t_start.elapsed(),
+        batches
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn flush_pool_frames<S>(
+    sink: &mut S,
+    channel_session: &mut Option<Session>,
+    peer: SocketAddr,
+    key_preamble: &[u8],
+    first: &[Vec<u8>],
+    second: &[Vec<u8>],
+    log_label: &str,
+) -> Option<(usize, usize)>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin + Send,
+{
+    if let Err(e) = send_resp(sink, channel_session.as_mut(), key_preamble.to_vec()).await {
+        unsafe_debug_log!("[{}] {} preamble send error: {}", peer, log_label, e);
+        return None;
+    }
+    let mut sent = 0usize;
+    let mut batches = 0usize;
+    let mut pending: Vec<Vec<u8>> = Vec::new();
+    let mut pending_bytes = 0usize;
+    'outer: for part in 0..2 {
+        let slice = if part == 0 { first } else { second };
+        for i in 0..slice.len() {
+            pending_bytes += slice[i].len();
+            pending.push(slice[i].clone());
+            if pending_bytes >= HINT_BATCH_BYTES {
+                let batch = std::mem::take(&mut pending);
+                pending_bytes = 0;
+                if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), batch).await {
+                    unsafe_debug_log!("[{}] {} frame batch send error: {}", peer, log_label, e);
+                    break 'outer;
+                }
+                batches += 1;
+            }
+            sent += 1;
+        }
+    }
+    if !pending.is_empty() {
+        if let Err(e) = send_resp_batch(sink, channel_session.as_mut(), pending).await {
+            unsafe_debug_log!("[{}] {} final-batch send error: {}", peer, log_label, e);
+        } else {
+            batches += 1;
+        }
+    }
+    let terminal_len: u32 = 2;
+    let mut terminal = Vec::with_capacity(4 + terminal_len as usize);
+    terminal.extend_from_slice(&terminal_len.to_le_bytes());
+    terminal.push(RESP_HARMONY_HINTS);
+    terminal.push(0xFFu8);
+    let _ = send_resp(sink, channel_session.as_mut(), terminal).await;
+    Some((sent, batches))
+}
+
+async fn handle_harmony_hints_pool_full<S>(
+    server: &UnifiedServerData,
+    sink: &mut S,
+    channel_session: &mut Option<Session>,
+    peer: SocketAddr,
+    db_id: u8,
+    is_v3: bool,
+) where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin + Send,
+{
+    let label = if is_v3 { "V3" } else { "V2" };
+    let t_start = Instant::now();
+    if server.state.get_db(db_id).is_none() {
+        let resp = Response::Error(format!("unknown db_id {}", db_id));
+        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        return;
+    }
+    let Some(pool) = server.hint_pools.get(&db_id) else {
+        let resp = Response::Error(format!("{label} hints not available for db_id {db_id}"));
+        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        return;
+    };
+    if hint_pool::prp_backend_is_256(pool.prp_backend()) != is_v3 {
+        let resp = Response::Error(format!("{label} hint pool temporarily empty/unavailable"));
+        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        return;
+    }
+    let Some(entry) = pool.try_take() else {
+        let resp = Response::Error(format!("{label} hint pool temporarily empty/unavailable"));
+        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        return;
+    };
+    if entry.prp_key_256.is_some() != is_v3 {
+        let resp = Response::Error(format!("{label} hint pool temporarily empty/unavailable"));
+        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        return;
+    }
+    if let Some((sent, batches)) = flush_pool_frames(
+        sink,
+        channel_session,
+        peer,
+        &entry.key_preamble,
+        &entry.index_frames,
+        &entry.chunk_frames,
+        label,
+    )
+    .await
+    {
+        unsafe_debug_log!(
+            "[harmony-hint-{}] db={} {} groups served from pool ({} WS batches) in {:.2?}",
+            label,
+            db_id,
+            sent,
+            batches,
+            t_start.elapsed(),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_harmony_hints_pool_half<S>(
+    server: &UnifiedServerData,
+    sink: &mut S,
+    channel_session: &mut Option<Session>,
+    peer: SocketAddr,
+    db_id: u8,
+    token: [u8; 16],
+    side: u8,
+    is_v3: bool,
+) where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin + Send,
+{
+    let label = if is_v3 { "V3" } else { "V2" };
+    let t_start = Instant::now();
+    if server.state.get_db(db_id).is_none() {
+        let resp = Response::Error(format!("unknown db_id {}", db_id));
+        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        return;
+    }
+    let Some(pool) = server.hint_pools.get(&db_id) else {
+        let resp = Response::Error(format!(
+            "{label} half hints not available for db_id {db_id}"
+        ));
+        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        return;
+    };
+    if hint_pool::prp_backend_is_256(pool.prp_backend()) != is_v3 {
+        let resp = Response::Error(format!("{label} hint pool temporarily empty/unavailable"));
+        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+        return;
+    }
+
+    let side_bit: u8 = 1 << side;
+    let entry_arc: Arc<hint_pool::PoolEntry> = {
+        let mut map = server.v2_half_pending.lock().await;
+        match map.get_mut(&token) {
+            Some(pend) => {
+                if pend.entry.prp_key_256.is_some() != is_v3 {
+                    drop(map);
+                    let resp = Response::Error(format!(
+                        "{label} half: session token belongs to an incompatible pool version"
+                    ));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+                if let Err(message) = validate_harmony_v2_half_database(pend.db_id, db_id) {
+                    drop(map);
+                    let resp = Response::Error(message);
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+                if pend.sides_served & side_bit != 0 {
+                    drop(map);
+                    let resp = Response::Error(format!(
+                        "{label} half: side {} already served for this token",
+                        side
+                    ));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+                let arc = Arc::clone(&pend.entry);
+                pend.sides_served |= side_bit;
+                if pend.sides_served == 0b11 {
+                    map.remove(&token);
+                }
+                arc
+            }
+            None => {
+                let Some(entry) = pool.try_take() else {
+                    drop(map);
+                    let resp =
+                        Response::Error(format!("{label} hint pool temporarily empty/unavailable"));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                };
+                if entry.prp_key_256.is_some() != is_v3 {
+                    drop(map);
+                    let resp =
+                        Response::Error(format!("{label} hint pool temporarily empty/unavailable"));
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
+                let arc = Arc::new(entry);
+                map.insert(
+                    token,
+                    V2HalfPending {
+                        db_id,
+                        entry: Arc::clone(&arc),
+                        sides_served: side_bit,
+                        created_at: Instant::now(),
+                    },
+                );
+                arc
+            }
+        }
+    };
+
+    let frames: &[Vec<u8>] = if side == 0 {
+        &entry_arc.index_frames
+    } else {
+        &entry_arc.chunk_frames
+    };
+    if let Some((sent, batches)) = flush_pool_frames(
+        sink,
+        channel_session,
+        peer,
+        &entry_arc.key_preamble,
+        frames,
+        &[],
+        label,
+    )
+    .await
+    {
+        let side_name = if side == 0 { "INDEX" } else { "CHUNK" };
+        unsafe_debug_log!(
+            "[harmony-hint-{}-half] db={} side={} {} groups served from pool ({} WS batches) in {:.2?}",
+            label, db_id, side_name, sent, batches, t_start.elapsed(),
+        );
     }
 }

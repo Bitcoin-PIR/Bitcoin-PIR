@@ -44,22 +44,41 @@ pub(super) const ONION_WHALE_NUM_ENTRIES: u8 = 0x40;
 /// A whale slot comes back with `num_entries = 0`, the whale case everywhere
 /// else in the client.
 #[cfg(feature = "onion")]
+#[allow(dead_code)]
 pub(super) fn scan_index_bin(
     entry_bytes: &[u8],
     tag: u64,
     slots_per_bin: usize,
     slot_size: usize,
 ) -> Option<IndexResult> {
+    scan_index_bin_with_layout(entry_bytes, &tag.to_le_bytes(), slots_per_bin, slot_size)
+}
+
+#[cfg(feature = "onion")]
+pub(super) fn scan_index_bin_with_layout(
+    entry_bytes: &[u8],
+    tag: &[u8],
+    slots_per_bin: usize,
+    slot_size: usize,
+) -> Option<IndexResult> {
+    if !matches!(tag.len(), 8 | 16) || slot_size != tag.len() + 7 {
+        return None;
+    }
     for slot in 0..slots_per_bin {
         let off = slot * slot_size;
         if off + slot_size > entry_bytes.len() {
             break;
         }
-        let slot_tag = u64::from_le_bytes(entry_bytes[off..off + 8].try_into().ok()?);
-        if slot_tag == tag && slot_tag != 0 {
-            let entry_id = u32::from_le_bytes(entry_bytes[off + 8..off + 12].try_into().ok()?);
-            let byte_offset = u16::from_le_bytes(entry_bytes[off + 12..off + 14].try_into().ok()?);
-            let num_entries = match entry_bytes[off + 14] {
+        if entry_bytes[off..off + tag.len()] == *tag && tag.iter().any(|&b| b != 0) {
+            let entry_id_at = off + tag.len();
+            let entry_id =
+                u32::from_le_bytes(entry_bytes[entry_id_at..entry_id_at + 4].try_into().ok()?);
+            let byte_offset = u16::from_le_bytes(
+                entry_bytes[entry_id_at + 4..entry_id_at + 6]
+                    .try_into()
+                    .ok()?,
+            );
+            let num_entries = match entry_bytes[entry_id_at + 6] {
                 ONION_WHALE_NUM_ENTRIES => 0,
                 n => n,
             };
@@ -674,6 +693,7 @@ pub(super) fn build_catalog(
                 chunk_master_seed: opi_chunk_seed.unwrap_or(d.chunk_master_seed),
                 anchor_kind: d.anchor_kind,
                 anchor_bytes: d.anchor_bytes.clone(),
+                schema: d.schema,
             });
         }
     }

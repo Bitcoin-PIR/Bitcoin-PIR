@@ -108,6 +108,34 @@ fn database_proof_v2_exposes_typed_onion_layout() {
 }
 
 #[test]
+fn database_proof_v3_exposes_schema_and_onion_layout() {
+    let layout = pir_db_attest::OnionQueryLayoutV2::v3(948_640, 10_273, 37_954, 7_680);
+    let roots = VerifiedDatabaseRoots {
+        db_id: 0,
+        manifest_root: [9; 32],
+        build_kind: pir_db_attest::BuildKind::Snapshot,
+        from_height: 0,
+        from_block_hash: [0; 32],
+        height: 948_454,
+        block_hash: [1; 32],
+        muhash: [2; 32],
+        bucket_super_root: [3; 32],
+        onion_super_root: [4; 32],
+        onion_entry_size: 7680,
+        onion_layout_v2: Some(layout),
+        params_hash: [5; 32],
+        network_magic: [0xf9, 0xbe, 0xb4, 0xd9],
+        builder_binary_sha256: [6; 32],
+        builder_git_commit: "test-v3".into(),
+    };
+    assert_eq!(database_proof_json(&roots)["proofVersion"], 3);
+    let proof = WasmDatabaseProof { inner: roots };
+    assert_eq!(proof.proof_version(), 3);
+    assert_eq!(proof.onion_index_slot_size(), Some(23));
+    assert_eq!(proof.onion_index_slots_per_bin(), Some(333));
+}
+
+#[test]
 fn unpack_script_hashes_empty_input_ok() {
     let out = unpack_script_hashes(&[]).unwrap();
     assert!(out.is_empty());
@@ -137,19 +165,41 @@ fn unpack_script_hashes_non_multiple_errors() {
 }
 
 #[test]
+fn unpack_script_keys_uses_explicit_schema() {
+    let ambiguous = vec![0u8; 160];
+    let v2 = unpack_script_keys(&ambiguous, 2).unwrap();
+    let v3 = unpack_script_keys(&ambiguous, 3).unwrap();
+    assert_eq!(v2.len(), 8);
+    assert_eq!(v3.len(), 5);
+    assert!(matches!(v2[0], ScriptKey::Hash160(hash) if hash == [0u8; 20]));
+    assert!(matches!(v3[0], ScriptKey::Sha256(hash) if hash == [0u8; 32]));
+    assert!(unpack_script_keys(&[0u8; 19], 2).is_err());
+    assert!(unpack_script_keys(&[0u8; 31], 3).is_err());
+    assert!(unpack_script_keys(&[0u8; 32], 1).is_err());
+}
+
+#[test]
 fn validate_master_key_len_accepts_only_16() {
     assert!(validate_master_key_len(15).is_err());
     assert!(validate_master_key_len(17).is_err());
     assert!(validate_master_key_len(0).is_err());
     assert!(validate_master_key_len(16).is_ok());
+
+    assert!(validate_master_key_256_len(16).is_err());
+    assert!(validate_master_key_256_len(31).is_err());
+    assert!(validate_master_key_256_len(33).is_err());
+    assert!(validate_master_key_256_len(32).is_ok());
 }
 
 #[test]
 fn validate_prp_backend_matches_constants() {
     assert!(validate_prp_backend(PRP_HMR12).is_ok());
     assert!(validate_prp_backend(PRP_FASTPRP).is_ok());
+    assert!(validate_prp_backend(PRP_HMR12_256).is_ok());
+    assert!(validate_prp_backend(PRP_FASTPRP_256).is_ok());
     // PRP_ALF (= 2) was removed 2026-05-12 and now errors.
     assert!(validate_prp_backend(2).is_err());
+    assert!(validate_prp_backend(5).is_err());
     assert!(validate_prp_backend(99).is_err());
     assert!(validate_prp_backend(255).is_err());
 }

@@ -43,6 +43,14 @@ pub const REQ_HARMONY_HINTS_V2: u8 = 0x44;
 ///       [optional trailing 1B db_id, only when non-zero —
 ///        backward compatible]
 pub const REQ_HARMONY_HINTS_V2_HALF: u8 = 0x46;
+/// HarmonyPIR V3 hint request: server generates an AES-256 PRP key (0x47 key preamble).
+pub const REQ_HARMONY_HINTS_V3: u8 = 0x47;
+/// HarmonyPIR V3 key preamble response discriminator.
+pub const RESP_HARMONY_HINTS_KEY_V3: u8 = 0x47;
+/// HarmonyPIR V3 half-stream hint request (0x48): AES-256 pool key preamble.
+pub const REQ_HARMONY_HINTS_V3_HALF: u8 = 0x48;
+/// HarmonyPIR 256-bit on-demand hint request (0x49): 32-byte client PRP key.
+pub const REQ_HARMONY_HINTS_256: u8 = 0x49;
 
 // ─── TEE ORAM request variants ─────────────────────────────────────────────
 
@@ -54,6 +62,8 @@ pub const REQ_HARMONY_HINTS_V2_HALF: u8 = 0x46;
 ///
 /// Wire: [1B db_id][2B count LE][count × 20B scripthash]
 pub const REQ_ORAM_LOOKUP: u8 = 0x60;
+/// DB V3 Direct ORAM lookup with 32-byte SHA-256 script keys.
+pub const REQ_ORAM_LOOKUP_V2: u8 = 0x61;
 
 // ─── Extended request variants (multi-database) ────────────────────────────
 
@@ -80,6 +90,9 @@ pub const REQ_GET_DB_PROOF_V2: u8 = 0x0c;
 // signed report.
 
 pub const REQ_ATTEST: u8 = 0x05;
+/// V3 hybrid attestation: binds both static X25519 pubkey and static ML-KEM-768
+/// encapsulation key into `REPORT_DATA` (`BPIR-ATTEST-V3`).
+pub const REQ_ATTEST_V3: u8 = 0x15;
 
 // ─── Credits ───────────────────────────────────────────────────────────────
 //
@@ -132,6 +145,8 @@ pub const MAX_API_KEY_LEN: usize = 128;
 // accepts cleartext requests but seals every record it sends
 // (docs/PROTOCOL.md "Encrypted channel").
 pub const REQ_HANDSHAKE: u8 = 0x06;
+/// V2 hybrid encrypted-channel handshake (1-RTT X25519 + ML-KEM-768).
+pub const REQ_HANDSHAKE_V2: u8 = 0x14;
 
 // ─── Operator-signed identity announce ─────────────────────────────────────
 //
@@ -169,6 +184,8 @@ pub const RESP_DB_PROOF: u8 = 0x0a;
 pub const RESP_DB_PROOF_V2: u8 = 0x0c;
 pub const RESP_ATTEST: u8 = 0x05;
 pub const RESP_HANDSHAKE: u8 = 0x06;
+pub const RESP_HANDSHAKE_V2: u8 = 0x14;
+pub const RESP_ATTEST_V3: u8 = 0x15;
 pub const RESP_ANNOUNCE: u8 = 0x07;
 pub const RESP_INDEX_BATCH: u8 = 0x11;
 pub const RESP_CHUNK_BATCH: u8 = 0x21;
@@ -185,6 +202,7 @@ pub const RESP_HARMONY_BATCH_QUERY: u8 = 0x43;
 /// Key preamble sent before per-group hint frames in V2 protocol.
 pub const RESP_HARMONY_HINTS_KEY: u8 = 0x44;
 pub const RESP_ORAM_LOOKUP: u8 = 0x60;
+pub const RESP_ORAM_LOOKUP_V2: u8 = 0x61;
 
 // ─── Request types ──────────────────────────────────────────────────────────
 
@@ -323,19 +341,19 @@ pub const MAX_ORAM_LOOKUP_SCRIPTHASHES: usize = 256;
 const ORAM_LOOKUP_PADDED_MARKER: u16 = u16::MAX;
 
 #[derive(Clone, Debug)]
-pub struct OramLookupRequest {
+pub struct OramLookupRequestT<const N: usize> {
     pub db_id: u8,
-    pub script_hashes: Vec<[u8; pir_core::params::SCRIPT_HASH_SIZE]>,
+    pub script_hashes: Vec<[u8; N]>,
     /// One presence bit per script-hash slot. Missing entries are treated as
     /// present for compatibility with pre-padding clients.
     pub slot_present: Vec<bool>,
 }
 
-impl OramLookupRequest {
-    pub fn compact(
-        db_id: u8,
-        script_hashes: Vec<[u8; pir_core::params::SCRIPT_HASH_SIZE]>,
-    ) -> Self {
+pub type OramLookupRequest = OramLookupRequestT<{ pir_core::params::SCRIPT_HASH_SIZE }>;
+pub type OramLookupRequestV3 = OramLookupRequestT<{ pir_core::params::SCRIPT_HASH_V3_SIZE }>;
+
+impl<const N: usize> OramLookupRequestT<N> {
+    pub fn compact(db_id: u8, script_hashes: Vec<[u8; N]>) -> Self {
         Self {
             db_id,
             slot_present: vec![true; script_hashes.len()],
@@ -414,6 +432,10 @@ pub enum Request {
     Attest {
         nonce: [u8; 32],
     },
+    /// Hybrid V3 attestation request (binds X25519 + ML-KEM-768 static keys).
+    AttestV3 {
+        nonce: [u8; 32],
+    },
     /// Encrypted-channel handshake — sent in cleartext as the first
     /// channel-establishing message. After the server replies with its
     /// `server_eph_pub`, both sides derive a session key per
@@ -426,15 +448,26 @@ pub enum Request {
         /// Random 32-byte salt for HKDF-SHA256 session-key derivation.
         nonce: [u8; 32],
     },
+    /// 1-RTT hybrid X25519 + ML-KEM-768 handshake (`REQ_HANDSHAKE_V2`).
+    HandshakeV2 {
+        client_eph_pub: [u8; 32],
+        client_eph_kem_ek: Box<[u8; pir_channel::MLKEM768_EK_LEN]>,
+        ct_static: Box<[u8; pir_channel::MLKEM768_CT_LEN]>,
+        nonce: [u8; 32],
+    },
     IndexBatch(BatchQuery),
     ChunkBatch(BatchQuery),
     BucketMerkleSibBatch(BatchQuery),
     HarmonyGetInfo,
     HarmonyHints(HarmonyHintRequest),
+    HarmonyHints256(HarmonyHintRequest256),
     HarmonyHintsV2(HarmonyHintRequestV2),
     HarmonyHintsV2Half(HarmonyHintRequestV2Half),
+    HarmonyHintsV3(HarmonyHintRequestV3),
+    HarmonyHintsV3Half(HarmonyHintRequestV3Half),
     HarmonyBatchQuery(HarmonyBatchQuery),
     OramLookup(OramLookupRequest),
+    OramLookupV3(OramLookupRequestV3),
     /// Operator-signed identity announce. Body is empty — the server
     /// returns its cached, pre-encoded `pir_identity::AnnouncementBundle`
     /// in `Response::Announce`. Servers that lack the on-disk identity
@@ -499,6 +532,10 @@ pub struct DatabaseCatalogEntry {
     pub dpf_n_chunk: u8,
     /// Whether this database has per-bucket bin Merkle verification data.
     pub has_bucket_merkle: bool,
+    /// Database script-key schema: 2 = HASH160, 3 = SHA-256.
+    pub schema_version: u8,
+    pub script_hash_len: u8,
+    pub tag_size: u8,
     /// INDEX cuckoo master seed (read from the DB header). Delivered so
     /// the client computes placements with the server's actual seed
     /// rather than a hardcoded constant — required since the build-side
@@ -598,10 +635,12 @@ pub enum Response {
     DbProof(DatabaseProofBundle),
     DbProofV2(DatabaseProofBundle),
     Attest(AttestResult),
+    AttestV3(AttestV3Result),
     /// Server's reply to `Request::Handshake`. Carries the per-session
     /// X25519 ephemeral pubkey. After this exchange both sides have the
     /// same session key derived via `pir_channel`'s ECDH+HKDF.
     Handshake(HandshakeResult),
+    HandshakeV2(HandshakeV2Result),
     /// Server's reply to `Request::Announce`. Body is the raw bytes of
     /// `pir_identity::AnnouncementBundle::encode()` — the wire format
     /// is opaque to this enum so a future bundle version bump doesn't
@@ -614,6 +653,7 @@ pub enum Response {
     HarmonyInfo(ServerInfo),
     HarmonyBatchResult(HarmonyBatchResult),
     OramLookupResult(OramLookupResult),
+    OramLookupResultV3(OramLookupResult),
     /// Credits accepted: `gas_added` gas bought, `gas_balance` the
     /// connection's balance afterwards (negative only transiently, after an
     /// egress charge the balance did not cover).
@@ -652,6 +692,10 @@ impl Request {
                 payload.push(REQ_ATTEST);
                 payload.extend_from_slice(nonce);
             }
+            Request::AttestV3 { nonce } => {
+                payload.push(REQ_ATTEST_V3);
+                payload.extend_from_slice(nonce);
+            }
             Request::Handshake {
                 client_eph_pub,
                 nonce,
@@ -659,6 +703,20 @@ impl Request {
                 payload.push(REQ_HANDSHAKE);
                 payload.extend_from_slice(client_eph_pub);
                 payload.extend_from_slice(nonce);
+            }
+            Request::HandshakeV2 {
+                client_eph_pub,
+                client_eph_kem_ek,
+                ct_static,
+                nonce,
+            } => {
+                pq::encode_handshake_v2_request(
+                    &mut payload,
+                    client_eph_pub,
+                    client_eph_kem_ek,
+                    ct_static,
+                    nonce,
+                );
             }
             Request::IndexBatch(q) => {
                 payload.push(REQ_INDEX_BATCH);
@@ -703,12 +761,25 @@ impl Request {
                     payload.push(h.db_id);
                 }
             }
+            Request::HarmonyHints256(h) => {
+                pq::encode_harmony_hint_request_256(&mut payload, h);
+            }
+            Request::HarmonyHintsV3(h) => {
+                pq::encode_harmony_hint_request_v3(&mut payload, h);
+            }
+            Request::HarmonyHintsV3Half(h) => {
+                pq::encode_harmony_hint_request_v3_half(&mut payload, h);
+            }
             Request::HarmonyBatchQuery(q) => {
                 payload.push(REQ_HARMONY_BATCH_QUERY);
                 encode_harmony_batch_query(&mut payload, q);
             }
             Request::OramLookup(q) => {
                 payload.push(REQ_ORAM_LOOKUP);
+                encode_oram_lookup_request(&mut payload, q);
+            }
+            Request::OramLookupV3(q) => {
+                payload.push(REQ_ORAM_LOOKUP_V2);
                 encode_oram_lookup_request(&mut payload, q);
             }
             Request::Announce => {
@@ -771,6 +842,17 @@ impl Request {
                 nonce.copy_from_slice(&data[1..33]);
                 Ok(Request::Attest { nonce })
             }
+            REQ_ATTEST_V3 => {
+                if data.len() != 1 + 32 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "attest v3 request must carry a 32-byte nonce",
+                    ));
+                }
+                let mut nonce = [0u8; 32];
+                nonce.copy_from_slice(&data[1..33]);
+                Ok(Request::AttestV3 { nonce })
+            }
             REQ_HANDSHAKE => {
                 // Wire layout: [variant:1][client_eph_pub:32][nonce:32]
                 if data.len() < 1 + 32 + 32 {
@@ -788,6 +870,7 @@ impl Request {
                     nonce,
                 })
             }
+            REQ_HANDSHAKE_V2 => pq::decode_handshake_v2_request(&data[1..]),
             REQ_INDEX_BATCH => {
                 // INDEX groups must carry both cuckoo-position keys.
                 let q = decode_batch_query(&data[1..], pir_core::params::INDEX_CUCKOO_NUM_HASHES)?;
@@ -814,6 +897,18 @@ impl Request {
                 let h = decode_harmony_hint_request_v2_half(&data[1..])?;
                 Ok(Request::HarmonyHintsV2Half(h))
             }
+            REQ_HARMONY_HINTS_256 => {
+                let h = pq::decode_harmony_hint_request_256(&data[1..])?;
+                Ok(Request::HarmonyHints256(h))
+            }
+            REQ_HARMONY_HINTS_V3 => {
+                let h = pq::decode_harmony_hint_request_v3(&data[1..])?;
+                Ok(Request::HarmonyHintsV3(h))
+            }
+            REQ_HARMONY_HINTS_V3_HALF => {
+                let h = pq::decode_harmony_hint_request_v3_half(&data[1..])?;
+                Ok(Request::HarmonyHintsV3Half(h))
+            }
             REQ_HARMONY_BATCH_QUERY => {
                 let q = decode_harmony_batch_query(&data[1..])?;
                 Ok(Request::HarmonyBatchQuery(q))
@@ -821,6 +916,10 @@ impl Request {
             REQ_ORAM_LOOKUP => {
                 let q = decode_oram_lookup_request(&data[1..])?;
                 Ok(Request::OramLookup(q))
+            }
+            REQ_ORAM_LOOKUP_V2 => {
+                let q = decode_oram_lookup_request_v3(&data[1..])?;
+                Ok(Request::OramLookupV3(q))
             }
             REQ_ANNOUNCE => Ok(Request::Announce),
             REQ_CREDIT_PRESENT => {
@@ -905,9 +1004,16 @@ impl Response {
                 payload.push(RESP_ATTEST);
                 encode_attest_result(&mut payload, r);
             }
+            Response::AttestV3(r) => {
+                payload.push(RESP_ATTEST_V3);
+                pq::encode_attest_v3_result(&mut payload, r);
+            }
             Response::Handshake(r) => {
                 payload.push(RESP_HANDSHAKE);
                 payload.extend_from_slice(&r.server_eph_pub);
+            }
+            Response::HandshakeV2(r) => {
+                pq::encode_handshake_v2_result(&mut payload, r);
             }
             Response::Announce(bundle_bytes) => {
                 payload.push(RESP_ANNOUNCE);
@@ -950,6 +1056,10 @@ impl Response {
             }
             Response::OramLookupResult(r) => {
                 payload.push(RESP_ORAM_LOOKUP);
+                encode_oram_lookup_result(&mut payload, r);
+            }
+            Response::OramLookupResultV3(r) => {
+                payload.push(RESP_ORAM_LOOKUP_V2);
                 encode_oram_lookup_result(&mut payload, r);
             }
             Response::CreditOk {
@@ -1022,6 +1132,10 @@ impl Response {
                 let r = decode_attest_result(&data[1..])?;
                 Ok(Response::Attest(r))
             }
+            RESP_ATTEST_V3 => {
+                let r = pq::decode_attest_v3_result(&data[1..])?;
+                Ok(Response::AttestV3(r))
+            }
             RESP_HANDSHAKE => {
                 if data.len() < 1 + 32 {
                     return Err(io::Error::new(
@@ -1033,6 +1147,7 @@ impl Response {
                 server_eph_pub.copy_from_slice(&data[1..33]);
                 Ok(Response::Handshake(HandshakeResult { server_eph_pub }))
             }
+            RESP_HANDSHAKE_V2 => pq::decode_handshake_v2_result(&data[1..]),
             RESP_ANNOUNCE => {
                 if data.len() < 1 + 4 {
                     return Err(io::Error::new(
@@ -1127,6 +1242,10 @@ impl Response {
                 let r = decode_oram_lookup_result(&data[1..])?;
                 Ok(Response::OramLookupResult(r))
             }
+            RESP_ORAM_LOOKUP_V2 => {
+                let r = decode_oram_lookup_result(&data[1..])?;
+                Ok(Response::OramLookupResultV3(r))
+            }
             v => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unknown response variant: 0x{:02x}", v),
@@ -1135,14 +1254,20 @@ impl Response {
     }
 }
 
+mod pq;
+pub use pq::{
+    AttestV3Result, HandshakeV2Result, HarmonyHintRequest256, HarmonyHintRequestV3,
+    HarmonyHintRequestV3Half,
+};
+
 mod wire;
 use wire::{
     decode_anchor_ext, decode_attest_result, decode_batch_query, decode_batch_result,
     decode_db_catalog, decode_db_proof_bundle, decode_harmony_batch_result,
     decode_harmony_hint_request, decode_harmony_hint_request_v2,
-    decode_harmony_hint_request_v2_half, decode_oram_lookup_request, decode_oram_lookup_result,
-    encode_anchor_ext, encode_attest_result, encode_batch_query, encode_batch_result,
-    encode_db_catalog, encode_db_proof_bundle, encode_harmony_batch_result,
+    decode_harmony_hint_request_v2_half, decode_oram_lookup_request, decode_oram_lookup_request_v3,
+    decode_oram_lookup_result, encode_anchor_ext, encode_attest_result, encode_batch_query,
+    encode_batch_result, encode_db_catalog, encode_db_proof_bundle, encode_harmony_batch_result,
     encode_oram_lookup_request, encode_oram_lookup_result,
 };
 pub use wire::{

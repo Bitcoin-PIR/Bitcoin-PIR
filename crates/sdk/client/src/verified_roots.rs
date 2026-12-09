@@ -28,6 +28,7 @@ struct CatalogIdentity {
     chunk_master_seed: u64,
     anchor_kind: u8,
     anchor_bytes: Vec<u8>,
+    schema_version: u8,
 }
 
 impl VerifiedRootState {
@@ -96,6 +97,7 @@ fn catalog_identity(catalog: &DatabaseCatalog) -> Vec<CatalogIdentity> {
             chunk_master_seed: db.chunk_master_seed,
             anchor_kind: db.anchor_kind,
             anchor_bytes: db.anchor_bytes.clone(),
+            schema_version: db.schema_version(),
         })
         .collect()
 }

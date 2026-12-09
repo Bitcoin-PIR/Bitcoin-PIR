@@ -46,6 +46,10 @@
 use ed25519_dalek::SigningKey;
 use pir_core::merkle::Hash256;
 use pir_identity::{
+    hybrid::{
+        sign_channel_manifest_v2, AnnouncementBundleV2, ChannelManifestV2, HybridSigningKey,
+        IdentityCertV2, MLKEM768_EK_LEN,
+    },
     sign_channel_manifest, AnnouncementBundle, ChannelManifest, IdentityCert, IdentityError,
 };
 use std::fs;
@@ -212,13 +216,85 @@ pub fn build_announcement_bundle(
     })
 }
 
-/// Cheap derive-a-hash-from-a-string for the server_id mismatch
-/// Display message. Not cryptographic — diagnostic only.
+/// Derive a hex prefix from a string for server_id mismatch diagnostics.
 fn blake_from_str(s: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(s.as_bytes());
     h.finalize().into()
+}
+
+/// Hybrid V2 identity bundle held in memory at boot.
+#[derive(Debug)]
+pub struct ServerIdentityV2 {
+    pub encoded_bundle: Vec<u8>,
+    pub cert: IdentityCertV2,
+    pub manifest: ChannelManifestV2,
+}
+
+/// Load and verify an [`IdentityCertV2`] from disk.
+pub fn load_identity_cert_v2(path: &Path) -> Result<IdentityCertV2, IdentityLoadError> {
+    let bytes = fs::read(path).map_err(|e| IdentityLoadError::Io {
+        path: path.display().to_string(),
+        source: e,
+    })?;
+    let cert = IdentityCertV2::decode(&bytes).map_err(|e| IdentityLoadError::CertParse {
+        path: path.display().to_string(),
+        source: e,
+    })?;
+    cert.verify()
+        .map_err(IdentityLoadError::CertSignatureInvalid)?;
+    Ok(cert)
+}
+
+/// Build and sign a per-boot hybrid V2 [`AnnouncementBundleV2`] binding both
+/// `channel_pub` (X25519) and `channel_kem_ek` (ML-KEM-768).
+#[allow(clippy::too_many_arguments)]
+pub fn build_announcement_bundle_v2(
+    identity_key: &HybridSigningKey,
+    cert: IdentityCertV2,
+    server_id: &str,
+    channel_pub: [u8; 32],
+    channel_kem_ek: [u8; MLKEM768_EK_LEN],
+    binary_sha256: Hash256,
+    git_rev: &str,
+    manifest_roots: Vec<Hash256>,
+    issued_at: i64,
+) -> Result<ServerIdentityV2, IdentityLoadError> {
+    let vk = identity_key.verifying_key();
+    if vk != cert.identity_pubkey {
+        return Err(IdentityLoadError::PubkeyMismatch {
+            expected_from_key_file: vk.ed25519,
+            cert_says: cert.identity_pubkey.ed25519,
+        });
+    }
+    if cert.server_id != server_id {
+        return Err(IdentityLoadError::PubkeyMismatch {
+            expected_from_key_file: blake_from_str(server_id),
+            cert_says: blake_from_str(&cert.server_id),
+        });
+    }
+    let manifest = sign_channel_manifest_v2(
+        identity_key,
+        server_id,
+        channel_pub,
+        channel_kem_ek,
+        binary_sha256,
+        git_rev,
+        manifest_roots,
+        issued_at,
+    )
+    .map_err(IdentityLoadError::CertSignatureInvalid)?;
+    let bundle = AnnouncementBundleV2 {
+        cert: cert.clone(),
+        manifest: manifest.clone(),
+    };
+    let encoded_bundle = bundle.encode();
+    Ok(ServerIdentityV2 {
+        encoded_bundle,
+        cert,
+        manifest,
+    })
 }
 
 #[cfg(test)]

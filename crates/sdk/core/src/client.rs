@@ -12,7 +12,9 @@ use async_trait::async_trait;
 
 use crate::error::PirResult;
 use crate::sync::SyncPlan;
-use crate::types::{DatabaseCatalog, PirBackendType, QueryResult, ScriptHash, SyncResult};
+use crate::types::{
+    DatabaseCatalog, PirBackendType, QueryResult, ScriptHash, ScriptKey, SyncResult,
+};
 
 /// Client-side interface for PIR queries.
 ///
@@ -157,6 +159,30 @@ pub trait PirClient: Send + Sync {
     async fn query_batch(
         &mut self,
         script_hashes: &[ScriptHash],
+        db_id: u8,
+    ) -> PirResult<Vec<Option<QueryResult>>>;
+}
+
+/// Dual-schema counterpart to [`PirClient`]. Existing V2 callers keep the
+/// original trait; V3 callers use the same orchestration with typed keys.
+#[async_trait]
+pub trait DualSchemaPirClient: PirClient {
+    async fn sync_keys(
+        &mut self,
+        script_keys: &[ScriptKey],
+        last_height: Option<u32>,
+    ) -> PirResult<SyncResult>;
+
+    async fn sync_keys_with_plan(
+        &mut self,
+        script_keys: &[ScriptKey],
+        plan: &SyncPlan,
+        cached_results: Option<&[Option<QueryResult>]>,
+    ) -> PirResult<SyncResult>;
+
+    async fn query_keys(
+        &mut self,
+        script_keys: &[ScriptKey],
         db_id: u8,
     ) -> PirResult<Vec<Option<QueryResult>>>;
 }

@@ -20,6 +20,9 @@ impl HarmonyClient {
         let mut master_prp_key = [0u8; 16];
         getrandom::getrandom(&mut master_prp_key)
             .expect("OS entropy source unavailable for HarmonyPIR master PRP key");
+        let mut master_prp_key_256 = [0u8; 32];
+        getrandom::getrandom(&mut master_prp_key_256)
+            .expect("OS entropy source unavailable for HarmonyPIR AES-256 master PRP key");
 
         Self {
             hint_server_url: hint_server_url.to_string(),
@@ -31,6 +34,7 @@ impl HarmonyClient {
             catalog: None,
             prp_backend: PRP_HMR12,
             master_prp_key,
+            master_prp_key_256,
             loaded_db_id: None,
             index_groups: HashMap::new(),
             chunk_groups: HashMap::new(),
@@ -321,11 +325,21 @@ impl HarmonyClient {
     /// Resolve the on-disk cache path for `db_info` under the current
     /// `hint_cache_dir`. Returns `None` when no cache directory is
     /// configured.
+    pub(crate) fn cache_key_for(&self, db_info: &DatabaseInfo) -> hint_cache::CacheKey {
+        if self.is_256_backend() {
+            hint_cache::CacheKey::from_db_info_256(
+                self.master_prp_key_256,
+                self.prp_backend,
+                db_info,
+            )
+        } else {
+            hint_cache::CacheKey::from_db_info(self.master_prp_key, self.prp_backend, db_info)
+        }
+    }
+
     pub(crate) fn cache_path_for(&self, db_info: &DatabaseInfo) -> Option<PathBuf> {
         let dir = self.hint_cache_dir.as_ref()?;
-        let key =
-            hint_cache::CacheKey::from_db_info(self.master_prp_key, self.prp_backend, db_info);
-        Some(dir.join(key.filename()))
+        Some(dir.join(self.cache_key_for(db_info).filename()))
     }
 }
 
@@ -565,6 +579,117 @@ impl HarmonyClient {
         Ok(())
     }
 
+    /// Upgrade both HarmonyPIR connections using the 1-RTT hybrid X25519 +
+    /// ML-KEM-768 handshake (`REQ_HANDSHAKE_V2`), dropping secondary sockets.
+    pub async fn upgrade_to_secure_channel_v2(
+        &mut self,
+        hint_server_static_pub: [u8; 32],
+        hint_server_static_kem_ek: &[u8; crate::channel::MLKEM768_EK_LEN],
+        query_server_static_pub: [u8; 32],
+        query_server_static_kem_ek: &[u8; crate::channel::MLKEM768_EK_LEN],
+    ) -> PirResult<()> {
+        let mut x_h = [0u8; 32];
+        let mut k_h = [0u8; crate::channel::MLKEM768_SEED_LEN];
+        let mut e_h = [0u8; crate::channel::MLKEM768_ENCAP_RAND_LEN];
+        let mut n_h = [0u8; 32];
+        let mut x_q = [0u8; 32];
+        let mut k_q = [0u8; crate::channel::MLKEM768_SEED_LEN];
+        let mut e_q = [0u8; crate::channel::MLKEM768_ENCAP_RAND_LEN];
+        let mut n_q = [0u8; 32];
+        for buf in [
+            &mut x_h[..],
+            &mut k_h[..],
+            &mut e_h[..],
+            &mut n_h[..],
+            &mut x_q[..],
+            &mut k_q[..],
+            &mut e_q[..],
+            &mut n_q[..],
+        ] {
+            getrandom::getrandom(buf)
+                .map_err(|e| PirError::Protocol(format!("getrandom: {}", e)))?;
+        }
+        self.upgrade_to_secure_channel_v2_with_seeds(
+            hint_server_static_pub,
+            hint_server_static_kem_ek,
+            x_h,
+            k_h,
+            e_h,
+            n_h,
+            query_server_static_pub,
+            query_server_static_kem_ek,
+            x_q,
+            k_q,
+            e_q,
+            n_q,
+        )
+        .await
+    }
+
+    /// Binding-friendly hybrid upgrade for HarmonyPIR.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upgrade_to_secure_channel_v2_with_seeds(
+        &mut self,
+        hint_server_static_pub: [u8; 32],
+        hint_server_static_kem_ek: &[u8; crate::channel::MLKEM768_EK_LEN],
+        x25519_seed_hint: [u8; 32],
+        kem_seed_hint: [u8; crate::channel::MLKEM768_SEED_LEN],
+        static_encap_rand_hint: [u8; crate::channel::MLKEM768_ENCAP_RAND_LEN],
+        hs_nonce_hint: [u8; 32],
+        query_server_static_pub: [u8; 32],
+        query_server_static_kem_ek: &[u8; crate::channel::MLKEM768_EK_LEN],
+        x25519_seed_query: [u8; 32],
+        kem_seed_query: [u8; crate::channel::MLKEM768_SEED_LEN],
+        static_encap_rand_query: [u8; crate::channel::MLKEM768_ENCAP_RAND_LEN],
+        hs_nonce_query: [u8; 32],
+    ) -> PirResult<()> {
+        let raw_hint = self
+            .hint_conn
+            .take()
+            .ok_or_else(|| PirError::Protocol("upgrade: hint server not connected".into()))?;
+        let raw_query = match self.query_conn.take() {
+            Some(c) => c,
+            None => {
+                self.hint_conn = Some(raw_hint);
+                return Err(PirError::Protocol(
+                    "upgrade: query server not connected".into(),
+                ));
+            }
+        };
+
+        let wrapped_hint = crate::channel::establish_v2(
+            raw_hint,
+            hint_server_static_pub,
+            hint_server_static_kem_ek,
+            x25519_seed_hint,
+            kem_seed_hint,
+            static_encap_rand_hint,
+            hs_nonce_hint,
+        )
+        .await?;
+        let wrapped_query = crate::channel::establish_v2(
+            raw_query,
+            query_server_static_pub,
+            query_server_static_kem_ek,
+            x25519_seed_query,
+            kem_seed_query,
+            static_encap_rand_query,
+            hs_nonce_query,
+        )
+        .await?;
+
+        self.hint_conn = Some(Box::new(wrapped_hint));
+        self.query_conn = Some(Box::new(wrapped_query));
+
+        if let Some(mut c) = self.hint_conn_secondary.take() {
+            let _ = c.close().await;
+        }
+        if let Some(mut c) = self.query_conn_secondary.take() {
+            let _ = c.close().await;
+        }
+        Ok(())
+    }
+
     /// Register a callback that will be invoked on every
     /// [`ConnectionState`] transition (`Connecting` → `Connected` /
     /// `Disconnected`). Replaces any previously registered listener
@@ -638,6 +763,13 @@ impl HarmonyClient {
         self.invalidate_groups();
     }
 
+    /// Override the 32-byte AES-256 master PRP key for `PRP_HMR12_256` / `PRP_FASTPRP_256`.
+    pub fn set_master_key_256(&mut self, key: [u8; 32]) {
+        self.master_prp_key_256 = key;
+        self.master_prp_key.copy_from_slice(&key[..16]);
+        self.invalidate_groups();
+    }
+
     /// Return the effective master PRP key for browser hint persistence.
     ///
     /// Under the V2 hint protocol the server assigns a fresh key during
@@ -646,6 +778,23 @@ impl HarmonyClient {
     /// so a later client can restore the blob without a fingerprint mismatch.
     pub fn cache_master_key(&self) -> [u8; 16] {
         self.master_prp_key
+    }
+
+    /// Return the effective 32-byte master PRP key used when a 256-bit backend is active.
+    pub fn cache_master_key_256(&self) -> [u8; 32] {
+        self.master_prp_key_256
+    }
+
+    pub(crate) fn is_256_backend(&self) -> bool {
+        prp_backend_is_256(self.prp_backend)
+    }
+
+    pub(crate) fn active_master_prp_key(&self) -> &[u8] {
+        if self.is_256_backend() {
+            &self.master_prp_key_256
+        } else {
+            &self.master_prp_key
+        }
     }
 
     /// Return the effective PRP backend selected by V2 hint setup.

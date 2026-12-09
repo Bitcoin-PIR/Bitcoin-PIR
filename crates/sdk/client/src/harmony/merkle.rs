@@ -68,7 +68,7 @@ impl HarmonyClient {
 
         // Capture readonly state to avoid borrow-checker conflicts when
         // taking mutable borrows of the various self fields below.
-        let master_prp_key = self.master_prp_key;
+        let master_prp_key = self.active_master_prp_key().to_vec();
         let prp_backend = self.prp_backend;
         let db_id = db_info.db_id;
         let index_bins_total = db_info.index_bins;
@@ -209,7 +209,7 @@ impl HarmonyClient {
                         level_n as u32,
                         sib_w,
                         0,
-                        &self.master_prp_key,
+                        self.active_master_prp_key(),
                         // Matches server `compute_hints_for_group` for level 10+sl:
                         //   k_offset = (k_index + k_chunk) + sl * k_index
                         //   derived_key uses k_offset + group_id.
@@ -247,7 +247,7 @@ impl HarmonyClient {
                         level_n as u32,
                         sib_w,
                         0,
-                        &self.master_prp_key,
+                        self.active_master_prp_key(),
                         // Matches server `compute_hints_for_group` for level 20+sl:
                         //   k_offset = (k_index + k_chunk)
                         //            + index_sib_levels * k_index
@@ -565,6 +565,15 @@ impl HarmonyClient {
         script_hashes: &[ScriptHash],
         db_id: u8,
     ) -> PirResult<Vec<QueryResult>> {
+        self.query_keys_with_inspector(&v2_script_keys(script_hashes), db_id)
+            .await
+    }
+
+    pub async fn query_keys_with_inspector(
+        &mut self,
+        script_hashes: &[ScriptKey],
+        db_id: u8,
+    ) -> PirResult<Vec<QueryResult>> {
         if !self.is_connected() {
             return Err(PirError::NotConnected);
         }
@@ -579,7 +588,7 @@ impl HarmonyClient {
 
         let step = SyncStep::from_db_info(&db_info);
         let (results, traces) = self
-            .execute_step_traced(script_hashes, &step, &db_info)
+            .execute_step_traced_keys(script_hashes, &step, &db_info)
             .await?;
         Ok(results
             .into_iter()
@@ -659,12 +668,55 @@ impl HarmonyClient {
         run
     }
 
+    /// Dual-schema progress-aware sync, preserving the V2 observer contract.
+    pub async fn sync_keys_with_progress(
+        &mut self,
+        script_keys: &[ScriptKey],
+        last_height: Option<u32>,
+        progress: &dyn SyncProgress,
+    ) -> PirResult<SyncResult> {
+        let run = async {
+            require_fresh_sync(last_height)?;
+            if !self.is_connected() {
+                self.connect().await?;
+            }
+            let catalog = match &self.catalog {
+                Some(catalog) => catalog.clone(),
+                None => self.fetch_catalog().await?,
+            };
+            let plan = self.compute_sync_plan(&catalog, last_height)?;
+            self.run_sync_plan_keys(script_keys, &plan, None, progress)
+                .await
+        }
+        .await;
+        if let Err(error) = &run {
+            progress.on_error(error);
+        }
+        run
+    }
+
     /// Run `plan` on top of `cached_results` (see [`require_sync_base`]),
     /// firing `progress` per step. Shared by `sync`, `sync_with_plan` and
     /// [`sync_with_progress`](Self::sync_with_progress).
     pub(super) async fn run_sync_plan(
         &mut self,
         script_hashes: &[ScriptHash],
+        plan: &SyncPlan,
+        cached_results: Option<&[Option<QueryResult>]>,
+        progress: &dyn SyncProgress,
+    ) -> PirResult<SyncResult> {
+        self.run_sync_plan_keys(
+            &v2_script_keys(script_hashes),
+            plan,
+            cached_results,
+            progress,
+        )
+        .await
+    }
+
+    pub(super) async fn run_sync_plan_keys(
+        &mut self,
+        script_hashes: &[ScriptKey],
         plan: &SyncPlan,
         cached_results: Option<&[Option<QueryResult>]>,
         progress: &dyn SyncProgress,
@@ -715,7 +767,9 @@ impl HarmonyClient {
                 .ok_or(PirError::DatabaseNotFound(step.db_id))?
                 .clone();
 
-            let step_results = self.execute_step(script_hashes, step, &db_info).await?;
+            let step_results = self
+                .execute_step_keys(script_hashes, step, &db_info)
+                .await?;
             // Single coarse tick per step: `execute_step` reports no finer progress.
             progress.on_step_progress(step_idx, 1.0);
 

@@ -27,15 +27,17 @@ pub use circuit::{
     CircuitOram, TrustedBlockSource,
 };
 pub use direct::{
-    direct_index_candidate_bins, locate_packed_direct_item, read_verified_source,
-    CircuitDirectChunkReader, CircuitDirectIndexReader, DirectChunkBatchRead,
+    direct_index_candidate_bins, direct_index_candidate_bins_v3, locate_packed_direct_item,
+    read_verified_source, CircuitDirectChunkReader, CircuitDirectIndexReader, DirectChunkBatchRead,
     DirectChunkPackedBlockReader, DirectChunkRead, DirectIndexBatchLookup, DirectIndexLookup,
-    DirectIndexPackedBlockReader, DirectLevel, DirectOramDatasetBindingV1, DirectOramEstimate,
-    DirectOramSizing, DirectTableInfo, DirectTableMetadata, PackedDirectItemLocation,
-    DIRECT_CHUNKS_INPUT_FILE, DIRECT_CHUNK_RECORD_SIZE, DIRECT_INDEX_DEFAULT_HASH_FNS,
-    DIRECT_INDEX_DEFAULT_LOAD_FACTOR, DIRECT_INDEX_DEFAULT_SEED,
-    DIRECT_INDEX_DEFAULT_SLOTS_PER_BIN, DIRECT_INDEX_INPUT_FILE, DIRECT_INDEX_INPUT_RECORD_SIZE,
-    DIRECT_INDEX_SLOT_SIZE, DIRECT_ORAM_DATASET_BINDING_V1_DOMAIN, DIRECT_SCRIPT_HASH_SIZE,
+    DirectIndexPackedBlockReader, DirectLevel, DirectOramDatasetBindingV1,
+    DirectOramDatasetBindingV2, DirectOramEstimate, DirectOramSizing, DirectTableInfo,
+    DirectTableMetadata, PackedDirectItemLocation, DIRECT_CHUNKS_INPUT_FILE,
+    DIRECT_CHUNK_RECORD_SIZE, DIRECT_INDEX_DEFAULT_HASH_FNS, DIRECT_INDEX_DEFAULT_LOAD_FACTOR,
+    DIRECT_INDEX_DEFAULT_SEED, DIRECT_INDEX_DEFAULT_SLOTS_PER_BIN, DIRECT_INDEX_INPUT_FILE,
+    DIRECT_INDEX_INPUT_RECORD_SIZE, DIRECT_INDEX_INPUT_RECORD_V3_SIZE, DIRECT_INDEX_SLOT_SIZE,
+    DIRECT_INDEX_SLOT_V3_SIZE, DIRECT_ORAM_DATASET_BINDING_V1_DOMAIN,
+    DIRECT_ORAM_DATASET_BINDING_V2_DOMAIN, DIRECT_SCRIPT_HASH_SIZE, DIRECT_SCRIPT_HASH_V3_SIZE,
 };
 pub use embedded_tree::{
     EmbeddedTreePageStore, EmbeddedTreeState, EMBEDDED_TREE_AUTH_BYTES_PER_PAGE,

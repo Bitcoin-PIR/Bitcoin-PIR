@@ -44,20 +44,29 @@
 
 use rand_core::{OsRng, RngCore};
 use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroize;
 
 // Re-export the handshake types + frame magic so server code can drive
 // a per-connection handshake without depending on pir-channel directly.
-pub use pir_channel::{Direction, ServerHandshake, Session, ENCRYPTED_FRAME_MAGIC};
+pub use pir_channel::{
+    Direction, ServerHandshake, ServerHandshakeV2, ServerStaticKemKeypair, Session,
+    ENCRYPTED_FRAME_MAGIC, MLKEM768_CT_LEN, MLKEM768_EK_LEN, MLKEM768_ENCAP_RAND_LEN,
+    MLKEM768_SEED_LEN,
+};
 
-/// X25519 keypair the server uses for the inner encrypted channel.
+/// Hybrid channel keypair (X25519 + ML-KEM-768) the server uses for the inner
+/// encrypted channel.
 ///
-/// Generate one with [`Self::generate`] at process start and stash it
-/// in your server state. The public half goes into [`crate::table::ServerState::server_static_pub`]
-/// (and from there into REPORT_DATA + AttestResult); the secret half
-/// is consumed by per-session handshakes (Slice B — not yet wired).
+/// Generate one with [`Self::generate`] at process start and stash it in your
+/// server state. The X25519 public half goes into
+/// [`crate::table::ServerState::server_static_pub`] (and from there into
+/// REPORT_DATA + AttestResult); the ML-KEM-768 encapsulation key goes into
+/// [`crate::table::ServerState::server_static_kem_ek`] (bound into V3
+/// REPORT_DATA + AttestV3Result).
 pub struct ChannelKeypair {
     secret: StaticSecret,
     public: PublicKey,
+    mlkem_static: ServerStaticKemKeypair,
 }
 
 impl ChannelKeypair {
@@ -73,13 +82,29 @@ impl ChannelKeypair {
         let mut seed = [0u8; 32];
         OsRng.fill_bytes(&mut seed);
         let secret = StaticSecret::from(seed);
+        seed.zeroize();
         let public = PublicKey::from(&secret);
-        Self { secret, public }
+
+        let mut kem_seed = [0u8; MLKEM768_SEED_LEN];
+        OsRng.fill_bytes(&mut kem_seed);
+        let mlkem_static = ServerStaticKemKeypair::from_seed(kem_seed);
+        kem_seed.zeroize();
+
+        Self {
+            secret,
+            public,
+            mlkem_static,
+        }
     }
 
     /// Raw bytes of the X25519 public key (RFC 7748 §6.1, 32 bytes).
     pub fn public_bytes(&self) -> [u8; 32] {
         *self.public.as_bytes()
+    }
+
+    /// Raw bytes of the ML-KEM-768 encapsulation key (FIPS 203, 1184 bytes).
+    pub fn kem_encapsulation_key_bytes(&self) -> [u8; MLKEM768_EK_LEN] {
+        self.mlkem_static.encapsulation_key_bytes()
     }
 
     /// Borrow the secret half. The server uses this to construct a
@@ -98,7 +123,23 @@ impl ChannelKeypair {
     pub fn new_handshake(&self) -> ServerHandshake<'_> {
         let mut eph_seed = [0u8; 32];
         OsRng.fill_bytes(&mut eph_seed);
-        ServerHandshake::new(&self.secret, eph_seed)
+        let hs = ServerHandshake::new(&self.secret, eph_seed);
+        eph_seed.zeroize();
+        hs
+    }
+
+    /// Build a per-connection 1-RTT hybrid [`ServerHandshakeV2`] using both the
+    /// server's static X25519 + ML-KEM-768 keys and freshly minted ephemeral
+    /// X25519 + encapsulation randomness from `OsRng`.
+    pub fn new_handshake_v2(&self) -> ServerHandshakeV2<'_> {
+        let mut eph_seed = [0u8; 32];
+        let mut encap_rand = [0u8; MLKEM768_ENCAP_RAND_LEN];
+        OsRng.fill_bytes(&mut eph_seed);
+        OsRng.fill_bytes(&mut encap_rand);
+        let hs = ServerHandshakeV2::new(&self.secret, &self.mlkem_static, eph_seed, encap_rand);
+        eph_seed.zeroize();
+        encap_rand.zeroize();
+        hs
     }
 }
 

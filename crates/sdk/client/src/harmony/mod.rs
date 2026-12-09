@@ -41,30 +41,33 @@ pub(crate) use crate::merkle_verify::{
 };
 pub(crate) use crate::protocol::{
     decode_catalog, decode_error_response_message, encode_request, reject_error_response,
-    REQ_GET_DB_CATALOG, RESP_DB_CATALOG, RESP_ERROR,
+    v2_script_keys, validate_script_keys, REQ_GET_DB_CATALOG, RESP_DB_CATALOG, RESP_ERROR,
 };
 pub(crate) use crate::transport::PirTransport;
 pub(crate) use crate::verified_roots::VerifiedRootState;
 pub(crate) use async_trait::async_trait;
 pub(crate) use harmonypir::remote::{PrpBackend, RemoteClient as HarmonyGroup};
+#[cfg(test)]
+pub(crate) use pir_core::params::INDEX_SLOT_SIZE;
 pub(crate) use pir_core::params::{
     CHUNK_CUCKOO_NUM_HASHES, CHUNK_SLOTS_PER_BIN, CHUNK_SLOT_SIZE, INDEX_CUCKOO_NUM_HASHES,
-    INDEX_SLOTS_PER_BIN, INDEX_SLOT_SIZE, NUM_HASHES, TAG_SIZE,
+    INDEX_SLOTS_PER_BIN, NUM_HASHES,
 };
 #[cfg(test)]
 pub(crate) use pir_sdk::DatabaseKind;
 pub(crate) use pir_sdk::{
     compute_sync_plan, merge_delta_batch, require_fresh_sync, require_sync_base, BucketRef,
-    ConnectionState, DatabaseCatalog, DatabaseInfo, Instant, LeakageRecorder, NoProgress,
-    PirBackendType, PirClient, PirError, PirMetrics, PirResult, QueryResult, RoundKind,
-    RoundProfile, ScriptHash, StateListener, SyncPlan, SyncProgress, SyncResult, SyncStep,
-    UtxoEntry,
+    ConnectionState, DatabaseCatalog, DatabaseInfo, DualSchemaPirClient, Instant, LeakageRecorder,
+    NoProgress, PirBackendType, PirClient, PirError, PirMetrics, PirResult, QueryResult, RoundKind,
+    RoundProfile, ScriptHash, ScriptKey, StateListener, SyncPlan, SyncProgress, SyncResult,
+    SyncStep, UtxoEntry,
 };
 pub(crate) use std::collections::HashMap;
 pub(crate) use std::path::PathBuf;
 pub(crate) use std::sync::Arc;
 
 mod chunk;
+mod dual;
 mod hints;
 mod merkle;
 mod persist;
@@ -81,7 +84,7 @@ use traces::*;
 use wire::*;
 
 /// PRP backends used on the HarmonyPIR wire.
-pub use harmonypir::remote::{PRP_FASTPRP, PRP_HMR12};
+pub use harmonypir::remote::{PRP_FASTPRP, PRP_FASTPRP_256, PRP_HMR12, PRP_HMR12_256};
 // PRP_ALF (= 2) was removed 2026-05-12: ALF panicked on domain<65536
 // (sibling Merkle tables hit this), causing pir-vpsbg crash loops.
 
@@ -217,6 +220,7 @@ pub struct HarmonyClient {
     catalog: Option<DatabaseCatalog>,
     prp_backend: u8,
     master_prp_key: [u8; 16],
+    master_prp_key_256: [u8; 32],
     /// Groups are initialised lazily per db_id. When the id changes we
     /// drop existing groups and build a fresh set (hints are keyed on
     /// the db's cuckoo table).

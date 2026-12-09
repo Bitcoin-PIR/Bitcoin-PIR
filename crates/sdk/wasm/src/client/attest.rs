@@ -540,10 +540,10 @@ impl WasmDatabaseProof {
 
     #[wasm_bindgen(getter, js_name = proofVersion)]
     pub fn proof_version(&self) -> u8 {
-        if self.inner.onion_layout_v2.is_some() {
-            2
-        } else {
-            1
+        match self.inner.onion_layout_v2 {
+            Some(layout) if layout.index_slot_size == 23 => 3,
+            Some(_) => 2,
+            None => 1,
         }
     }
 

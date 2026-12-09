@@ -80,14 +80,16 @@ impl SeedContext for DeltaAnchor {
 /// Tag-prefix string for the v1 seed-derivation scheme. Bumping this
 /// breaks reproducibility of pre-existing builds — coordinate carefully.
 const TAG_PREFIX_V1: &[u8] = b"BitcoinPIR/seed/v1/";
+/// DB V3 seed domain prefix. V1 derivation remains unchanged for DB V2.
+const TAG_PREFIX_V2: &[u8] = b"BitcoinPIR/seed/v2/";
 
 /// BIP-340-style tagged hash: `SHA256(SHA256(tag) || SHA256(tag) || msg)`.
 ///
 /// The double-`SHA256(tag)` block is 32 fixed bytes, so the tag/msg
 /// boundary is unambiguous without length-prefixing.
-fn tagged_hash(domain: &str, ctx: &impl SeedContext) -> [u8; 32] {
+fn tagged_hash(domain: &str, ctx: &impl SeedContext, prefix: &[u8]) -> [u8; 32] {
     let mut tag_hasher = Sha256::new();
-    tag_hasher.update(TAG_PREFIX_V1);
+    tag_hasher.update(prefix);
     tag_hasher.update(domain.as_bytes());
     let tag_hash = tag_hasher.finalize();
 
@@ -103,15 +105,25 @@ fn tagged_hash(domain: &str, ctx: &impl SeedContext) -> [u8; 32] {
 /// `domain` selects the use the seed is for. Use the constants in the
 /// [`domain`] module rather than free-form strings.
 pub fn derive_seed_u64<C: SeedContext>(domain: &str, ctx: &C) -> u64 {
-    let bytes = tagged_hash(domain, ctx);
+    let bytes = tagged_hash(domain, ctx, TAG_PREFIX_V1);
     u64::from_le_bytes(bytes[..8].try_into().unwrap())
+}
+
+/// Derive a DB V3 64-bit seed using the V2 seed-domain prefix.
+pub fn derive_seed_u64_v3<C: SeedContext>(domain: &str, ctx: &C) -> u64 {
+    u64::from_le_bytes(derive_seed_32_v3(domain, ctx)[..8].try_into().unwrap())
 }
 
 /// Derive a full 32-byte seed from a chain context for a given domain.
 ///
 /// Use when 64 bits is insufficient (e.g., future FHE pre-randomization).
 pub fn derive_seed_32<C: SeedContext>(domain: &str, ctx: &C) -> [u8; 32] {
-    tagged_hash(domain, ctx)
+    tagged_hash(domain, ctx, TAG_PREFIX_V1)
+}
+
+/// Derive a full DB V3 seed using the V2 seed-domain prefix.
+pub fn derive_seed_32_v3<C: SeedContext>(domain: &str, ctx: &C) -> [u8; 32] {
+    tagged_hash(domain, ctx, TAG_PREFIX_V2)
 }
 
 /// Canonical domain identifiers for chain-derived seeds.
@@ -152,6 +164,15 @@ impl SnapshotSeeds {
             merkle_data_master: derive_seed_u64(domain::MERKLE_DATA_CUCKOO_MASTER, anchor),
         }
     }
+
+    pub fn derive_v3(anchor: &ChainAnchor) -> Self {
+        Self {
+            index_master: derive_seed_u64_v3(domain::INDEX_CUCKOO_MASTER, anchor),
+            chunk_master: derive_seed_u64_v3(domain::CHUNK_CUCKOO_MASTER, anchor),
+            index_tag: derive_seed_u64_v3(domain::INDEX_TAG_FINGERPRINT, anchor),
+            merkle_data_master: derive_seed_u64_v3(domain::MERKLE_DATA_CUCKOO_MASTER, anchor),
+        }
+    }
 }
 
 /// Full set of seeds derived from a delta anchor for the delta build.
@@ -168,6 +189,14 @@ impl DeltaSeeds {
             index_master: derive_seed_u64(domain::INDEX_CUCKOO_MASTER, anchor),
             chunk_master: derive_seed_u64(domain::CHUNK_CUCKOO_MASTER, anchor),
             index_tag: derive_seed_u64(domain::INDEX_TAG_FINGERPRINT, anchor),
+        }
+    }
+
+    pub fn derive_v3(anchor: &DeltaAnchor) -> Self {
+        Self {
+            index_master: derive_seed_u64_v3(domain::INDEX_CUCKOO_MASTER, anchor),
+            chunk_master: derive_seed_u64_v3(domain::CHUNK_CUCKOO_MASTER, anchor),
+            index_tag: derive_seed_u64_v3(domain::INDEX_TAG_FINGERPRINT, anchor),
         }
     }
 }
@@ -295,6 +324,29 @@ impl AnchorSeeds {
                 &ChainAnchor::from_bytes(&bytes)?,
             ))),
             DELTA_ANCHOR_BYTES => Ok(AnchorSeeds::Delta(DeltaSeeds::derive(
+                &DeltaAnchor::from_bytes(&bytes)?,
+            ))),
+            n => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "anchor file {} has unknown size {} (expected {} or {})",
+                    path.display(),
+                    n,
+                    CHAIN_ANCHOR_BYTES,
+                    DELTA_ANCHOR_BYTES
+                ),
+            )),
+        }
+    }
+
+    /// Load DB V3 chain-separated seeds from a snapshot or delta anchor file.
+    pub fn load_v3(path: &Path) -> io::Result<Self> {
+        let bytes = fs::read(path)?;
+        match bytes.len() {
+            CHAIN_ANCHOR_BYTES => Ok(AnchorSeeds::Snapshot(SnapshotSeeds::derive_v3(
+                &ChainAnchor::from_bytes(&bytes)?,
+            ))),
+            DELTA_ANCHOR_BYTES => Ok(AnchorSeeds::Delta(DeltaSeeds::derive_v3(
                 &DeltaAnchor::from_bytes(&bytes)?,
             ))),
             n => Err(io::Error::new(

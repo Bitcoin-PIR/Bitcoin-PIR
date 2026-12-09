@@ -48,6 +48,7 @@ fn catalog(kind: DatabaseKind) -> DatabaseCatalog {
             chunk_master_seed: 2,
             anchor_kind: 0,
             anchor_bytes: Vec::new(),
+            schema: pir_sdk::DbSchema::V2,
         }],
     }
 }

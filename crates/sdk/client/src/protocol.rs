@@ -13,7 +13,34 @@
 //! `decode_catalog`, and three separate off-by-one fixes had to be tracked
 //! whenever the catalog layout changed.
 
-use pir_sdk::{DatabaseCatalog, DatabaseInfo, DatabaseKind, PirError, PirResult};
+use pir_sdk::{
+    DatabaseCatalog, DatabaseInfo, DatabaseKind, DbSchema, PirError, PirResult, ScriptHash,
+    ScriptKey,
+};
+
+pub(crate) fn v2_script_keys(script_hashes: &[ScriptHash]) -> Vec<ScriptKey> {
+    script_hashes
+        .iter()
+        .copied()
+        .map(ScriptKey::Hash160)
+        .collect()
+}
+
+pub(crate) fn validate_script_keys(db: &DatabaseInfo, keys: &[ScriptKey]) -> PirResult<()> {
+    if let Some((index, _)) = keys
+        .iter()
+        .enumerate()
+        .find(|(_, key)| key.schema() != db.schema)
+    {
+        return Err(PirError::InvalidScriptHash(format!(
+            "script key {index} has schema {}, but DB {} uses schema {}",
+            keys[index].schema_version(),
+            db.db_id,
+            db.schema_version()
+        )));
+    }
+    Ok(())
+}
 
 // ─── Wire constants (mirror `runtime::protocol`) ────────────────────────────
 
@@ -179,6 +206,7 @@ pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
             chunk_master_seed: 0,
             anchor_kind: 0,
             anchor_bytes: Vec::new(),
+            schema: DbSchema::V2,
         });
     }
 
@@ -215,6 +243,27 @@ pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
             db.anchor_kind = kind;
             db.anchor_bytes = data[pos..pos + n].to_vec();
             pos += n;
+        }
+    }
+    const CATALOG_EXT_V2: u8 = 0x02;
+    if pos < data.len() && data[pos] == CATALOG_EXT_V2 {
+        pos += 1;
+        for db in databases.iter_mut() {
+            if pos + 3 > data.len() {
+                return Err(PirError::Decode(
+                    "truncated catalog schema extension".into(),
+                ));
+            }
+            db.schema = match (data[pos], data[pos + 1], data[pos + 2]) {
+                (2, 20, 8) => DbSchema::V2,
+                (3, 32, 16) => DbSchema::V3,
+                tuple => {
+                    return Err(PirError::Decode(format!(
+                        "invalid catalog schema tuple {tuple:?}"
+                    )));
+                }
+            };
+            pos += 3;
         }
     }
 

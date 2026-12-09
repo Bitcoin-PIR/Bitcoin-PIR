@@ -20,6 +20,7 @@ fn make_info(db_id: u8, has_bucket_merkle: bool) -> DatabaseInfo {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: pir_sdk::DbSchema::V2,
     }
 }
 

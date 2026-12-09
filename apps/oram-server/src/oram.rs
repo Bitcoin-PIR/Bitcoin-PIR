@@ -5,10 +5,10 @@ use crate::unsafe_oram_detail;
 use bitcoinpir_oram::{
     circuit_meta_page_bytes, circuit_payload_page_bytes, AeadPageStore, CircuitDirectChunkReader,
     CircuitDirectIndexReader, CircuitOram, CircuitOramState, CircuitStoreAuthLayout,
-    CircuitStoreAuthState, DirectLevel, DirectOramDatasetBindingV1, DirectTableMetadata,
-    EmbeddedTreePageStore, FilePageStore, FrontCachedPageStore, OramParams, PageStore,
-    PathPageStore, Result as OramResult, TieredMerklePageStore, TieredMerkleState, AEAD_OVERHEAD,
-    DIRECT_CHUNK_RECORD_SIZE, EMBEDDED_TREE_AUTH_BYTES_PER_PAGE,
+    CircuitStoreAuthState, DirectLevel, DirectOramDatasetBindingV1, DirectOramDatasetBindingV2,
+    DirectTableMetadata, EmbeddedTreePageStore, FilePageStore, FrontCachedPageStore, OramParams,
+    PageStore, PathPageStore, Result as OramResult, TieredMerklePageStore, TieredMerkleState,
+    AEAD_OVERHEAD, DIRECT_CHUNK_RECORD_SIZE, EMBEDDED_TREE_AUTH_BYTES_PER_PAGE,
 };
 use pir_server_common::unsafe_debug_log;
 
@@ -214,9 +214,9 @@ impl DirectOramTables {
         })
     }
 
-    pub(crate) fn lookup_batch(
+    pub(crate) fn lookup_batch<const N: usize>(
         &self,
-        script_hashes: &[[u8; pir_core::params::SCRIPT_HASH_SIZE]],
+        script_hashes: &[[u8; N]],
         slot_present: &[bool],
     ) -> Result<Vec<DirectNativeLookupResult>, String> {
         direct_native_lookup_slots(self, script_hashes, slot_present)
@@ -236,6 +236,48 @@ impl DirectOramTables {
             })?
             .validate()
             .map_err(|error| error.to_string())?;
+        if database.index.schema_version == 3 {
+            let expected = DirectOramDatasetBindingV2 {
+                server_db_manifest_sha256: manifest_root,
+                index_sha256: direct.index_sha256,
+                index_bytes: direct.index_bytes,
+                index_records: direct.index_records,
+                chunk_sha256: direct.chunk_sha256,
+                chunk_bytes: direct.chunk_bytes,
+                chunk_records: direct.chunk_records,
+                index_slots_per_bin: direct.index_slots_per_bin,
+                index_hash_fns: direct.index_hash_fns,
+                index_load_factor_ppb: direct.index_load_factor_ppb,
+                index_seed: direct.index_seed,
+                script_hash_len: 32,
+            };
+            expected.validate().map_err(|error| error.to_string())?;
+            let index = *self
+                .index
+                .metadata
+                .require_dataset_binding_v2()
+                .map_err(|error| error.to_string())?;
+            let chunk = *self
+                .chunk
+                .metadata
+                .require_dataset_binding_v2()
+                .map_err(|error| error.to_string())?;
+            if index != chunk {
+                return Err(
+                    "Direct ORAM INDEX and CHUNK metadata have different dataset bindings".into(),
+                );
+            }
+            if index != expected || index.digest() != expected.digest() {
+                return Err(format!(
+                    "Direct ORAM metadata does not match verified DB manifest V2 binding {}",
+                    hex::encode(expected.digest())
+                ));
+            }
+            return Ok(());
+        }
+        if database.index.schema_version != 2 {
+            return Err("unsupported Direct ORAM database schema".into());
+        }
         let expected = DirectOramDatasetBindingV1 {
             server_db_manifest_sha256: manifest_root,
             index_sha256: direct.index_sha256,
@@ -348,10 +390,10 @@ impl DirectOramIndexTable {
         })
     }
 
-    pub(crate) fn lookup_many(
+    pub(crate) fn lookup_many<const N: usize>(
         &self,
-        script_hashes: &[[u8; pir_core::params::SCRIPT_HASH_SIZE]],
-    ) -> Result<Vec<bitcoinpir_oram::DirectIndexLookup>, String> {
+        script_hashes: &[[u8; N]],
+    ) -> Result<Vec<bitcoinpir_oram::DirectIndexLookup<N>>, String> {
         if script_hashes.is_empty() {
             return Ok(Vec::new());
         }
@@ -770,9 +812,9 @@ pub(crate) fn direct_native_lookup_batch(
     tables.lookup_batch(script_hashes, &slot_present)
 }
 
-pub(crate) fn direct_native_lookup_slots(
+pub(crate) fn direct_native_lookup_slots<const N: usize>(
     tables: &DirectOramTables,
-    script_hashes: &[[u8; pir_core::params::SCRIPT_HASH_SIZE]],
+    script_hashes: &[[u8; N]],
     slot_present: &[bool],
 ) -> Result<Vec<DirectNativeLookupResult>, String> {
     let _transaction = tables.request_transaction.lock().map_err(|_| {

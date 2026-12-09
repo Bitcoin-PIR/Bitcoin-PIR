@@ -22,8 +22,9 @@ use std::sync::OnceLock;
 
 /// Re-export for callers building REPORT_DATA without a `pir_core` import.
 pub use pir_core::attest::{
-    build_report_data, combine_manifest_roots, extract_report_data, REPORT_DATA_DOMAIN_TAG,
-    SEV_SNP_REPORT_DATA_LEN, SEV_SNP_REPORT_DATA_OFFSET,
+    build_report_data, build_report_data_v3, combine_manifest_roots, extract_report_data,
+    MLKEM768_EK_LEN, REPORT_DATA_DOMAIN_TAG, REPORT_DATA_V3_DOMAIN_TAG, SEV_SNP_REPORT_DATA_LEN,
+    SEV_SNP_REPORT_DATA_OFFSET,
 };
 
 /// Git commit (with `-dirty` suffix if the working tree had local

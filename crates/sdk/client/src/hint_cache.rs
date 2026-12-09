@@ -53,6 +53,7 @@ pub const MAGIC: [u8; 4] = *b"PSH1";
 
 /// Blob layout version inside the `PSH1` family.
 pub const FORMAT_VERSION: u16 = 1;
+const FORMAT_VERSION_V3: u16 = 2;
 
 /// Schema description hashed into each cache blob.
 ///
@@ -85,6 +86,9 @@ fn compute_schema_hash() -> [u8; 32] {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheKey {
     pub master_prp_key: [u8; 16],
+    /// Trailing 16 bytes of a 32-byte AES-256 master PRP key when a 256-bit
+    /// backend (`PRP_HMR12_256` / `PRP_FASTPRP_256`) is active.
+    pub master_prp_key_ext: Option<[u8; 16]>,
     pub prp_backend: u8,
     pub db_id: u8,
     pub height: u32,
@@ -99,6 +103,7 @@ pub struct CacheKey {
     /// (e.g. a reorg producing a different block hash at the same height).
     pub index_master_seed: u64,
     pub chunk_master_seed: u64,
+    pub schema_version: u8,
 }
 
 impl CacheKey {
@@ -111,6 +116,7 @@ impl CacheKey {
     pub fn from_db_info(master_prp_key: [u8; 16], prp_backend: u8, db_info: &DatabaseInfo) -> Self {
         Self {
             master_prp_key,
+            master_prp_key_ext: None,
             prp_backend,
             db_id: db_info.db_id,
             height: db_info.height,
@@ -121,6 +127,34 @@ impl CacheKey {
             chunk_k: db_info.chunk_k,
             index_master_seed: db_info.index_master_seed,
             chunk_master_seed: db_info.chunk_master_seed,
+            schema_version: db_info.schema_version(),
+        }
+    }
+
+    /// Build a cache key from a 32-byte AES-256 master PRP key + [`DatabaseInfo`].
+    pub fn from_db_info_256(
+        master_prp_key: [u8; 32],
+        prp_backend: u8,
+        db_info: &DatabaseInfo,
+    ) -> Self {
+        let mut head = [0u8; 16];
+        let mut ext = [0u8; 16];
+        head.copy_from_slice(&master_prp_key[..16]);
+        ext.copy_from_slice(&master_prp_key[16..]);
+        Self {
+            master_prp_key: head,
+            master_prp_key_ext: Some(ext),
+            prp_backend,
+            db_id: db_info.db_id,
+            height: db_info.height,
+            index_bins: db_info.index_bins,
+            chunk_bins: db_info.chunk_bins,
+            tag_seed: db_info.tag_seed,
+            index_k: db_info.index_k,
+            chunk_k: db_info.chunk_k,
+            index_master_seed: db_info.index_master_seed,
+            chunk_master_seed: db_info.chunk_master_seed,
+            schema_version: db_info.schema_version(),
         }
     }
 
@@ -133,9 +167,13 @@ impl CacheKey {
     /// against rotations of the master key, PRP backend, or snapshot
     /// shape.
     pub fn fingerprint(&self) -> [u8; 16] {
-        let mut buf = Vec::with_capacity(64);
+        let mut buf = Vec::with_capacity(88);
         buf.extend_from_slice(b"pir-sdk hint cache v2 fingerprint");
         buf.extend_from_slice(&self.master_prp_key);
+        if let Some(ext) = self.master_prp_key_ext {
+            buf.extend_from_slice(b"aes256");
+            buf.extend_from_slice(&ext);
+        }
         buf.push(self.prp_backend);
         buf.push(self.db_id);
         buf.extend_from_slice(&self.height.to_le_bytes());
@@ -146,6 +184,9 @@ impl CacheKey {
         buf.push(self.chunk_k);
         buf.extend_from_slice(&self.index_master_seed.to_le_bytes());
         buf.extend_from_slice(&self.chunk_master_seed.to_le_bytes());
+        if self.schema_version >= 3 {
+            buf.extend_from_slice(&[self.schema_version, 32, 16]);
+        }
         let full = pir_core::merkle::sha256(&buf);
         let mut out = [0u8; 16];
         out.copy_from_slice(&full[..16]);
@@ -220,7 +261,12 @@ pub fn encode_hints(key: &CacheKey, bundle: &HintBundle) -> Vec<u8> {
 
     // Header.
     buf.extend_from_slice(&MAGIC);
-    buf.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    let format_version = if key.schema_version >= 3 {
+        FORMAT_VERSION_V3
+    } else {
+        FORMAT_VERSION
+    };
+    buf.extend_from_slice(&format_version.to_le_bytes());
     buf.extend_from_slice(&schema_hash);
     buf.extend_from_slice(&fp);
     buf.push(key.prp_backend);
@@ -233,6 +279,9 @@ pub fn encode_hints(key: &CacheKey, bundle: &HintBundle) -> Vec<u8> {
     buf.push(key.chunk_k);
     buf.extend_from_slice(&key.index_master_seed.to_le_bytes());
     buf.extend_from_slice(&key.chunk_master_seed.to_le_bytes());
+    if key.schema_version >= 3 {
+        buf.extend_from_slice(&[key.schema_version, 32, 16]);
+    }
 
     // Main INDEX groups, sorted by group_id for deterministic output.
     let mut idx_ids: Vec<u8> = bundle.main_index.keys().copied().collect();
@@ -341,10 +390,9 @@ pub fn decode_hints(
 
     let fmt_ver = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap());
     pos += 2;
-    if fmt_ver != FORMAT_VERSION {
+    if !matches!(fmt_ver, FORMAT_VERSION | FORMAT_VERSION_V3) {
         return Err(PirError::Decode(format!(
-            "hint cache: format version {} != {}",
-            fmt_ver, FORMAT_VERSION
+            "hint cache: unsupported format version {fmt_ver}"
         )));
     }
 
@@ -390,10 +438,22 @@ pub fn decode_hints(
     pos += 8;
     let chunk_master_seed = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
     pos += 8;
+    let schema_version = if fmt_ver == FORMAT_VERSION {
+        2
+    } else {
+        if pos + 3 > data.len() || data[pos..pos + 3] != [3, 32, 16] {
+            return Err(PirError::Decode(
+                "hint cache: invalid V3 schema extension".into(),
+            ));
+        }
+        pos += 3;
+        3
+    };
 
     // The master key is not on disk (security); callers re-attach.
     let key = CacheKey {
         master_prp_key: [0u8; 16],
+        master_prp_key_ext: None,
         prp_backend,
         db_id,
         height,
@@ -404,6 +464,7 @@ pub fn decode_hints(
         chunk_k,
         index_master_seed,
         chunk_master_seed,
+        schema_version,
     };
 
     // Per-group records: 1 byte id + 4 byte len + bytes (sibling records

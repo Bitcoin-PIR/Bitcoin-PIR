@@ -511,7 +511,10 @@ pub(in crate::protocol) fn decode_harmony_batch_result(
 
 // ─── TEE ORAM encoding helpers ─────────────────────────────────────────────
 
-pub(in crate::protocol) fn encode_oram_lookup_request(buf: &mut Vec<u8>, q: &OramLookupRequest) {
+pub(in crate::protocol) fn encode_oram_lookup_request<const N: usize>(
+    buf: &mut Vec<u8>,
+    q: &OramLookupRequestT<N>,
+) {
     debug_assert!(q.script_hashes.len() <= u16::MAX as usize);
     buf.push(q.db_id);
     if q.all_slots_present() {
@@ -532,6 +535,16 @@ pub(in crate::protocol) fn encode_oram_lookup_request(buf: &mut Vec<u8>, q: &Ora
 pub(in crate::protocol) fn decode_oram_lookup_request(
     data: &[u8],
 ) -> io::Result<OramLookupRequest> {
+    decode_oram_lookup_request_t(data)
+}
+
+pub(in crate::protocol) fn decode_oram_lookup_request_v3(
+    data: &[u8],
+) -> io::Result<OramLookupRequestV3> {
+    decode_oram_lookup_request_t(data)
+}
+
+fn decode_oram_lookup_request_t<const N: usize>(data: &[u8]) -> io::Result<OramLookupRequestT<N>> {
     if data.len() < 3 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -581,21 +594,27 @@ pub(in crate::protocol) fn decode_oram_lookup_request(
             ),
         ));
     }
-    let expected = pos + count * pir_core::params::SCRIPT_HASH_SIZE;
+    let expected = pos + count * N;
     if data.len() < expected {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "truncated ORAM scripthash list",
         ));
     }
+    if data.len() > expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "trailing bytes after ORAM scripthash list",
+        ));
+    }
     let mut script_hashes = Vec::with_capacity(count);
     for _ in 0..count {
-        let mut sh = [0u8; pir_core::params::SCRIPT_HASH_SIZE];
-        sh.copy_from_slice(&data[pos..pos + pir_core::params::SCRIPT_HASH_SIZE]);
+        let mut sh = [0u8; N];
+        sh.copy_from_slice(&data[pos..pos + N]);
         script_hashes.push(sh);
-        pos += pir_core::params::SCRIPT_HASH_SIZE;
+        pos += N;
     }
-    Ok(OramLookupRequest {
+    Ok(OramLookupRequestT {
         db_id,
         script_hashes,
         slot_present,
@@ -678,6 +697,8 @@ pub(in crate::protocol) fn decode_oram_lookup_result(data: &[u8]) -> io::Result<
 /// the entries and stops; one that does sees this byte and reads the
 /// per-entry master seeds + chain anchors.
 pub(in crate::protocol) const CATALOG_EXT_V1: u8 = 0x01;
+/// Trailing per-DB script-key schema tuples; emitted only when V3 is present.
+pub(in crate::protocol) const CATALOG_EXT_V2: u8 = 0x02;
 
 /// Anchor-kind discriminator inside the ext section.
 pub(in crate::protocol) const ANCHOR_KIND_NONE: u8 = 0;
@@ -721,6 +742,12 @@ pub(in crate::protocol) fn encode_db_catalog(buf: &mut Vec<u8>, cat: &DatabaseCa
         buf.extend_from_slice(&entry.index_master_seed.to_le_bytes());
         buf.extend_from_slice(&entry.chunk_master_seed.to_le_bytes());
         encode_anchor_ext(buf, &entry.anchor);
+    }
+    if cat.databases.iter().any(|entry| entry.schema_version >= 3) {
+        buf.push(CATALOG_EXT_V2);
+        for entry in &cat.databases {
+            buf.extend_from_slice(&[entry.schema_version, entry.script_hash_len, entry.tag_size]);
+        }
     }
 }
 
@@ -803,6 +830,9 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
             dpf_n_index,
             dpf_n_chunk,
             has_bucket_merkle,
+            schema_version: 2,
+            script_hash_len: 20,
+            tag_size: 8,
             // Filled from the trailing ext section below (defaults for a
             // legacy server that doesn't emit it).
             index_master_seed: 0,
@@ -829,6 +859,32 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
             let anchor_kind = data[pos];
             pos += 1;
             entry.anchor = decode_anchor_ext(anchor_kind, data, &mut pos)?;
+        }
+    }
+    if pos < data.len() && data[pos] == CATALOG_EXT_V2 {
+        pos += 1;
+        for entry in databases.iter_mut() {
+            if pos + 3 > data.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated catalog schema extension",
+                ));
+            }
+            let tuple = (data[pos], data[pos + 1], data[pos + 2]);
+            pos += 3;
+            match tuple {
+                (2, 20, 8) | (3, 32, 16) => {
+                    entry.schema_version = tuple.0;
+                    entry.script_hash_len = tuple.1;
+                    entry.tag_size = tuple.2;
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("invalid catalog schema tuple {tuple:?}"),
+                    ));
+                }
+            }
         }
     }
     Ok(DatabaseCatalog { databases })
@@ -954,32 +1010,51 @@ pub(in crate::protocol) fn decode_anchor_ext(
 
 // ─── Attestation encoding helpers ──────────────────────────────────────────
 
-pub(in crate::protocol) fn encode_attest_result(buf: &mut Vec<u8>, r: &AttestResult) {
-    buf.extend_from_slice(&(r.sev_snp_report.len() as u32).to_le_bytes());
-    buf.extend_from_slice(&r.sev_snp_report);
+pub(in crate::protocol) fn encode_attest_head(
+    buf: &mut Vec<u8>,
+    sev_snp_report: &[u8],
+    manifest_roots: &[[u8; 32]],
+    binary_sha256: &[u8; 32],
+    server_static_pub: &[u8; 32],
+) {
+    buf.extend_from_slice(&(sev_snp_report.len() as u32).to_le_bytes());
+    buf.extend_from_slice(sev_snp_report);
     // Manifest-roots count fits in u8 because db_id is u8 (≤255 DBs).
-    let n = r.manifest_roots.len();
+    let n = manifest_roots.len();
     debug_assert!(n <= u8::MAX as usize, "too many manifest roots");
     buf.push(n as u8);
-    for root in &r.manifest_roots {
+    for root in manifest_roots {
         buf.extend_from_slice(root);
     }
-    buf.extend_from_slice(&r.binary_sha256);
-    // V2 wire layout: server_static_pub immediately after binary_sha256.
-    // Bumped together with REPORT_DATA's BPIR-ATTEST-V2 tag.
-    buf.extend_from_slice(&r.server_static_pub);
-    let git_bytes = r.git_rev.as_bytes();
+    buf.extend_from_slice(binary_sha256);
+    buf.extend_from_slice(server_static_pub);
+}
+
+pub(in crate::protocol) fn encode_attest_tail(
+    buf: &mut Vec<u8>,
+    git_rev: &str,
+    ark_pem: &[u8],
+    ask_pem: &[u8],
+    vcek_pem: &[u8],
+) {
+    let git_bytes = git_rev.as_bytes();
     debug_assert!(git_bytes.len() <= u16::MAX as usize, "git_rev too long");
     buf.extend_from_slice(&(git_bytes.len() as u16).to_le_bytes());
     buf.extend_from_slice(git_bytes);
-    // V3 cert chain extension: ARK + ASK + VCEK PEMs. Each prefixed
-    // with a u32 LE length (PEMs are ~2 KB each — well below 2 GiB).
-    // Empty if the operator hasn't loaded the cert chain on the
-    // server; the verifier falls back to V2-binding-only mode in
-    // that case.
-    encode_lp_bytes_u32(buf, &r.ark_pem);
-    encode_lp_bytes_u32(buf, &r.ask_pem);
-    encode_lp_bytes_u32(buf, &r.vcek_pem);
+    encode_lp_bytes_u32(buf, ark_pem);
+    encode_lp_bytes_u32(buf, ask_pem);
+    encode_lp_bytes_u32(buf, vcek_pem);
+}
+
+pub(in crate::protocol) fn encode_attest_result(buf: &mut Vec<u8>, r: &AttestResult) {
+    encode_attest_head(
+        buf,
+        &r.sev_snp_report,
+        &r.manifest_roots,
+        &r.binary_sha256,
+        &r.server_static_pub,
+    );
+    encode_attest_tail(buf, &r.git_rev, &r.ark_pem, &r.ask_pem, &r.vcek_pem);
 }
 
 /// Length-prefixed bytes write helper (u32 LE length + body), for binary
@@ -989,34 +1064,36 @@ pub(in crate::protocol) fn encode_lp_bytes_u32(buf: &mut Vec<u8>, body: &[u8]) {
     buf.extend_from_slice(body);
 }
 
-pub(in crate::protocol) fn decode_attest_result(data: &[u8]) -> io::Result<AttestResult> {
-    let mut pos = 0;
-    if data.len() < 4 {
+pub(in crate::protocol) fn decode_attest_head(
+    data: &[u8],
+    pos: &mut usize,
+) -> io::Result<(Vec<u8>, Vec<[u8; 32]>, [u8; 32], [u8; 32])> {
+    if data.len() - *pos < 4 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "attest result missing sev_report length",
         ));
     }
-    let sev_len = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
-    pos += 4;
-    if pos + sev_len > data.len() {
+    let sev_len = u32::from_le_bytes(data[*pos..*pos + 4].try_into().unwrap()) as usize;
+    *pos += 4;
+    if *pos + sev_len > data.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "truncated sev_snp_report",
         ));
     }
-    let sev_snp_report = data[pos..pos + sev_len].to_vec();
-    pos += sev_len;
+    let sev_snp_report = data[*pos..*pos + sev_len].to_vec();
+    *pos += sev_len;
 
-    if pos >= data.len() {
+    if *pos >= data.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "attest result missing manifest count",
         ));
     }
-    let n_roots = data[pos] as usize;
-    pos += 1;
-    if pos + n_roots * 32 > data.len() {
+    let n_roots = data[*pos] as usize;
+    *pos += 1;
+    if *pos + n_roots * 32 > data.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "truncated manifest roots",
@@ -1025,58 +1102,75 @@ pub(in crate::protocol) fn decode_attest_result(data: &[u8]) -> io::Result<Attes
     let mut manifest_roots = Vec::with_capacity(n_roots);
     for _ in 0..n_roots {
         let mut root = [0u8; 32];
-        root.copy_from_slice(&data[pos..pos + 32]);
+        root.copy_from_slice(&data[*pos..*pos + 32]);
         manifest_roots.push(root);
-        pos += 32;
+        *pos += 32;
     }
 
-    if pos + 32 > data.len() {
+    if *pos + 32 > data.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "truncated binary_sha256",
         ));
     }
     let mut binary_sha256 = [0u8; 32];
-    binary_sha256.copy_from_slice(&data[pos..pos + 32]);
-    pos += 32;
+    binary_sha256.copy_from_slice(&data[*pos..*pos + 32]);
+    *pos += 32;
 
-    // V2 wire layout: server_static_pub right after binary_sha256.
-    if pos + 32 > data.len() {
+    if *pos + 32 > data.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "truncated server_static_pub (V2 wire layout)",
+            "truncated server_static_pub",
         ));
     }
     let mut server_static_pub = [0u8; 32];
-    server_static_pub.copy_from_slice(&data[pos..pos + 32]);
-    pos += 32;
+    server_static_pub.copy_from_slice(&data[*pos..*pos + 32]);
+    *pos += 32;
 
-    if pos + 2 > data.len() {
+    Ok((
+        sev_snp_report,
+        manifest_roots,
+        binary_sha256,
+        server_static_pub,
+    ))
+}
+
+pub(in crate::protocol) fn decode_attest_tail(
+    data: &[u8],
+    pos: &mut usize,
+) -> io::Result<(String, Vec<u8>, Vec<u8>, Vec<u8>)> {
+    if *pos + 2 > data.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "truncated git_rev length",
         ));
     }
-    let git_len = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap()) as usize;
-    pos += 2;
-    if pos + git_len > data.len() {
+    let git_len = u16::from_le_bytes(data[*pos..*pos + 2].try_into().unwrap()) as usize;
+    *pos += 2;
+    if *pos + git_len > data.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "truncated git_rev bytes",
         ));
     }
-    let git_rev = String::from_utf8_lossy(&data[pos..pos + git_len]).to_string();
-    pos += git_len;
+    let git_rev = String::from_utf8_lossy(&data[*pos..*pos + git_len]).to_string();
+    *pos += git_len;
 
-    // V3 cert chain extension. Trailing empty for back-compat with
-    // V2-only servers (which stop emitting after git_rev — those
-    // verifiers fall back to V2-binding-only mode).
-    let ark_pem = decode_lp_bytes_u32_or_empty(data, &mut pos)
+    let ark_pem = decode_lp_bytes_u32_or_empty(data, pos)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("ark_pem: {}", e)))?;
-    let ask_pem = decode_lp_bytes_u32_or_empty(data, &mut pos)
+    let ask_pem = decode_lp_bytes_u32_or_empty(data, pos)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("ask_pem: {}", e)))?;
-    let vcek_pem = decode_lp_bytes_u32_or_empty(data, &mut pos)
+    let vcek_pem = decode_lp_bytes_u32_or_empty(data, pos)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("vcek_pem: {}", e)))?;
+
+    Ok((git_rev, ark_pem, ask_pem, vcek_pem))
+}
+
+pub(in crate::protocol) fn decode_attest_result(data: &[u8]) -> io::Result<AttestResult> {
+    let mut pos = 0;
+    let (sev_snp_report, manifest_roots, binary_sha256, server_static_pub) =
+        decode_attest_head(data, &mut pos)?;
+    let (git_rev, ark_pem, ask_pem, vcek_pem) = decode_attest_tail(data, &mut pos)?;
 
     Ok(AttestResult {
         sev_snp_report,

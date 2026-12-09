@@ -102,8 +102,12 @@ pub fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(MeteredOp, u
         | REQ_HARMONY_HINTS
         | REQ_HARMONY_HINTS_V2
         | REQ_HARMONY_HINTS_V2_HALF
+        | REQ_HARMONY_HINTS_V3
+        | REQ_HARMONY_HINTS_V3_HALF
+        | REQ_HARMONY_HINTS_256
         | REQ_HARMONY_BATCH_QUERY
-        | REQ_ORAM_LOOKUP => match Request::decode(payload).ok()? {
+        | REQ_ORAM_LOOKUP
+        | REQ_ORAM_LOOKUP_V2 => match Request::decode(payload).ok()? {
             Request::IndexBatch(q) => Some((MeteredOp::DpfIndexRound, q.db_id)),
             Request::ChunkBatch(q) => Some((MeteredOp::DpfChunkRound, q.db_id)),
             Request::BucketMerkleSibBatch(q) => {
@@ -113,8 +117,13 @@ pub fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(MeteredOp, u
             Request::HarmonyHints(h) => {
                 Some((MeteredOp::HarmonyHintSet { level: h.level }, h.db_id))
             }
+            Request::HarmonyHints256(h) => {
+                Some((MeteredOp::HarmonyHintSet { level: h.level }, h.db_id))
+            }
             Request::HarmonyHintsV2(h) => Some((MeteredOp::HarmonyPoolEntry, h.db_id)),
+            Request::HarmonyHintsV3(h) => Some((MeteredOp::HarmonyPoolEntry, h.db_id)),
             Request::HarmonyHintsV2Half(h) => Some((MeteredOp::HarmonyContinuation, h.db_id)),
+            Request::HarmonyHintsV3Half(h) => Some((MeteredOp::HarmonyContinuation, h.db_id)),
             Request::HarmonyBatchQuery(q) => Some((
                 MeteredOp::HarmonyQuery {
                     level: q.level,
@@ -123,6 +132,7 @@ pub fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(MeteredOp, u
                 q.db_id,
             )),
             Request::OramLookup(q) => Some((MeteredOp::OramLookup, q.db_id)),
+            Request::OramLookupV3(q) => Some((MeteredOp::OramLookup, q.db_id)),
             _ => None,
         },
         // Tree-top blobs carry an optional db_id byte after the variant.

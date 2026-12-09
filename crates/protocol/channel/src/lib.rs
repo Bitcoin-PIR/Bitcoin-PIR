@@ -69,6 +69,16 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroize;
+
+pub mod hybrid;
+pub use hybrid::{
+    hybrid_client_eph_pubs_from_seeds, ClientHandshakeV2, HybridServerStaticPub, ServerHandshakeV2,
+    ServerStaticKemKeypair, HKDF_INFO_V2, MLKEM768_CT_LEN, MLKEM768_EK_LEN,
+    MLKEM768_ENCAP_RAND_LEN, MLKEM768_SEED_LEN, MLKEM768_SS_LEN,
+};
+#[cfg(feature = "rustls-pq")]
+pub mod tls_pq;
 
 /// Length of an X25519 public key (RFC 7748 §6.1, 32 bytes).
 pub const X25519_PUBKEY_LEN: usize = 32;
@@ -118,6 +128,10 @@ pub enum ChannelError {
     FrameTooShort,
     /// Wire framing error: missing or wrong magic byte.
     BadFrameMagic,
+    /// ML-KEM encapsulation key failed FIPS 203 validation.
+    InvalidKemKey,
+    /// Peer X25519 public key is all-zero or non-contributory.
+    InvalidPeerKey,
 }
 
 impl core::fmt::Display for ChannelError {
@@ -127,6 +141,8 @@ impl core::fmt::Display for ChannelError {
             Self::SequenceExhausted => write!(f, "sequence number exhausted"),
             Self::FrameTooShort => write!(f, "encrypted frame too short"),
             Self::BadFrameMagic => write!(f, "encrypted frame has wrong magic byte"),
+            Self::InvalidKemKey => write!(f, "invalid ML-KEM-768 encapsulation key"),
+            Self::InvalidPeerKey => write!(f, "invalid or non-contributory X25519 peer key"),
         }
     }
 }
@@ -298,7 +314,7 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(key: [u8; SESSION_KEY_LEN]) -> Self {
+    pub(crate) fn new(key: [u8; SESSION_KEY_LEN]) -> Self {
         Self {
             key,
             next_send_seq: 0,
@@ -358,8 +374,14 @@ impl Session {
     }
 
     #[cfg(test)]
-    fn key_bytes(&self) -> &[u8; SESSION_KEY_LEN] {
+    pub(crate) fn key_bytes(&self) -> &[u8; SESSION_KEY_LEN] {
         &self.key
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.key.zeroize();
     }
 }
 

@@ -18,6 +18,13 @@ const DB_REPORT_DATA_V2_DOMAIN = new TextEncoder().encode(
   'BitcoinPIR/attested-builder/build-evidence/report-data/v2\0',
 );
 const DB_PARAMS_V2_DOMAIN = new TextEncoder().encode('BPIR_BUILD_PARAMS_V2\0');
+const DB_EVIDENCE_V3_DOMAIN = new TextEncoder().encode(
+  'BitcoinPIR/attested-builder/build-evidence/v3\0',
+);
+const DB_REPORT_DATA_V3_DOMAIN = new TextEncoder().encode(
+  'BitcoinPIR/attested-builder/build-evidence/report-data/v3\0',
+);
+const DB_PARAMS_V3_DOMAIN = new TextEncoder().encode('BPIR_BUILD_PARAMS_V3\0');
 
 export const DEFAULT_ORAM_SOURCE_PROOF_MANIFEST_PATH =
   '/proofs/oram-source/current.json';
@@ -90,6 +97,7 @@ export interface OramSourceLiveRuntime {
 
 export interface DirectOramManifestBinding {
   version: string;
+  script_hash_len?: string;
   index_sha256: string;
   index_bytes: string;
   index_records: string;
@@ -108,7 +116,7 @@ export interface AttestedChainAnchor {
 }
 
 export interface AttestedBuildEvidence {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   builderGitCommit: string;
   builderBinarySha256Hex: string;
   teePlatform: string;
@@ -249,10 +257,10 @@ function decodeOptionalHash(cursor: StrictByteCursor, field: string): string | u
 export function parseAttestedBuildEvidence(bytes: Uint8Array): AttestedBuildEvidence {
   const cursor = new StrictByteCursor(bytes);
   const rawVersion = cursor.u16('BuildEvidence version');
-  if (rawVersion !== 1 && rawVersion !== 2) {
+  if (rawVersion !== 1 && rawVersion !== 2 && rawVersion !== 3) {
     throw new Error(`unsupported BuildEvidence version ${rawVersion}`);
   }
-  const version = rawVersion as 1 | 2;
+  const version = rawVersion as 1 | 2 | 3;
   const builderGitCommit = cursor.string('builder_git_commit');
   const builderBinarySha256Hex = cursor.hex(32, 'builder_binary_sha256');
   const teePlatform = cursor.string('tee_platform');
@@ -285,7 +293,7 @@ export function parseAttestedBuildEvidence(bytes: Uint8Array): AttestedBuildEvid
   let predecessorEvidenceSha256Hex: string | undefined;
   let predecessorReportSha256Hex: string | undefined;
   let onionLayoutV2: AttestedBuildEvidence['onionLayoutV2'];
-  if (version === 2) {
+  if (version >= 2) {
     const rawMode = cursor.u8('evidence_mode');
     if (rawMode !== 0 && rawMode !== 1) throw new Error(`unknown evidence mode ${rawMode}`);
     evidenceMode = rawMode === 0 ? 'full-build' : 'reattest-existing';
@@ -308,7 +316,7 @@ export function parseAttestedBuildEvidence(bytes: Uint8Array): AttestedBuildEvid
       || onionLayoutV2.chunkBinsPerTable === 0
       || onionEntrySize === 0
       || onionEntrySize % 32 !== 0
-      || Math.floor(onionEntrySize / 15) > 0xffff
+      || Math.floor(onionEntrySize / (version === 3 ? 23 : 15)) > 0xffff
       || Math.floor(onionEntrySize / 32) > 0xffff
     ) {
       throw new Error('invalid v2 Onion query dimensions');
@@ -448,6 +456,40 @@ export function paramsHashV2ForAttestedBuildEvidence(
   appendU32Le(out, evidence.onionLayoutV2.indexBinsPerTable);
   appendU32Le(out, evidence.onionLayoutV2.chunkBinsPerTable);
   return bytesToHex(sha256(concatBytes(DB_PARAMS_V2_DOMAIN, Uint8Array.from(out))));
+}
+
+/** Strict mirror of `pir_db_attest::BuildParamsV3::params_hash`. */
+export function paramsHashV3ForAttestedBuildEvidence(
+  evidence: AttestedBuildEvidence,
+): string {
+  if (evidence.version !== 3 || !evidence.onionLayoutV2) {
+    throw new Error('BuildEvidence v3 Onion layout is required');
+  }
+  const out: number[] = [];
+  appendU16Le(out, 3);
+  for (const value of [80, 32, 32, 37, 40, 1, 16, 39]) appendU16Le(out, value);
+  appendBuildTableParams(
+    out, 75, evidence.indexBinsPerTable, 4, 21, 0xba7cc000c0000004n, 40, true,
+  );
+  appendBuildTableParams(
+    out, 80, evidence.chunkBinsPerTable, 3, 44, 0xba7cc000c0000002n, 32, false,
+  );
+  appendU32Le(out, evidence.onionEntrySize);
+  for (const value of [
+    39,
+    23,
+    Math.floor(evidence.onionEntrySize / 23),
+    80,
+    16,
+    32,
+    0,
+  ]) {
+    appendU16Le(out, value);
+  }
+  appendU32Le(out, evidence.onionLayoutV2.totalPackedEntries);
+  appendU32Le(out, evidence.onionLayoutV2.indexBinsPerTable);
+  appendU32Le(out, evidence.onionLayoutV2.chunkBinsPerTable);
+  return bytesToHex(sha256(concatBytes(DB_PARAMS_V3_DOMAIN, Uint8Array.from(out))));
 }
 
 /** Strict mirror of `rootbundle::RootBundlePayload::decode`. */
@@ -662,10 +704,10 @@ function databaseProofFromAttestedBuildEvidence(
     onionTotalPackedEntries: evidence.onionLayoutV2?.totalPackedEntries,
     onionIndexBinsPerTable: evidence.onionLayoutV2?.indexBinsPerTable,
     onionChunkBinsPerTable: evidence.onionLayoutV2?.chunkBinsPerTable,
-    onionIndexSlotsPerBin: evidence.version === 2
-      ? Math.floor(evidence.onionEntrySize / 15)
+    onionIndexSlotsPerBin: evidence.version >= 2
+      ? Math.floor(evidence.onionEntrySize / (evidence.version === 3 ? 23 : 15))
       : undefined,
-    onionIndexSlotSize: evidence.version === 2 ? 15 : undefined,
+    onionIndexSlotSize: evidence.version >= 2 ? (evidence.version === 3 ? 23 : 15) : undefined,
   };
 }
 
@@ -733,10 +775,16 @@ function compareLiveRuntimeBinding(
  */
 export function reportDataForBuildEvidence(evidenceBytes: Uint8Array): Uint8Array {
   const { version } = parseAttestedBuildEvidence(evidenceBytes);
-  const evidenceDomain = version === 1 ? DB_EVIDENCE_V1_DOMAIN : DB_EVIDENCE_V2_DOMAIN;
+  const evidenceDomain = version === 1
+    ? DB_EVIDENCE_V1_DOMAIN
+    : version === 2
+      ? DB_EVIDENCE_V2_DOMAIN
+      : DB_EVIDENCE_V3_DOMAIN;
   const reportDomain = version === 1
     ? DB_REPORT_DATA_V1_DOMAIN
-    : DB_REPORT_DATA_V2_DOMAIN;
+    : version === 2
+      ? DB_REPORT_DATA_V2_DOMAIN
+      : DB_REPORT_DATA_V3_DOMAIN;
   const evidenceHash = sha256(concatBytes(evidenceDomain, evidenceBytes));
   const high = sha256(concatBytes(reportDomain, evidenceHash));
   return concatBytes(evidenceHash, high);
@@ -808,8 +856,8 @@ function compareAttestedDbEvidence(
   artifacts: Map<string, Uint8Array>,
   mismatches: string[],
 ): DirectOramManifestBinding | undefined {
-  if (attested.version !== 2) {
-    mismatches.push(`production ORAM source proof requires BuildEvidence v2, got v${attested.version}`);
+  if (attested.version !== 2 && attested.version !== 3) {
+    mismatches.push(`production ORAM source proof requires BuildEvidence v2 or v3, got v${attested.version}`);
   }
   compareString('attested evidence mode', attested.evidenceMode, 'full-build', mismatches);
   if (
@@ -823,6 +871,13 @@ function compareAttestedDbEvidence(
       'attested v2 build-params hash recomputation',
       attested.paramsHashHex,
       paramsHashV2ForAttestedBuildEvidence(attested),
+      mismatches,
+    );
+  } else if (attested.version === 3) {
+    compareHex(
+      'attested v3 build-params hash recomputation',
+      attested.paramsHashHex,
+      paramsHashV3ForAttestedBuildEvidence(attested),
       mismatches,
     );
   }
@@ -966,6 +1021,7 @@ function compareAttestedRootBundle(
 
 const DIRECT_ORAM_MANIFEST_KEYS = [
   'version',
+  'script_hash_len',
   'index_sha256',
   'index_bytes',
   'index_records',
@@ -1037,6 +1093,7 @@ export function parseDirectOramManifestBinding(text: string): DirectOramManifest
     throw new Error('missing [direct_oram] section');
   }
   for (const key of DIRECT_ORAM_MANIFEST_KEYS) {
+    if (key === 'script_hash_len' && !values.has(key)) continue;
     if (!values.has(key)) {
       throw new Error(`missing [direct_oram] key ${key}`);
     }
@@ -1052,21 +1109,32 @@ export function parseDirectOramManifestBinding(text: string): DirectOramManifest
   const tomlI64Max = 0x7fff_ffff_ffff_ffffn;
   for (const key of DIRECT_ORAM_MANIFEST_KEYS) {
     if (key === 'index_sha256' || key === 'chunk_sha256') continue;
+    if (key === 'script_hash_len' && !values.has(key)) continue;
     const value = BigInt(values.get(key)!);
     const maximum = [
       'version',
+      'script_hash_len',
       'index_slots_per_bin',
       'index_hash_fns',
       'index_load_factor_ppb',
     ].includes(key) ? u32Max : tomlI64Max;
     if (value > maximum) throw new Error(`[direct_oram] ${key} exceeds its integer range`);
   }
-  if (values.get('version') !== '1') {
-    throw new Error(`unsupported [direct_oram] version ${values.get('version')}`);
+  const scriptHashLen = values.get('script_hash_len') ?? '20';
+  if (scriptHashLen !== '20' && scriptHashLen !== '32') {
+    throw new Error(`unsupported [direct_oram] script_hash_len ${scriptHashLen}`);
   }
+  const expectedVersion = scriptHashLen === '32' ? '2' : '1';
+  if (values.get('version') !== expectedVersion) {
+    throw new Error(`[direct_oram] version ${values.get('version')} does not match script_hash_len ${scriptHashLen}`);
+  }
+  if (expectedVersion === '2' && !values.has('script_hash_len')) {
+    throw new Error('[direct_oram] version 2 requires script_hash_len = 32');
+  }
+  const recordSize = scriptHashLen === '32' ? 37n : 25n;
   const indexRecords = BigInt(values.get('index_records')!);
   const chunkRecords = BigInt(values.get('chunk_records')!);
-  if (indexRecords * 25n !== BigInt(values.get('index_bytes')!)) {
+  if (indexRecords * recordSize !== BigInt(values.get('index_bytes')!)) {
     throw new Error('[direct_oram] INDEX bytes/records mismatch');
   }
   if (chunkRecords * 40n !== BigInt(values.get('chunk_bytes')!)) {

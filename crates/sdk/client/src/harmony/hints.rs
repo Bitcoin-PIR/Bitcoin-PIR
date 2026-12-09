@@ -143,7 +143,7 @@ impl HarmonyClient {
         let k_index = db_info.index_k as usize;
         let k_chunk = db_info.chunk_k as usize;
 
-        let index_w = INDEX_SLOTS_PER_BIN * INDEX_SLOT_SIZE;
+        let index_w = INDEX_SLOTS_PER_BIN * db_info.index_slot_size();
         let chunk_w = CHUNK_SLOTS_PER_BIN * CHUNK_SLOT_SIZE;
 
         for g in 0..k_index {
@@ -151,7 +151,7 @@ impl HarmonyClient {
                 db_info.index_bins,
                 index_w as u32,
                 0, // T=0 means "pick balanced T"
-                &self.master_prp_key,
+                self.active_master_prp_key(),
                 g as u32,
                 self.prp_backend,
             )
@@ -164,7 +164,7 @@ impl HarmonyClient {
                 db_info.chunk_bins,
                 chunk_w as u32,
                 0,
-                &self.master_prp_key,
+                self.active_master_prp_key(),
                 (k_index + g) as u32,
                 self.prp_backend,
             )
@@ -232,10 +232,16 @@ impl HarmonyClient {
                 k_index + k_chunk
             ))
         })?;
+        let is_v3 = self.is_256_backend();
+        let req_opcode = if is_v3 {
+            REQ_HARMONY_HINTS_V3
+        } else {
+            REQ_HARMONY_HINTS_V2
+        };
         let mut conn = self.hint_conn.take().ok_or(PirError::NotConnected)?;
 
         let result = async {
-            // ── 1. Send V2 request ──────────────────────────────────────────
+            // ── 1. Send V2/V3 request ───────────────────────────────────────
             let mut payload = Vec::with_capacity(4);
             payload.push(0xFFu8); // level_sentinel: all levels
             payload.push(0x00u8); // reserved
@@ -243,29 +249,38 @@ impl HarmonyClient {
                 payload.push(db_id);
             }
             // Trailing db_id byte
-            let request = crate::protocol::encode_request(REQ_HARMONY_HINTS_V2, &payload);
+            let request = crate::protocol::encode_request(req_opcode, &payload);
             let request_bytes = request.len() as u64;
 
             conn.send(request).await?;
 
             // ── 2. Receive key preamble ─────────────────────────────────────
             let preamble = conn.recv().await?;
-            let (prp_backend, prp_key) =
-                match parse_v2_key_preamble(&preamble, expected_total_groups, "V2 full")? {
-                    V2KeyPreambleOutcome::Key {
-                        prp_backend,
-                        prp_key,
-                    } => (prp_backend, prp_key),
-                    V2KeyPreambleOutcome::PoolUnavailable => {
-                        return Ok(V2HintFetchOutcome::PoolUnavailable);
-                    }
-                };
+            let (prp_backend, prp_key) = match parse_pool_key_preamble(
+                &preamble,
+                is_v3,
+                expected_total_groups,
+                "V2 full",
+            )? {
+                PoolKeyPreambleOutcome::Key {
+                    prp_backend,
+                    prp_key,
+                } => (prp_backend, prp_key),
+                PoolKeyPreambleOutcome::PoolUnavailable => {
+                    return Ok(V2HintFetchOutcome::PoolUnavailable);
+                }
+            };
 
             self.prp_backend = prp_backend;
-            self.master_prp_key = prp_key;
+            if prp_key.len() == 32 {
+                self.master_prp_key_256.copy_from_slice(&prp_key);
+                self.master_prp_key.copy_from_slice(&prp_key[..16]);
+            } else {
+                self.master_prp_key.copy_from_slice(&prp_key);
+            }
 
             // ── 3. Create HarmonyGroup instances with the server-assigned key ──
-            let index_w = INDEX_SLOTS_PER_BIN * INDEX_SLOT_SIZE;
+            let index_w = INDEX_SLOTS_PER_BIN * db_info.index_slot_size();
             let chunk_w = CHUNK_SLOTS_PER_BIN * CHUNK_SLOT_SIZE;
 
             for g in 0..k_index {
@@ -273,7 +288,7 @@ impl HarmonyClient {
                     db_info.index_bins,
                     index_w as u32,
                     0,
-                    &self.master_prp_key,
+                    &prp_key,
                     g as u32,
                     self.prp_backend,
                 )
@@ -286,7 +301,7 @@ impl HarmonyClient {
                     db_info.chunk_bins,
                     chunk_w as u32,
                     0,
-                    &self.master_prp_key,
+                    &prp_key,
                     (k_index + g) as u32,
                     self.prp_backend,
                 )
@@ -508,6 +523,13 @@ impl HarmonyClient {
         getrandom::getrandom(&mut session_token)
             .map_err(|e| PirError::Protocol(format!("session_token getrandom: {}", e)))?;
 
+        let is_v3 = self.is_256_backend();
+        let half_opcode = if is_v3 {
+            REQ_HARMONY_HINTS_V3_HALF
+        } else {
+            REQ_HARMONY_HINTS_V2_HALF
+        };
+
         // Build the two half requests up front.
         let make_request = |side: u8| -> Vec<u8> {
             let mut payload = Vec::with_capacity(16 + 1 + 1);
@@ -516,7 +538,7 @@ impl HarmonyClient {
             if db_id != 0 {
                 payload.push(db_id);
             }
-            crate::protocol::encode_request(REQ_HARMONY_HINTS_V2_HALF, &payload)
+            crate::protocol::encode_request(half_opcode, &payload)
         };
         let request_index = make_request(0);
         let request_chunk = make_request(1);
@@ -531,7 +553,7 @@ impl HarmonyClient {
             .take()
             .expect("only called when hint_conn_secondary is_some");
 
-        let index_w = INDEX_SLOTS_PER_BIN * INDEX_SLOT_SIZE;
+        let index_w = INDEX_SLOTS_PER_BIN * db_info.index_slot_size();
         let chunk_w = CHUNK_SLOTS_PER_BIN * CHUNK_SLOT_SIZE;
 
         // Per-half receive+build+load loop.
@@ -549,7 +571,7 @@ impl HarmonyClient {
         // The shared-key check on the call site runs against the
         // returned `prp_key`s; the built groups are then moved into
         // `self.{index,chunk}_groups`.
-        type HalfData = (u8, [u8; 16], HashMap<u8, HarmonyGroup>, u64);
+        type HalfData = (u8, Vec<u8>, HashMap<u8, HarmonyGroup>, u64);
         enum HalfDrainOutcome {
             Loaded(HalfData),
             PoolUnavailable,
@@ -558,6 +580,7 @@ impl HarmonyClient {
         #[allow(clippy::too_many_arguments)]
         async fn drain_half_build(
             conn: &mut Box<dyn PirTransport>,
+            is_v3: bool,
             num_groups: u8,
             expected_total_groups: u8,
             label: &str,
@@ -571,12 +594,12 @@ impl HarmonyClient {
             let preamble = conn.recv().await?;
             let mut total_resp: u64 = preamble.len() as u64;
             let (prp_backend, prp_key) =
-                match parse_v2_key_preamble(&preamble, expected_total_groups, label)? {
-                    V2KeyPreambleOutcome::Key {
+                match parse_pool_key_preamble(&preamble, is_v3, expected_total_groups, label)? {
+                    PoolKeyPreambleOutcome::Key {
                         prp_backend,
                         prp_key,
                     } => (prp_backend, prp_key),
-                    V2KeyPreambleOutcome::PoolUnavailable => {
+                    PoolKeyPreambleOutcome::PoolUnavailable => {
                         return Ok(HalfDrainOutcome::PoolUnavailable);
                     }
                 };
@@ -662,6 +685,7 @@ impl HarmonyClient {
             hint_primary.send(request_index).await?;
             drain_half_build(
                 &mut hint_primary,
+                is_v3,
                 k_index as u8,
                 expected_total_groups,
                 "V2-half INDEX",
@@ -675,6 +699,7 @@ impl HarmonyClient {
             hint_secondary.send(request_chunk).await?;
             drain_half_build(
                 &mut hint_secondary,
+                is_v3,
                 k_chunk as u8,
                 expected_total_groups,
                 "V2-half CHUNK",
@@ -776,7 +801,12 @@ impl HarmonyClient {
         self.hint_conn_secondary = Some(hint_secondary);
 
         self.prp_backend = idx_backend;
-        self.master_prp_key = idx_key;
+        if idx_key.len() == 32 {
+            self.master_prp_key_256.copy_from_slice(&idx_key);
+            self.master_prp_key.copy_from_slice(&idx_key[..16]);
+        } else {
+            self.master_prp_key.copy_from_slice(&idx_key);
+        }
 
         // Move the already-built + hint-loaded groups into self.
         self.index_groups = idx_groups;
@@ -847,7 +877,7 @@ impl HarmonyClient {
         let k_index = db_info.index_k as usize;
         let k_chunk = db_info.chunk_k as usize;
 
-        let index_w = INDEX_SLOTS_PER_BIN * INDEX_SLOT_SIZE;
+        let index_w = INDEX_SLOTS_PER_BIN * db_info.index_slot_size();
         let chunk_w = CHUNK_SLOTS_PER_BIN * CHUNK_SLOT_SIZE;
 
         // Build groups (CPU work; serial within each tree). The two
@@ -859,7 +889,7 @@ impl HarmonyClient {
                 db_info.index_bins,
                 index_w as u32,
                 0,
-                &self.master_prp_key,
+                self.active_master_prp_key(),
                 g as u32,
                 self.prp_backend,
             )
@@ -871,7 +901,7 @@ impl HarmonyClient {
                 db_info.chunk_bins,
                 chunk_w as u32,
                 0,
-                &self.master_prp_key,
+                self.active_master_prp_key(),
                 (k_index + g) as u32,
                 self.prp_backend,
             )
@@ -888,7 +918,7 @@ impl HarmonyClient {
             .hint_conn_secondary
             .take()
             .expect("only called when hint_conn_secondary is_some");
-        let master_prp_key = self.master_prp_key;
+        let master_prp_key = self.active_master_prp_key().to_vec();
         let prp_backend = self.prp_backend;
         let db_id = db_info.db_id;
 
@@ -1010,18 +1040,13 @@ impl HarmonyClient {
         target: HintTarget,
         mut on_group: Option<&mut (dyn FnMut(u8) + Send)>,
     ) -> PirResult<()> {
-        let mut payload = Vec::with_capacity(16 + 1 + 1 + 1 + num_groups as usize + 1);
-        payload.extend_from_slice(&self.master_prp_key);
-        payload.push(self.prp_backend);
-        payload.push(level);
-        payload.push(num_groups);
-        for g in 0..num_groups {
-            payload.push(g);
-        }
-        if db_id != 0 {
-            payload.push(db_id);
-        }
-        let request = encode_request(REQ_HARMONY_HINTS, &payload);
+        let request = encode_on_demand_hint_request(
+            self.active_master_prp_key(),
+            self.prp_backend,
+            level,
+            num_groups,
+            db_id,
+        )?;
         let request_bytes = request.len() as u64;
 
         let conn = self.hint_conn.as_mut().ok_or(PirError::NotConnected)?;
@@ -1137,21 +1162,11 @@ pub(crate) async fn fetch_and_load_main_hints_into_map(
     db_id: u8,
     wire_level: u8,
     num_groups: u8,
-    master_prp_key: &[u8; 16],
+    master_prp_key: &[u8],
     prp_backend: u8,
 ) -> PirResult<RoundProfile> {
-    let mut payload = Vec::with_capacity(16 + 1 + 1 + 1 + num_groups as usize + 1);
-    payload.extend_from_slice(master_prp_key);
-    payload.push(prp_backend);
-    payload.push(wire_level);
-    payload.push(num_groups);
-    for g in 0..num_groups {
-        payload.push(g);
-    }
-    if db_id != 0 {
-        payload.push(db_id);
-    }
-    let request = encode_request(REQ_HARMONY_HINTS, &payload);
+    let request =
+        encode_on_demand_hint_request(master_prp_key, prp_backend, wire_level, num_groups, db_id)?;
     let request_bytes = request.len() as u64;
 
     conn.send(request).await?;
@@ -1248,21 +1263,11 @@ pub(crate) async fn fetch_and_load_sib_hints_into_map(
     db_id: u8,
     wire_level: u8,
     num_groups: u8,
-    master_prp_key: &[u8; 16],
+    master_prp_key: &[u8],
     prp_backend: u8,
 ) -> PirResult<RoundProfile> {
-    let mut payload = Vec::with_capacity(16 + 1 + 1 + 1 + num_groups as usize + 1);
-    payload.extend_from_slice(master_prp_key);
-    payload.push(prp_backend);
-    payload.push(wire_level);
-    payload.push(num_groups);
-    for g in 0..num_groups {
-        payload.push(g);
-    }
-    if db_id != 0 {
-        payload.push(db_id);
-    }
-    let request = encode_request(REQ_HARMONY_HINTS, &payload);
+    let request =
+        encode_on_demand_hint_request(master_prp_key, prp_backend, wire_level, num_groups, db_id)?;
     let request_bytes = request.len() as u64;
 
     conn.send(request).await?;

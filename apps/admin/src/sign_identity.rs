@@ -14,14 +14,17 @@
 //! upper bound if you actually want that.
 
 use clap::Args;
-use pir_identity::sign_identity_cert;
+use pir_identity::{
+    hybrid::{sign_identity_cert_v2, HybridSigningKey, HybridVerifyingKey, MLDSA65_PK_LEN},
+    sign_identity_cert,
+};
 use std::fs;
 use std::path::PathBuf;
 
 #[derive(Args, Debug)]
 pub struct SignIdentityArgs {
-    /// Path to the operator's Ed25519 secret key (raw 32-byte seed,
-    /// from `bpir-admin keygen`).
+    /// Path to the operator's secret key (`32`-byte Ed25519 seed, or
+    /// `64`-byte hybrid Ed25519+ML-DSA-65 seed when `--hybrid` is set).
     #[arg(long)]
     pub operator_key_path: PathBuf,
 
@@ -35,6 +38,16 @@ pub struct SignIdentityArgs {
     /// server's identity keypair (from `bpir-admin keygen`'s stdout).
     #[arg(long)]
     pub identity_pubkey_hex: String,
+
+    /// Sign a hybrid Ed25519 + ML-DSA-65 `IdentityCertV2` (requires a 64-byte
+    /// hybrid `--operator-key-path` and `--identity-mldsa65-pubkey-hex`).
+    #[arg(long)]
+    pub hybrid: bool,
+
+    /// Hex-encoded ML-DSA-65 public key (3904 chars / 1952 bytes) of the
+    /// server's hybrid identity keypair (required when `--hybrid` is set).
+    #[arg(long)]
+    pub identity_mldsa65_pubkey_hex: Option<String>,
 
     /// Earliest unix-seconds timestamp at which the cert is valid.
     /// Default 0 (no lower bound).
@@ -55,19 +68,45 @@ pub struct SignIdentityArgs {
 }
 
 pub fn run(args: SignIdentityArgs) -> Result<(), String> {
-    let operator_sk = crate::keygen::read_secret_key(&args.operator_key_path)?;
     let mut identity_pubkey = [0u8; 32];
     hex::decode_to_slice(args.identity_pubkey_hex.trim(), &mut identity_pubkey)
         .map_err(|e| format!("--identity-pubkey-hex: {e}"))?;
 
-    let encoded = sign_identity_cert(
-        &operator_sk,
-        &args.server_id,
-        identity_pubkey,
-        args.valid_from,
-        args.valid_until,
-    )
-    .encode();
+    let (encoded, op_ed_pk) = if args.hybrid {
+        let mldsa_hex = args
+            .identity_mldsa65_pubkey_hex
+            .as_deref()
+            .ok_or_else(|| "--hybrid requires --identity-mldsa65-pubkey-hex".to_string())?;
+        let mut mldsa_pk = [0u8; MLDSA65_PK_LEN];
+        hex::decode_to_slice(mldsa_hex.trim(), &mut mldsa_pk)
+            .map_err(|e| format!("--identity-mldsa65-pubkey-hex: {e}"))?;
+        let operator_sk: HybridSigningKey =
+            crate::keygen::read_hybrid_signing_key(&args.operator_key_path)?;
+        let ed_pk = operator_sk.verifying_key().ed25519;
+        let cert = sign_identity_cert_v2(
+            &operator_sk,
+            &args.server_id,
+            HybridVerifyingKey {
+                ed25519: identity_pubkey,
+                mldsa65: Box::new(mldsa_pk),
+            },
+            args.valid_from,
+            args.valid_until,
+        )
+        .map_err(|e| format!("sign_identity_cert_v2: {e}"))?;
+        (cert.encode(), ed_pk)
+    } else {
+        let operator_sk = crate::keygen::read_secret_key(&args.operator_key_path)?;
+        let ed_pk = operator_sk.verifying_key().to_bytes();
+        let cert = sign_identity_cert(
+            &operator_sk,
+            &args.server_id,
+            identity_pubkey,
+            args.valid_from,
+            args.valid_until,
+        );
+        (cert.encode(), ed_pk)
+    };
 
     let out = args
         .out
@@ -80,15 +119,19 @@ pub fn run(args: SignIdentityArgs) -> Result<(), String> {
     }
     fs::write(&out, &encoded).map_err(|e| format!("write {}: {}", out.display(), e))?;
 
-    let op_pk = operator_sk.verifying_key().to_bytes();
     eprintln!(
-        "wrote IdentityCert ({} bytes) to {}",
+        "wrote {} ({} bytes) to {}",
+        if args.hybrid {
+            "IdentityCertV2"
+        } else {
+            "IdentityCert"
+        },
         encoded.len(),
         out.display()
     );
     eprintln!("  server_id:        {}", args.server_id);
     eprintln!("  identity_pubkey:  {}", hex::encode(identity_pubkey));
-    eprintln!("  operator_pubkey:  {}", hex::encode(op_pk));
+    eprintln!("  operator_pubkey:  {}", hex::encode(op_ed_pk));
     eprintln!("  valid_from:       {}", args.valid_from);
     eprintln!(
         "  valid_until:      {}{}",

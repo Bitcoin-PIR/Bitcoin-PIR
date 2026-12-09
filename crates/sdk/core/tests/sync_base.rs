@@ -4,7 +4,7 @@
 
 use pir_sdk::{
     compute_sync_plan, require_fresh_sync, require_sync_base, DatabaseCatalog, DatabaseInfo,
-    DatabaseKind, PirError, PirResult, QueryResult, SyncPlan,
+    DatabaseKind, DbSchema, PirError, PirResult, QueryResult, SyncPlan,
 };
 
 const BASE: u32 = 100;
@@ -28,6 +28,7 @@ fn db(db_id: u8, kind: DatabaseKind, height: u32) -> DatabaseInfo {
         chunk_master_seed: 2,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: DbSchema::V2,
     }
 }
 

@@ -27,6 +27,7 @@ fn test_db(db_id: u8, kind: DatabaseKind) -> DatabaseInfo {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: pir_sdk::DbSchema::V2,
     }
 }
 

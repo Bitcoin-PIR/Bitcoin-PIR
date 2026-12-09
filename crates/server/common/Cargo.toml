@@ -15,14 +15,15 @@ test-only-unsafe-query-logging = []
 
 [dependencies]
 pir-core = { path = "../../protocol/core" }
+pir-channel = { path = "../../protocol/channel", features = ["rustls-pq"] }
 pir-runtime-core = { path = "../../protocol/runtime" }
 pir-identity = { path = "../../trust/identity" }
 pir-credit = { path = "../../trust/pir-credit" }
 # Issuer client: HTTPS to the credit issuer over the TLS stack
 # tokio-tungstenite already pins.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pki-types = "1"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 webpki-roots = "0.26"
 ed25519-dalek = "2"
 hex = "0.4"

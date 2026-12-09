@@ -62,13 +62,21 @@ pub(crate) fn plan_index_pbc_rounds(
 }
 
 /// Script-hash entry point shared by the DPF and Harmony query paths.
+#[allow(dead_code)]
 pub(crate) fn plan_index_pbc_rounds_for_hashes(
     script_hashes: &[ScriptHash],
     k: usize,
 ) -> PirResult<IndexPbcPlan> {
-    if script_hashes.is_empty() {
+    plan_index_pbc_rounds_for_keys(&v2_script_keys(script_hashes), k)
+}
+
+pub(crate) fn plan_index_pbc_rounds_for_keys(
+    script_keys: &[ScriptKey],
+    k: usize,
+) -> PirResult<IndexPbcPlan> {
+    if script_keys.is_empty() {
         return Err(PirError::InvalidState(
-            "INDEX PBC planner requires at least one script hash".into(),
+            "INDEX PBC planner requires at least one script key".into(),
         ));
     }
     if k < NUM_HASHES {
@@ -76,9 +84,9 @@ pub(crate) fn plan_index_pbc_rounds_for_hashes(
             "INDEX PBC planner requires k >= {NUM_HASHES}, got {k}"
         )));
     }
-    let candidate_groups: Vec<[usize; NUM_HASHES]> = script_hashes
+    let candidate_groups: Vec<[usize; NUM_HASHES]> = script_keys
         .iter()
-        .map(|script_hash| pir_core::hash::derive_groups_3(script_hash, k))
+        .map(|script_key| script_key.derive_groups(k))
         .collect();
     Ok(plan_index_pbc_rounds(&candidate_groups, k))
 }
@@ -485,22 +493,25 @@ pub(super) fn xor_into(dst: &mut [u8], src: &[u8]) {
     }
 }
 
-/// Find a matching tag in an index-level result.
-pub(super) fn find_entry_in_index_result(result: &[u8], expected_tag: u64) -> Option<(u32, u32)> {
+/// Find a matching tag in a schema-sized INDEX result.
+pub(super) fn find_entry_in_index_result_with_layout(
+    result: &[u8],
+    expected_tag: &[u8],
+    slot_size: usize,
+) -> Option<(u32, u32)> {
+    if !matches!(expected_tag.len(), 8 | 16) || slot_size != expected_tag.len() + 5 {
+        return None;
+    }
     for slot in 0..INDEX_SLOTS_PER_BIN {
-        let base = slot * INDEX_SLOT_SIZE;
-        if base + INDEX_SLOT_SIZE > result.len() {
+        let base = slot * slot_size;
+        if base + slot_size > result.len() {
             break;
         }
-        let slot_tag = u64::from_le_bytes(result[base..base + TAG_SIZE].try_into().unwrap());
-        if slot_tag == expected_tag {
-            let start_chunk_id = u32::from_le_bytes(
-                result[base + TAG_SIZE..base + TAG_SIZE + 4]
-                    .try_into()
-                    .unwrap(),
-            );
-            let num_chunks = result[base + TAG_SIZE + 4] as u32;
-            return Some((start_chunk_id, num_chunks));
+        if result[base..base + expected_tag.len()] == *expected_tag {
+            let start_at = base + expected_tag.len();
+            let start_chunk_id =
+                u32::from_le_bytes(result[start_at..start_at + 4].try_into().unwrap());
+            return Some((start_chunk_id, result[start_at + 4] as u32));
         }
     }
     None

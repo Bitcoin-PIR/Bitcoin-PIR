@@ -1,39 +1,44 @@
 /**
  * `numEntries` byte the OnionPIR builder writes for a whale (more than 100
- * UTXOs, excluded from the CHUNK level), with entryId = 0 and byteOffset = 0
- * (tools/db-builder/src/gen_1_onion.rs). A real group spans at most a few
- * packed entries, so the value is unambiguous.
+ * UTXOs, excluded from the CHUNK level), with entryId = 0 and byteOffset = 0.
  */
 export const ONION_WHALE_NUM_ENTRIES = 0x40;
 
-/**
- * Scan an OnionPIR index result for a matching tag.
- * A whale slot comes back with numEntries = 0, the whale case in the client.
- *
- * OnionPIR slot layout: [8B tag LE][4B entryId LE][2B byteOffset LE][1B numEntries]
- * 15 bytes per slot, 256 slots per bin = 3840B.
- *
- * @param data       - Raw bin bytes
- * @param expectedTag - 8-byte tag as bigint
- * @param slotsPerBin - Number of slots (e.g. 256 for OnionPIR index)
- * @param slotSize    - Bytes per slot (e.g. 15 for OnionPIR)
- */
+/** Scan an OnionPIR INDEX result for an 8- or 16-byte tag. */
 export function findEntryInOnionPirIndexResult(
   data: Uint8Array,
-  expectedTag: bigint,
+  expectedTag: bigint | Uint8Array,
   slotsPerBin: number,
   slotSize: number,
 ): { entryId: number; byteOffset: number; numEntries: number } | null {
+  const tagLength = slotSize - 7;
+  if (tagLength !== 8 && tagLength !== 16) return null;
+  let expected: Uint8Array;
+  if (typeof expectedTag === 'bigint') {
+    if (tagLength !== 8) return null;
+    expected = new Uint8Array(8);
+    new DataView(expected.buffer).setBigUint64(0, expectedTag, true);
+  } else {
+    if (expectedTag.length !== tagLength) return null;
+    expected = expectedTag;
+  }
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   for (let slot = 0; slot < slotsPerBin; slot++) {
     const off = slot * slotSize;
     if (off + slotSize > data.length) break;
-    const slotTag = dv.getBigUint64(off, true);
-    if (slotTag === expectedTag && slotTag !== 0n) {
+    let matches = true;
+    let nonZero = false;
+    for (let i = 0; i < tagLength; i++) {
+      if (data[off + i] !== expected[i]) matches = false;
+      if (data[off + i] !== 0) nonZero = true;
+    }
+    if (matches && nonZero) {
       return {
-        entryId: dv.getUint32(off + 8, true),
-        byteOffset: dv.getUint16(off + 12, true),
-        numEntries: data[off + 14] === ONION_WHALE_NUM_ENTRIES ? 0 : data[off + 14],
+        entryId: dv.getUint32(off + tagLength, true),
+        byteOffset: dv.getUint16(off + tagLength + 4, true),
+        numEntries: data[off + tagLength + 6] === ONION_WHALE_NUM_ENTRIES
+          ? 0
+          : data[off + tagLength + 6],
       };
     }
   }

@@ -21,6 +21,7 @@ fn proof_test_db(index_bins: u32, chunk_bins: u32, height: u32) -> DatabaseInfo 
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: pir_sdk::DbSchema::V2,
     }
 }
 
@@ -652,6 +653,23 @@ fn test_scan_index_bin_whale_flag() {
 fn test_scan_index_bin_miss() {
     let entry = vec![0u8; 15];
     assert!(scan_index_bin(&entry, 0x42, 1, 15).is_none());
+}
+
+#[cfg(feature = "onion")]
+#[test]
+fn test_scan_index_bin_v3_layout() {
+    let tag = [0x42u8; 16];
+    let mut entry = vec![0u8; 23];
+    entry[..16].copy_from_slice(&tag);
+    entry[16..20].copy_from_slice(&9u32.to_le_bytes());
+    entry[20..22].copy_from_slice(&5000u16.to_le_bytes());
+    entry[22] = 2;
+    let ir = scan_index_bin_with_layout(&entry, &tag, 1, 23).expect("V3 hit");
+    assert_eq!(ir.entry_id, 9);
+    assert_eq!(ir.byte_offset, 5000);
+    assert_eq!(ir.num_entries, 2);
+    assert!(scan_index_bin_with_layout(&entry, &tag, 1, 15).is_none());
+    assert!(scan_index_bin_with_layout(&entry, &tag[..8], 1, 23).is_none());
 }
 
 /// The pre-chain-anchor CHUNK master seed.

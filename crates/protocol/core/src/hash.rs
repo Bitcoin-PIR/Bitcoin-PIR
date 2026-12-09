@@ -4,6 +4,8 @@
 //! etc. rather than reading global constants. This allows the same code to work
 //! for INDEX, CHUNK, MERKLE, and DELTA sub-tables with different parameters.
 
+use sha2::{Digest, Sha256};
+
 // ─── Primitive mixers ───────────────────────────────────────────────────────
 
 /// Splitmix64 finalizer — bijective 64-bit mixer.
@@ -66,6 +68,18 @@ pub fn sh_c(script_hash: &[u8]) -> u64 {
     ]) as u64
 }
 
+/// Read bytes 16..24 of a DB V3 script hash as u64 (LE).
+#[inline]
+pub fn sh_c64(script_hash: &[u8]) -> u64 {
+    u64::from_le_bytes(script_hash[16..24].try_into().unwrap())
+}
+
+/// Read bytes 24..32 of a DB V3 script hash as u64 (LE).
+#[inline]
+pub fn sh_d(script_hash: &[u8]) -> u64 {
+    u64::from_le_bytes(script_hash[24..32].try_into().unwrap())
+}
+
 // ─── PBC group assignment (byte-keyed, for script hashes) ──────────────────
 
 /// Hash a script_hash with a nonce for PBC group assignment.
@@ -74,6 +88,14 @@ pub fn hash_for_group(script_hash: &[u8], nonce: u64) -> u64 {
     let mut h = sh_a(script_hash).wrapping_add(nonce.wrapping_mul(GOLDEN_RATIO));
     h ^= sh_b(script_hash);
     splitmix64(h ^ sh_c(script_hash))
+}
+
+/// Hash a 32-byte DB V3 script hash for PBC group assignment.
+#[inline]
+pub fn hash_for_group_v3(script_hash: &[u8], nonce: u64) -> u64 {
+    let h = sh_a(script_hash).wrapping_add(nonce.wrapping_mul(GOLDEN_RATIO));
+    let h = splitmix64(h ^ sh_b(script_hash));
+    splitmix64((h ^ sh_c64(script_hash)) ^ sh_d(script_hash))
 }
 
 /// Derive `num_hashes` distinct PBC group indices for a script_hash.
@@ -91,6 +113,20 @@ pub fn derive_groups(script_hash: &[u8], k: usize, num_hashes: usize) -> Vec<usi
         }
     }
 
+    groups
+}
+
+/// Derive distinct DB V3 PBC group indices.
+pub fn derive_groups_v3(script_hash: &[u8], k: usize, num_hashes: usize) -> Vec<usize> {
+    let mut groups = Vec::with_capacity(num_hashes);
+    let mut nonce = 0u64;
+    while groups.len() < num_hashes {
+        let group = (hash_for_group_v3(script_hash, nonce) % k as u64) as usize;
+        nonce += 1;
+        if !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
     groups
 }
 
@@ -121,6 +157,11 @@ pub fn derive_groups_3(script_hash: &[u8], k: usize) -> [usize; 3] {
     }
 
     groups
+}
+
+/// Derive exactly 3 DB V3 group indices.
+pub fn derive_groups_3_v3(script_hash: &[u8], k: usize) -> [usize; 3] {
+    derive_groups_v3(script_hash, k, 3).try_into().unwrap()
 }
 
 // ─── PBC group assignment (integer-keyed, for chunk IDs) ───────────────────
@@ -176,6 +217,14 @@ pub fn cuckoo_hash(script_hash: &[u8], key: u64, num_bins: usize) -> usize {
     (h % num_bins as u64) as usize
 }
 
+/// Cuckoo hash for a 32-byte DB V3 script hash.
+#[inline]
+pub fn cuckoo_hash_v3(script_hash: &[u8], key: u64, num_bins: usize) -> usize {
+    let h = sh_a(script_hash) ^ key;
+    let h = splitmix64(h ^ sh_b(script_hash));
+    (splitmix64((h ^ sh_c64(script_hash)) ^ sh_d(script_hash)) % num_bins as u64) as usize
+}
+
 /// Cuckoo hash for integer-keyed items (chunk IDs): map to a bin index.
 #[inline]
 pub fn cuckoo_hash_int(id: u32, key: u64, num_bins: usize) -> usize {
@@ -190,6 +239,17 @@ pub fn compute_tag(tag_seed: u64, script_hash: &[u8]) -> u64 {
     let mut h = sh_a(script_hash) ^ tag_seed;
     h ^= sh_b(script_hash);
     splitmix64(h ^ sh_c(script_hash))
+}
+
+/// Compute a 16-byte DB V3 fingerprint tag with domain-separated keyed SHA-256.
+pub fn compute_tag_v3(tag_seed: u64, script_hash: &[u8]) -> [u8; 16] {
+    assert_eq!(script_hash.len(), 32, "DB V3 script hash must be 32 bytes");
+    let mut h = Sha256::new();
+    h.update(b"BitcoinPIR/tag/v3\0");
+    h.update(tag_seed.to_le_bytes());
+    h.update(script_hash);
+    let digest = h.finalize();
+    digest[..16].try_into().unwrap()
 }
 
 // ─── File header reading ───────────────────────────────────────────────────

@@ -140,6 +140,7 @@ fn sample_bundle() -> (DatabaseProofBundle, DatabaseInfo) {
         chunk_master_seed: seeds.chunk_master,
         anchor_kind: 2,
         anchor_bytes: catalog_anchor.to_bytes().to_vec(),
+        schema: pir_sdk::DbSchema::V2,
     };
     (bundle, db_info)
 }

@@ -187,6 +187,44 @@ describe('decodeDatabaseCatalog', () => {
     expect(db1.hasBucketMerkle).toBe(false);
   });
 
+  it('decodes mixed V2/V3 schema extensions and rejects malformed tuples', () => {
+    const entry0 = buildCatalogEntry({
+      dbId: 0, dbType: 0, name: 'main',
+      baseHeight: 0, height: 940611,
+      indexBins: 1048576, chunkBins: 2097152,
+      indexK: 75, chunkK: 80,
+      tagSeed: 0x71a2ef38b4c90d15n,
+      dpfNIndex: 20, dpfNChunk: 21,
+    });
+    const entry1 = buildCatalogEntry({
+      dbId: 1, dbType: 1, name: 'v3',
+      baseHeight: 940611, height: 944000,
+      indexBins: 4096, chunkBins: 8192,
+      indexK: 75, chunkK: 80,
+      tagSeed: 0xaabbccdd11223344n,
+      dpfNIndex: 12, dpfNChunk: 13,
+    });
+    const extension = Uint8Array.from([
+      1, ...new Array(17 * 2).fill(0),
+      2, 2, 20, 8, 3, 32, 16,
+    ]);
+    const data = new Uint8Array(1 + entry0.length + entry1.length + extension.length);
+    data[0] = 2;
+    data.set(entry0, 1);
+    data.set(entry1, 1 + entry0.length);
+    data.set(extension, 1 + entry0.length + entry1.length);
+    const catalog = decodeDatabaseCatalog(data);
+    expect(catalog.databases[0].schemaVersion).toBe(2);
+    expect(catalog.databases[1].schemaVersion).toBe(3);
+    expect(catalog.databases[1].scriptHashLength).toBe(32);
+    expect(catalog.databases[1].tagSize).toBe(16);
+    expect(catalog.databases[1].indexSlotSize).toBe(21);
+
+    const invalid = data.slice();
+    invalid[invalid.length - 1] = 15;
+    expect(() => decodeDatabaseCatalog(invalid)).toThrow('Invalid catalog schema tuple');
+  });
+
   it('decodes catalog with hasBucketMerkle flag', () => {
     const entry0 = buildCatalogEntry({
       dbId: 0, dbType: 0, name: 'main',

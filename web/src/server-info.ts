@@ -323,6 +323,26 @@ export interface DatabaseCatalogEntry {
   anchorKind: number;
   /** Hex of the raw anchor bytes (36/72), or "" for legacy DBs. */
   anchorHex: string;
+  /** Defaults to V2 when an old server omits schema metadata. */
+  schemaVersion?: 2 | 3;
+  scriptHashLength?: 20 | 32;
+  tagSize?: 8 | 16;
+  indexSlotSize?: 13 | 21;
+}
+
+export function catalogSchemaVersion(db: DatabaseCatalogEntry): 2 | 3 {
+  const schemaVersion = db.schemaVersion ?? 2;
+  const scriptHashLength = db.scriptHashLength ?? (schemaVersion === 3 ? 32 : 20);
+  const tagSize = db.tagSize ?? (schemaVersion === 3 ? 16 : 8);
+  const indexSlotSize = db.indexSlotSize ?? tagSize + 5;
+  if (
+    (schemaVersion !== 2 && schemaVersion !== 3) ||
+    (schemaVersion === 2 && (scriptHashLength !== 20 || tagSize !== 8 || indexSlotSize !== 13)) ||
+    (schemaVersion === 3 && (scriptHashLength !== 32 || tagSize !== 16 || indexSlotSize !== 21))
+  ) {
+    throw new Error(`Invalid DB schema tuple for db_id ${db.dbId}`);
+  }
+  return schemaVersion;
 }
 
 export interface DatabaseCatalog {
@@ -353,7 +373,7 @@ export function databaseCatalogFromWasmJson(raw: any): DatabaseCatalog {
     return result;
   };
 
-  return {
+  const catalog: DatabaseCatalog = {
     databases: raw.databases.map((db: any, index: number): DatabaseCatalogEntry => {
       if (!db || typeof db !== 'object') {
         throw new Error(`WASM database catalog entry ${index} is invalid`);
@@ -388,9 +408,21 @@ export function databaseCatalogFromWasmJson(raw: any): DatabaseCatalog {
         ),
         anchorKind: asNumber(db.anchorKind ?? 0, `databases[${index}].anchorKind`),
         anchorHex: typeof db.anchorHex === 'string' ? db.anchorHex : '',
+        schemaVersion: asNumber(db.schemaVersion ?? 2, `databases[${index}].schemaVersion`) as 2 | 3,
+        scriptHashLength: asNumber(
+          db.scriptHashLength ?? 20,
+          `databases[${index}].scriptHashLength`,
+        ) as 20 | 32,
+        tagSize: asNumber(db.tagSize ?? 8, `databases[${index}].tagSize`) as 8 | 16,
+        indexSlotSize: asNumber(
+          db.indexSlotSize ?? 13,
+          `databases[${index}].indexSlotSize`,
+        ) as 13 | 21,
       };
     }),
   };
+  catalog.databases.forEach(catalogSchemaVersion);
+  return catalog;
 }
 
 /** Pre-built request: [4B len=1 LE][1B variant=REQ_GET_DB_CATALOG] */
@@ -440,6 +472,7 @@ export function decodeDatabaseCatalog(data: Uint8Array): DatabaseCatalog {
       // Patched from the trailing ext section below; defaults for a
       // legacy server that doesn't emit it.
       indexMasterSeed: 0n, chunkMasterSeed: 0n, anchorKind: 0, anchorHex: "",
+      schemaVersion: 2, scriptHashLength: 20, tagSize: 8, indexSlotSize: 13,
     });
   }
 
@@ -464,6 +497,23 @@ export function decodeDatabaseCatalog(data: Uint8Array): DatabaseCatalog {
     }
   }
 
+  const CATALOG_EXT_V2 = 0x02;
+  if (pos < data.length && data[pos] === CATALOG_EXT_V2) {
+    pos++;
+    for (const db of databases) {
+      if (pos + 3 > data.length) throw new Error('Truncated catalog schema extension');
+      const tuple = [data[pos], data[pos + 1], data[pos + 2]];
+      pos += 3;
+      if (tuple[0] === 2 && tuple[1] === 20 && tuple[2] === 8) {
+        Object.assign(db, { schemaVersion: 2, scriptHashLength: 20, tagSize: 8, indexSlotSize: 13 });
+      } else if (tuple[0] === 3 && tuple[1] === 32 && tuple[2] === 16) {
+        Object.assign(db, { schemaVersion: 3, scriptHashLength: 32, tagSize: 16, indexSlotSize: 21 });
+      } else {
+        throw new Error(`Invalid catalog schema tuple for db_id ${db.dbId}: ${tuple.join(',')}`);
+      }
+    }
+  }
+  databases.forEach(catalogSchemaVersion);
   return { databases };
 }
 

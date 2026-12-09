@@ -6,13 +6,14 @@ use crate::{
     AeadPageStore, CircuitDirectChunkReader, CircuitDirectIndexReader, CircuitEvictionSchedule,
     CircuitOram, CircuitOramState, CircuitStoreAuthLayout, CircuitStoreAuthState,
     CircuitStressPattern, DirectChunkPackedBlockReader, DirectIndexPackedBlockReader, DirectLevel,
-    DirectOramDatasetBindingV1, DirectOramEstimate, DirectOramSizing, DirectTableInfo,
-    DirectTableMetadata, EmbeddedTreePageStore, Error, FilePageStore, FrontCachedPageStore,
-    OramParams, PageStore, PathPageStore, Result, RingStressConfig, RingStressReport,
-    TieredMerklePageStore, TieredMerkleRootBuilder, TrustedBlockSource, AEAD_OVERHEAD,
-    DIRECT_CHUNK_RECORD_SIZE, DIRECT_INDEX_DEFAULT_HASH_FNS, DIRECT_INDEX_DEFAULT_LOAD_FACTOR,
-    DIRECT_INDEX_DEFAULT_SEED, DIRECT_INDEX_DEFAULT_SLOTS_PER_BIN, DIRECT_INDEX_INPUT_RECORD_SIZE,
-    DIRECT_SCRIPT_HASH_SIZE, EMBEDDED_TREE_AUTH_BYTES_PER_PAGE,
+    DirectOramDatasetBindingV1, DirectOramDatasetBindingV2, DirectOramEstimate, DirectOramSizing,
+    DirectTableInfo, DirectTableMetadata, EmbeddedTreePageStore, Error, FilePageStore,
+    FrontCachedPageStore, OramParams, PageStore, PathPageStore, Result, RingStressConfig,
+    RingStressReport, TieredMerklePageStore, TieredMerkleRootBuilder, TrustedBlockSource,
+    AEAD_OVERHEAD, DIRECT_CHUNK_RECORD_SIZE, DIRECT_INDEX_DEFAULT_HASH_FNS,
+    DIRECT_INDEX_DEFAULT_LOAD_FACTOR, DIRECT_INDEX_DEFAULT_SEED,
+    DIRECT_INDEX_DEFAULT_SLOTS_PER_BIN, DIRECT_INDEX_INPUT_RECORD_SIZE, DIRECT_SCRIPT_HASH_SIZE,
+    EMBEDDED_TREE_AUTH_BYTES_PER_PAGE,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use rand::{RngCore, SeedableRng};
@@ -175,6 +176,9 @@ enum Command {
         /// Expected SHA-256 of utxo_chunks_nodust.bin.
         #[arg(long)]
         expected_chunks_sha256: Option<String>,
+        /// Build DB V3 images with 32-byte script keys and 37-byte INDEX records.
+        #[arg(long)]
+        schema_v3: bool,
         /// Fail closed unless certified DB evidence and expected direct source hashes match.
         #[arg(long)]
         strict_source_binding: bool,
@@ -509,6 +513,7 @@ where
             expected_bhtm_tree_root,
             expected_index_sha256,
             expected_chunks_sha256,
+            schema_v3,
             strict_source_binding,
         } => {
             let evidence_inputs = DirectBuildEvidenceInputs::parse(
@@ -531,7 +536,7 @@ where
                         .into(),
                 ));
             }
-            build_direct_images(
+            build_direct_images_with_schema(
                 &index_file,
                 &chunks_file,
                 &out_dir,
@@ -555,6 +560,7 @@ where
                 index_seed,
                 parse_seed(seed_hex.as_deref(), 0x0a)?,
                 evidence_inputs,
+                schema_v3,
             )?;
         }
         Command::BenchDirect {
@@ -1621,15 +1627,50 @@ fn direct_infos(
     index_load_factor: f64,
     index_seed: u64,
 ) -> Result<[DirectTableInfo; 2]> {
+    direct_infos_with_schema(
+        index_file,
+        chunks_file,
+        index_slots_per_bin,
+        index_hash_fns,
+        index_load_factor,
+        index_seed,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn direct_infos_with_schema(
+    index_file: &Path,
+    chunks_file: &Path,
+    index_slots_per_bin: usize,
+    index_hash_fns: usize,
+    index_load_factor: f64,
+    index_seed: u64,
+    schema_v3: bool,
+) -> Result<[DirectTableInfo; 2]> {
     Ok([
-        DirectTableInfo::from_index_file(
-            index_file,
-            index_slots_per_bin,
-            index_hash_fns,
-            index_load_factor,
-            index_seed,
-        )?,
-        DirectTableInfo::from_chunks_file(chunks_file)?,
+        if schema_v3 {
+            DirectTableInfo::from_index_file_v3(
+                index_file,
+                index_slots_per_bin,
+                index_hash_fns,
+                index_load_factor,
+                index_seed,
+            )?
+        } else {
+            DirectTableInfo::from_index_file(
+                index_file,
+                index_slots_per_bin,
+                index_hash_fns,
+                index_load_factor,
+                index_seed,
+            )?
+        },
+        if schema_v3 {
+            DirectTableInfo::from_chunks_file_v3(chunks_file)?
+        } else {
+            DirectTableInfo::from_chunks_file(chunks_file)?
+        },
     ])
 }
 
@@ -1950,6 +1991,10 @@ struct DirectSourceFileEvidence {
     sha256_bytes: [u8; 32],
 }
 
+fn ctl_script_hash_len_v2() -> u32 {
+    20
+}
+
 #[derive(Debug, Deserialize)]
 struct ServerDbManifestForDirect {
     direct_oram: Option<DirectOramManifestSectionV1>,
@@ -1959,6 +2004,8 @@ struct ServerDbManifestForDirect {
 #[serde(deny_unknown_fields)]
 struct DirectOramManifestSectionV1 {
     version: u32,
+    #[serde(default = "ctl_script_hash_len_v2")]
+    script_hash_len: u32,
     index_sha256: String,
     index_bytes: u64,
     index_records: u64,
@@ -2371,10 +2418,19 @@ fn load_direct_dataset_binding(
     let section = manifest.direct_oram.ok_or_else(|| {
         Error::InvalidInput("server DB manifest has no typed [direct_oram] section".into())
     })?;
-    if section.version != 1 {
+    let v3 = infos[0].script_hash_len == 32;
+    if infos[1].script_hash_len != infos[0].script_hash_len
+        || section.script_hash_len as usize != infos[0].script_hash_len
+    {
+        return Err(Error::InvalidInput(
+            "Direct ORAM INDEX, CHUNK, and manifest key widths must agree".into(),
+        ));
+    }
+    let expected_version = if v3 { 2 } else { 1 };
+    if section.version != expected_version {
         return Err(Error::InvalidInput(format!(
-            "unsupported server DB direct_oram version {}",
-            section.version
+            "unsupported server DB direct_oram version {} for key width {}",
+            section.version, section.script_hash_len
         )));
     }
     let index_sha256 = parse_32_hex(&section.index_sha256)?;
@@ -2432,7 +2488,9 @@ fn load_direct_dataset_binding(
         index_load_factor_ppb: section.index_load_factor_ppb,
         index_seed: section.index_seed,
     };
-    binding.validate()?;
+    if !v3 {
+        binding.validate()?;
+    }
     Ok(Some(binding))
 }
 
@@ -2991,7 +3049,7 @@ fn display_block_hash_hex(hash: &[u8; 32]) -> String {
     hex::encode(display)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 fn build_direct_images(
     index_file: &Path,
     chunks_file: &Path,
@@ -3016,6 +3074,61 @@ fn build_direct_images(
     index_seed: u64,
     seed: [u8; 32],
     evidence_inputs: DirectBuildEvidenceInputs,
+) -> Result<()> {
+    build_direct_images_with_schema(
+        index_file,
+        chunks_file,
+        out_dir,
+        trusted_state_dir,
+        level,
+        pack,
+        leaf_divisor,
+        bucket_size,
+        stash_capacity,
+        encrypted,
+        key_hex,
+        state_key_hex,
+        cache_levels,
+        auth_store,
+        auth_layout,
+        auth_trusted_levels,
+        auth_hash_page_size,
+        index_slots_per_bin,
+        index_hash_fns,
+        index_load_factor,
+        index_seed,
+        seed,
+        evidence_inputs,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_direct_images_with_schema(
+    index_file: &Path,
+    chunks_file: &Path,
+    out_dir: &Path,
+    trusted_state_dir: Option<&Path>,
+    level: DirectLevelArg,
+    pack: usize,
+    leaf_divisor: usize,
+    bucket_size: usize,
+    stash_capacity: usize,
+    encrypted: bool,
+    key_hex: Option<&str>,
+    state_key_hex: Option<&str>,
+    cache_levels: usize,
+    auth_store: bool,
+    auth_layout: AuthLayoutArg,
+    auth_trusted_levels: usize,
+    auth_hash_page_size: usize,
+    index_slots_per_bin: usize,
+    index_hash_fns: usize,
+    index_load_factor: f64,
+    index_seed: u64,
+    seed: [u8; 32],
+    evidence_inputs: DirectBuildEvidenceInputs,
+    schema_v3: bool,
 ) -> Result<()> {
     if pack == 0 {
         return Err(Error::InvalidInput("--pack must be > 0".into()));
@@ -3094,13 +3207,14 @@ fn build_direct_images(
         seed
     };
 
-    let infos = direct_infos(
+    let infos = direct_infos_with_schema(
         index_file,
         chunks_file,
         index_slots_per_bin,
         index_hash_fns,
         index_load_factor,
         index_seed,
+        schema_v3,
     )?;
     let source_files = direct_source_files_evidence(&infos)?;
     let certified_db = load_certified_db_binding(&evidence_inputs)?;
@@ -3256,7 +3370,9 @@ fn persist_direct_metadata_set(entries: &[(PathBuf, DirectTableMetadata)]) -> Re
     if entries.len() == 2 {
         let left = entries[0].1.dataset_binding;
         let right = entries[1].1.dataset_binding;
-        if left != right {
+        let left_v2 = entries[0].1.dataset_binding_v2;
+        let right_v2 = entries[1].1.dataset_binding_v2;
+        if left != right || left_v2 != right_v2 {
             return Err(Error::InvalidInput(
                 "INDEX and CHUNK metadata do not carry one identical dataset binding".into(),
             ));
@@ -3283,6 +3399,30 @@ fn persist_direct_metadata_set(entries: &[(PathBuf, DirectTableMetadata)]) -> Re
         }
     }
     Ok(())
+}
+
+fn bind_direct_metadata(
+    metadata: DirectTableMetadata,
+    binding: &DirectOramDatasetBindingV1,
+) -> Result<DirectTableMetadata> {
+    if metadata.script_hash_len == 32 {
+        metadata.bind_dataset_v2(DirectOramDatasetBindingV2 {
+            server_db_manifest_sha256: binding.server_db_manifest_sha256,
+            index_sha256: binding.index_sha256,
+            index_bytes: binding.index_bytes,
+            index_records: binding.index_records,
+            chunk_sha256: binding.chunk_sha256,
+            chunk_bytes: binding.chunk_bytes,
+            chunk_records: binding.chunk_records,
+            index_slots_per_bin: binding.index_slots_per_bin,
+            index_hash_fns: binding.index_hash_fns,
+            index_load_factor_ppb: binding.index_load_factor_ppb,
+            index_seed: binding.index_seed,
+            script_hash_len: 32,
+        })
+    } else {
+        metadata.bind_dataset(*binding)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3331,7 +3471,7 @@ fn build_direct_table(
             let source = DirectIndexPackedBlockReader::from_bytes(info.clone(), pack, bytes)?;
             let mut metadata = source.metadata().clone();
             if let Some(binding) = dataset_binding {
-                metadata = metadata.bind_dataset(binding)?;
+                metadata = bind_direct_metadata(metadata, &binding)?;
             }
             let evidence = build_direct_table_from_source(
                 &paths,
@@ -3356,7 +3496,7 @@ fn build_direct_table(
             let source = DirectChunkPackedBlockReader::from_bytes(info.clone(), pack, bytes)?;
             let mut metadata = source.metadata().clone();
             if let Some(binding) = dataset_binding {
-                metadata = metadata.bind_dataset(binding)?;
+                metadata = bind_direct_metadata(metadata, &binding)?;
             }
             let evidence = build_direct_table_from_source(
                 &paths,

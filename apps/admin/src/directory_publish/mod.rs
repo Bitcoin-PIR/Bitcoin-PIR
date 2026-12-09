@@ -1015,7 +1015,7 @@ pub(crate) fn install_default_crypto_provider() {
     use std::sync::OnceLock;
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = pir_channel::tls_pq::pq_ring_provider().install_default();
     });
 }
 

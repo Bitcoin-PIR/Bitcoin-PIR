@@ -6,8 +6,9 @@ use pir_runtime_core::onionpir::{
 use pir_runtime_core::opcodes::{RETIRED_CREDIT_PRESENT_KINDS, RETIRED_OPCODES};
 use pir_runtime_core::protocol::{
     REQ_BUCKET_MERKLE_SIB_BATCH, REQ_BUCKET_MERKLE_TREE_TOPS, REQ_CHUNK_BATCH,
-    REQ_HARMONY_BATCH_QUERY, REQ_HARMONY_HINTS, REQ_HARMONY_HINTS_V2, REQ_HARMONY_HINTS_V2_HALF,
-    REQ_INDEX_BATCH, REQ_ORAM_LOOKUP,
+    REQ_HARMONY_BATCH_QUERY, REQ_HARMONY_HINTS, REQ_HARMONY_HINTS_256, REQ_HARMONY_HINTS_V2,
+    REQ_HARMONY_HINTS_V2_HALF, REQ_HARMONY_HINTS_V3, REQ_HARMONY_HINTS_V3_HALF, REQ_INDEX_BATCH,
+    REQ_ORAM_LOOKUP, REQ_ORAM_LOOKUP_V2,
 };
 use pir_server_common::credit_issuer::validate_presentation;
 use pir_server_common::serve::is_query_bearing_variant;
@@ -19,6 +20,7 @@ const QUERY_VARIANTS: &[u8] = &[
     REQ_BUCKET_MERKLE_TREE_TOPS,
     REQ_HARMONY_BATCH_QUERY,
     REQ_ORAM_LOOKUP,
+    REQ_ORAM_LOOKUP_V2,
     REQ_REGISTER_KEYS,
     REQ_ONIONPIR_INDEX_QUERY,
     REQ_ONIONPIR_CHUNK_QUERY,
@@ -43,6 +45,9 @@ fn serve_queries_gate_covers_exact_query_opcodes() {
         REQ_HARMONY_HINTS,
         REQ_HARMONY_HINTS_V2,
         REQ_HARMONY_HINTS_V2_HALF,
+        REQ_HARMONY_HINTS_V3,
+        REQ_HARMONY_HINTS_V3_HALF,
+        REQ_HARMONY_HINTS_256,
     ] {
         assert!(!is_query_bearing_variant(hint_op));
     }

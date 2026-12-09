@@ -307,3 +307,53 @@ fn check_freshness_rejects_future_dated() {
         other => panic!("expected Protocol(future), got {:?}", other),
     }
 }
+
+#[tokio::test]
+async fn announce_v2_hybrid_roundtrip_pin_and_kem_binding() {
+    use pir_identity::hybrid::{
+        sign_channel_manifest_v2, sign_identity_cert_v2, HybridSigningKey, HYBRID_SEED_LEN,
+    };
+
+    let op_sk = HybridSigningKey::from_seed(&[0x11u8; HYBRID_SEED_LEN]);
+    let srv_sk = HybridSigningKey::from_seed(&[0x22u8; HYBRID_SEED_LEN]);
+    let cert = sign_identity_cert_v2(&op_sk, "pir-pq", srv_sk.verifying_key(), 0, 0).unwrap();
+    let kem_ek = [0x44u8; MLKEM768_EK_LEN];
+    let manifest = sign_channel_manifest_v2(
+        &srv_sk,
+        "pir-pq",
+        [0x33u8; 32],
+        kem_ek,
+        [0x55u8; 32],
+        "v2rev",
+        vec![[0x66u8; 32]],
+        1_750_000_000,
+    )
+    .unwrap();
+    let bundle = AnnouncementBundleV2 { cert, manifest };
+    let encoded = bundle.encode();
+
+    let mut reply = vec![RESP_ANNOUNCE];
+    reply.extend_from_slice(&(encoded.len() as u32).to_le_bytes());
+    reply.extend_from_slice(&encoded);
+
+    let mut mock = MockTransport {
+        reply,
+        last_request: Mutex::new(Vec::new()),
+    };
+    let v = announce_v2(&mut mock).await.unwrap();
+    assert!(v.chain_verified);
+    v.check_pinned_operator(&op_sk.verifying_key(), 1_750_000_100)
+        .unwrap();
+    v.check_channel_binding(&[0x33u8; 32], &kem_ek).unwrap();
+
+    // Wrong KEM encapsulation key must fail binding.
+    let mut bad_kem = kem_ek;
+    bad_kem[0] ^= 0x01;
+    assert!(v.check_channel_binding(&[0x33u8; 32], &bad_kem).is_err());
+
+    // Wrong pinned operator key must fail.
+    let other_op = HybridSigningKey::from_seed(&[0x99u8; HYBRID_SEED_LEN]);
+    assert!(v
+        .check_pinned_operator(&other_op.verifying_key(), 1_750_000_100)
+        .is_err());
+}

@@ -29,8 +29,7 @@ use std::time::Instant;
 /// Override with `--data-dir <D>`.
 const DEFAULT_DATA_DIR: &str = "/Volumes/Bitcoin/data/intermediate";
 
-const ENTRY_SIZE_RAW: usize = 68; // raw UTXO entry from utxo_set.bin
-const SCRIPT_HASH_SIZE: usize = 20;
+// Raw UTXO and INDEX widths are selected by --schema-v3.
 const TXID_SIZE: usize = 32;
 
 /// OnionPIR entry size derived from the linked `onionpir` crate at runtime.
@@ -43,8 +42,7 @@ fn onion_entry_size() -> usize {
     onionpir::params_info(0).entry_size as usize
 }
 
-/// New index entry: 20B script_hash + 4B entry_id + 2B byte_offset + 1B num_entries
-const ONION_INDEX_RECORD_SIZE: usize = 20 + 4 + 2 + 1; // 27
+/// New index entry: script key + entry_id + byte_offset + num_entries.
 
 const DEFAULT_PARTITIONS: usize = 4;
 const DUST_THRESHOLD: u64 = 576;
@@ -100,9 +98,10 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn parse_cli() -> (usize, String) {
+fn parse_cli() -> (usize, String, bool) {
     let args: Vec<String> = env::args().collect();
     let mut partitions = DEFAULT_PARTITIONS;
+    let mut schema_v3 = false;
     let mut data_dir = DEFAULT_DATA_DIR.to_string();
     let mut i = 1;
     while i < args.len() {
@@ -119,6 +118,7 @@ fn parse_cli() -> (usize, String) {
                     data_dir = args[i].clone();
                 }
             }
+            "--schema-v3" => schema_v3 = true,
             "-h" | "--help" => {
                 println!("Usage: {} [--partitions N] [--data-dir <dir>]", args[0]);
                 println!();
@@ -131,7 +131,7 @@ fn parse_cli() -> (usize, String) {
         }
         i += 1;
     }
-    (partitions, data_dir)
+    (partitions, data_dir, schema_v3)
 }
 
 // ─── Packing engine ─────────────────────────────────────────────────────────
@@ -287,7 +287,10 @@ fn main() {
     );
     println!();
 
-    let (num_partitions, data_dir) = parse_cli();
+    let (num_partitions, data_dir, schema_v3) = parse_cli();
+    let entry_size_raw = if schema_v3 { 80 } else { 68 };
+    let script_hash_size = if schema_v3 { 32 } else { 20 };
+    let onion_index_record_size = script_hash_size + 7;
     std::fs::create_dir_all(&data_dir).expect("create data dir");
     let input_path = format!("{}/utxo_set.bin", data_dir);
     let packed_path = format!("{}/onion_packed_entries.bin", data_dir);
@@ -298,7 +301,7 @@ fn main() {
         "  OnionPIR entry size: {} bytes (from onionpir::params_info(0))",
         packed_entry_size
     );
-    println!("  Index entry size:    {} bytes", ONION_INDEX_RECORD_SIZE);
+    println!("  Index entry size:    {} bytes", onion_index_record_size);
     println!("  Partitions:          {}", num_partitions);
     println!("  Dust threshold:      {} sats", DUST_THRESHOLD);
     println!("  Max UTXOs/SPK:       {} (skip larger)", MAX_UTXOS_PER_SPK);
@@ -313,8 +316,8 @@ fn main() {
     println!("[1] Memory-mapping input...");
     let input_file = File::open(&input_path).expect("open input");
     let mmap = unsafe { Mmap::map(&input_file) }.expect("mmap");
-    let entry_count = mmap.len() / ENTRY_SIZE_RAW;
-    assert_eq!(mmap.len() % ENTRY_SIZE_RAW, 0);
+    let entry_count = mmap.len() / entry_size_raw;
+    assert_eq!(mmap.len() % entry_size_raw, 0);
     println!(
         "  {} entries ({})",
         entry_count,
@@ -349,35 +352,37 @@ fn main() {
         // ── 3a. Build HashMap ────────────────────────────────────────────
         let build_start = Instant::now();
         let estimated_keys = 80_000_000 / num_partitions;
-        let mut map: HashMap<[u8; SCRIPT_HASH_SIZE], Vec<ShortenedEntry>> =
-            HashMap::with_capacity(estimated_keys);
+        let mut map: HashMap<Vec<u8>, Vec<ShortenedEntry>> = HashMap::with_capacity(estimated_keys);
 
         let one_percent = entry_count.max(1) / 100;
         let mut last_pct = 0u64;
         let mut partition_dust = 0u64;
 
         for i in 0..entry_count {
-            let base = i * ENTRY_SIZE_RAW;
-            let chunk = &mmap[base..base + ENTRY_SIZE_RAW];
+            let base = i * entry_size_raw;
+            let chunk = &mmap[base..base + entry_size_raw];
 
             if chunk[0] as usize % num_partitions != partition {
                 continue;
             }
 
-            let amount = u64::from_le_bytes(chunk[56..64].try_into().unwrap());
+            let amount_at = script_hash_size + 36;
+            let amount = u64::from_le_bytes(chunk[amount_at..amount_at + 8].try_into().unwrap());
             if amount <= DUST_THRESHOLD {
                 partition_dust += 1;
                 continue;
             }
 
-            let mut script_hash = [0u8; SCRIPT_HASH_SIZE];
-            script_hash.copy_from_slice(&chunk[..SCRIPT_HASH_SIZE]);
+            let mut script_hash = vec![0u8; script_hash_size];
+            script_hash.copy_from_slice(&chunk[..script_hash_size]);
 
             let mut txid = [0u8; TXID_SIZE];
-            txid.copy_from_slice(&chunk[20..52]);
+            txid.copy_from_slice(&chunk[script_hash_size..script_hash_size + TXID_SIZE]);
 
-            let vout = u32::from_le_bytes(chunk[52..56].try_into().unwrap());
-            let height = u32::from_le_bytes(chunk[64..68].try_into().unwrap());
+            let vout_at = script_hash_size + 32;
+            let vout = u32::from_le_bytes(chunk[vout_at..vout_at + 4].try_into().unwrap());
+            let height_at = script_hash_size + 44;
+            let height = u32::from_le_bytes(chunk[height_at..height_at + 4].try_into().unwrap());
 
             map.entry(script_hash).or_default().push(ShortenedEntry {
                 txid,
@@ -412,8 +417,7 @@ fn main() {
 
         // ── 3b. Sort by script_hash for deterministic ordering ──────────
         let sort_start = Instant::now();
-        let mut sorted_entries: Vec<([u8; SCRIPT_HASH_SIZE], Vec<ShortenedEntry>)> =
-            map.drain().collect();
+        let mut sorted_entries: Vec<(Vec<u8>, Vec<ShortenedEntry>)> = map.drain().collect();
         sorted_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         println!(
             "  Sorted {} entries by script_hash ({:.2?})",
@@ -506,7 +510,7 @@ fn main() {
     // ── 5. Summary ─────────────────────────────────────────────────────
     let total_elapsed = total_start.elapsed();
     let packed_file_size = packer.entry_count * packed_entry_size as u64;
-    let index_file_size = (total_groups + total_whale) * ONION_INDEX_RECORD_SIZE as u64;
+    let index_file_size = (total_groups + total_whale) * onion_index_record_size as u64;
 
     println!("=== Summary ===");
     println!("Input entries:        {}", entry_count);
@@ -525,7 +529,7 @@ fn main() {
         "Index file size:      {} ({} entries × {} B)",
         format_bytes(index_file_size),
         total_groups + total_whale,
-        ONION_INDEX_RECORD_SIZE
+        onion_index_record_size
     );
     println!();
     println!(

@@ -255,6 +255,110 @@ impl DpfClient {
         Ok(())
     }
 
+    /// Upgrade both server connections using the 1-RTT hybrid X25519 +
+    /// ML-KEM-768 channel handshake (`REQ_HANDSHAKE_V2`), minting fresh OS
+    /// randomness internally.
+    pub async fn upgrade_to_secure_channel_v2(
+        &mut self,
+        server_static_pub_0: [u8; 32],
+        server_static_kem_ek_0: &[u8; crate::channel::MLKEM768_EK_LEN],
+        server_static_pub_1: [u8; 32],
+        server_static_kem_ek_1: &[u8; crate::channel::MLKEM768_EK_LEN],
+    ) -> PirResult<()> {
+        let mut x25519_0 = [0u8; 32];
+        let mut kem_0 = [0u8; crate::channel::MLKEM768_SEED_LEN];
+        let mut encap_0 = [0u8; crate::channel::MLKEM768_ENCAP_RAND_LEN];
+        let mut nonce_0 = [0u8; 32];
+        let mut x25519_1 = [0u8; 32];
+        let mut kem_1 = [0u8; crate::channel::MLKEM768_SEED_LEN];
+        let mut encap_1 = [0u8; crate::channel::MLKEM768_ENCAP_RAND_LEN];
+        let mut nonce_1 = [0u8; 32];
+        for buf in [
+            &mut x25519_0[..],
+            &mut kem_0[..],
+            &mut encap_0[..],
+            &mut nonce_0[..],
+            &mut x25519_1[..],
+            &mut kem_1[..],
+            &mut encap_1[..],
+            &mut nonce_1[..],
+        ] {
+            getrandom::getrandom(buf)
+                .map_err(|e| PirError::Protocol(format!("getrandom: {}", e)))?;
+        }
+        self.upgrade_to_secure_channel_v2_with_seeds(
+            server_static_pub_0,
+            server_static_kem_ek_0,
+            x25519_0,
+            kem_0,
+            encap_0,
+            nonce_0,
+            server_static_pub_1,
+            server_static_kem_ek_1,
+            x25519_1,
+            kem_1,
+            encap_1,
+            nonce_1,
+        )
+        .await
+    }
+
+    /// Binding-friendly hybrid upgrade using caller-supplied ephemeral seeds
+    /// so `REQ_ATTEST_V3` can commit to `(x25519_eph, kem_eph_ek)`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upgrade_to_secure_channel_v2_with_seeds(
+        &mut self,
+        server_static_pub_0: [u8; 32],
+        server_static_kem_ek_0: &[u8; crate::channel::MLKEM768_EK_LEN],
+        x25519_seed_0: [u8; 32],
+        kem_seed_0: [u8; crate::channel::MLKEM768_SEED_LEN],
+        static_encap_rand_0: [u8; crate::channel::MLKEM768_ENCAP_RAND_LEN],
+        hs_nonce_0: [u8; 32],
+        server_static_pub_1: [u8; 32],
+        server_static_kem_ek_1: &[u8; crate::channel::MLKEM768_EK_LEN],
+        x25519_seed_1: [u8; 32],
+        kem_seed_1: [u8; crate::channel::MLKEM768_SEED_LEN],
+        static_encap_rand_1: [u8; crate::channel::MLKEM768_ENCAP_RAND_LEN],
+        hs_nonce_1: [u8; 32],
+    ) -> PirResult<()> {
+        let raw0 = self
+            .conn0
+            .take()
+            .ok_or_else(|| PirError::Protocol("upgrade: server0 not connected".into()))?;
+        let raw1 = match self.conn1.take() {
+            Some(c) => c,
+            None => {
+                self.conn0 = Some(raw0);
+                return Err(PirError::Protocol("upgrade: server1 not connected".into()));
+            }
+        };
+
+        let wrapped0 = crate::channel::establish_v2(
+            raw0,
+            server_static_pub_0,
+            server_static_kem_ek_0,
+            x25519_seed_0,
+            kem_seed_0,
+            static_encap_rand_0,
+            hs_nonce_0,
+        )
+        .await?;
+        let wrapped1 = crate::channel::establish_v2(
+            raw1,
+            server_static_pub_1,
+            server_static_kem_ek_1,
+            x25519_seed_1,
+            kem_seed_1,
+            static_encap_rand_1,
+            hs_nonce_1,
+        )
+        .await?;
+
+        self.conn0 = Some(Box::new(wrapped0));
+        self.conn1 = Some(Box::new(wrapped1));
+        Ok(())
+    }
+
     /// Like [`PirClient::query_batch`], but every slot is `Some` and carries
     /// the bins the query probed (`index_bins`, `chunk_bins`,
     /// `matched_index_idx`) for an inspector. A not-found query is an empty
@@ -268,6 +372,15 @@ impl DpfClient {
     pub async fn query_batch_with_inspector(
         &mut self,
         script_hashes: &[ScriptHash],
+        db_id: u8,
+    ) -> PirResult<Vec<QueryResult>> {
+        self.query_keys_with_inspector(&v2_script_keys(script_hashes), db_id)
+            .await
+    }
+
+    pub async fn query_keys_with_inspector(
+        &mut self,
+        script_hashes: &[ScriptKey],
         db_id: u8,
     ) -> PirResult<Vec<QueryResult>> {
         if !self.is_connected() {
@@ -284,7 +397,7 @@ impl DpfClient {
 
         let step = SyncStep::from_db_info(&db_info);
         let (results, traces) = self
-            .execute_step_traced(script_hashes, &step, &db_info)
+            .execute_step_traced_keys(script_hashes, &step, &db_info)
             .await?;
         Ok(results
             .into_iter()
@@ -366,12 +479,55 @@ impl DpfClient {
         run
     }
 
+    /// Dual-schema progress-aware sync, preserving the V2 observer contract.
+    pub async fn sync_keys_with_progress(
+        &mut self,
+        script_keys: &[ScriptKey],
+        last_height: Option<u32>,
+        progress: &dyn SyncProgress,
+    ) -> PirResult<SyncResult> {
+        let run = async {
+            require_fresh_sync(last_height)?;
+            if !self.is_connected() {
+                self.connect().await?;
+            }
+            let catalog = match &self.catalog {
+                Some(catalog) => catalog.clone(),
+                None => self.fetch_catalog().await?,
+            };
+            let plan = self.compute_sync_plan(&catalog, last_height)?;
+            self.run_sync_plan_keys(script_keys, &plan, None, progress)
+                .await
+        }
+        .await;
+        if let Err(error) = &run {
+            progress.on_error(error);
+        }
+        run
+    }
+
     /// Run `plan` on top of `cached_results` (see [`require_sync_base`]),
     /// firing `progress` per step. Shared by `sync`, `sync_with_plan` and
     /// [`sync_with_progress`](Self::sync_with_progress).
     pub(super) async fn run_sync_plan(
         &mut self,
         script_hashes: &[ScriptHash],
+        plan: &SyncPlan,
+        cached_results: Option<&[Option<QueryResult>]>,
+        progress: &dyn SyncProgress,
+    ) -> PirResult<SyncResult> {
+        self.run_sync_plan_keys(
+            &v2_script_keys(script_hashes),
+            plan,
+            cached_results,
+            progress,
+        )
+        .await
+    }
+
+    pub(super) async fn run_sync_plan_keys(
+        &mut self,
+        script_hashes: &[ScriptKey],
         plan: &SyncPlan,
         cached_results: Option<&[Option<QueryResult>]>,
         progress: &dyn SyncProgress,
@@ -422,7 +578,9 @@ impl DpfClient {
                 .ok_or(PirError::DatabaseNotFound(step.db_id))?
                 .clone();
 
-            let step_results = self.execute_step(script_hashes, step, &db_info).await?;
+            let step_results = self
+                .execute_step_keys(script_hashes, step, &db_info)
+                .await?;
             // Single coarse tick per step: `execute_step` reports no finer progress.
             progress.on_step_progress(step_idx, 1.0);
 

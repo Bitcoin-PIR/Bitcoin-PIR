@@ -2,7 +2,7 @@
 name = "pir-identity"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.78"
+rust-version = "1.85"
 authors = ["Bitcoin PIR contributors"]
 description = "Operator-signed server identity primitives for Bitcoin PIR: two-tier Ed25519 cert chain (operator IdentityCert → server-side ChannelManifest) used by the REQ_ANNOUNCE opcode to authenticate `server_static_pub`, which hosts without hardware attestation cannot otherwise prove."
 license = "MIT OR Apache-2.0"
@@ -17,3 +17,6 @@ categories = ["cryptography", "cryptography::cryptocurrencies"]
 # Ed25519 sign + verify. Same crate already pulled in by
 # pir-runtime-core / pir-sdk-client / bpir-admin so no new git dep.
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+# Post-quantum ML-DSA-65 (FIPS 204) pure-Rust implementation for hybrid V2 identity.
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65"] }
+zeroize = { version = "1", default-features = false, features = ["derive"] }

@@ -16,9 +16,9 @@ import {
 } from './constants.js';
 
 import {
-  deriveGroups, deriveCuckooKeyGeneric, cuckooHash,
+  deriveGroups, deriveGroupsV3, deriveCuckooKeyGeneric, cuckooHash, cuckooHashV3,
   deriveChunkGroups,
-  splitmix64, computeTag,
+  splitmix64, computeTag, computeTagV3,
   sha256,
 } from './hash.js';
 
@@ -27,7 +27,7 @@ import { decodeResultData, DummyRng } from './codec.js';
 import { unpackOnionPlaintext } from './onion-unpack.js';
 import { findEntryInOnionPirIndexResult } from './scan.js';
 import { ManagedWebSocket } from './ws.js';
-import { fetchServerInfoJson } from './server-info.js';
+import { catalogSchemaVersion, fetchServerInfoJson } from './server-info.js';
 import {
   requireSdkWasm,
   type WasmAnnounceVerification,
@@ -68,14 +68,8 @@ import {
 
 // ─── Constants for OnionPIR v2 layout ─────────────────────────────────────
 
-// Post-port (commit 7): the byte count per decrypted bin is no longer a
-// hardcoded 3840 — it equals `params_info().entry_size` (3328 for
-// CONFIG_N2048_K1, 19968 for CONFIG_N4096_K2_MP). The TS port of the
-// Rust `pir-core::onion_unpack` helper at `./onion-unpack.ts` returns
-// exactly `entry_size` bytes from `decryptResponse`. The legacy
-// constant is kept as a defensive upper-bound fallback only; the
-// runtime `params.entrySize` is the source of truth at each call site.
-const PACKED_ENTRY_SIZE = 3840;
+// The byte count per decrypted bin equals `params_info().entry_size`.
+// The TS port of `pir-core::onion_unpack` returns exactly that many bytes.
 
 /** Chunk cuckoo: 6 hash functions, group_size=1 */
 const CHUNK_CUCKOO_NUM_HASHES = 6;
@@ -757,6 +751,7 @@ export class OnionPirWebClient {
   private totalPacked = 0;
   private indexSlotsPerBin = 0;
   private indexSlotSize = 0;
+  private schemaVersion: 2 | 3 = 2;
 
   // WASM module
   private wasmModule: OnionPirModule | null = null;
@@ -824,6 +819,10 @@ export class OnionPirWebClient {
         chunkMasterSeed: `0x${db.chunkMasterSeed.toString(16)}`,
         anchorKind: db.anchorKind,
         anchorHex: db.anchorHex,
+        schemaVersion: catalogSchemaVersion(db),
+        scriptHashLength: db.scriptHashLength ?? (catalogSchemaVersion(db) === 3 ? 32 : 20),
+        tagSize: db.tagSize ?? (catalogSchemaVersion(db) === 3 ? 16 : 8),
+        indexSlotSize: db.indexSlotSize ?? (catalogSchemaVersion(db) === 3 ? 21 : 13),
       })),
     };
     return requireSdkWasm().WasmDatabaseCatalog.fromJson(json);
@@ -895,6 +894,13 @@ export class OnionPirWebClient {
     this.totalPacked = opi.total_packed_entries;
     this.indexSlotsPerBin = opi.index_slots_per_bin;
     this.indexSlotSize = opi.index_slot_size;
+    this.schemaVersion = entry ? catalogSchemaVersion(entry) : 2;
+    const expectedSlotSize = this.schemaVersion === 3 ? 23 : 15;
+    if (this.indexSlotSize !== expectedSlotSize) {
+      throw new Error(
+        `Onion INDEX slot size ${this.indexSlotSize} does not match DB schema ${this.schemaVersion}`,
+      );
+    }
   }
 
   /**
@@ -1326,6 +1332,12 @@ export class OnionPirWebClient {
     if (dbIdOverride !== undefined) this.setDbId(dbIdOverride);
     const dbId = this.dbId;
     if (scriptHashes.length === 0) return [];
+    const keyLength = this.schemaVersion === 3 ? 32 : 20;
+    for (const [index, key] of scriptHashes.entries()) {
+      if (key.length !== keyLength) {
+        throw new Error(`scriptKey[${index}] must be ${keyLength} bytes for schema ${this.schemaVersion}`);
+      }
+    }
 
     const progress = onProgress ?? (() => {});
     this.log(`=== Batch query: ${scriptHashes.length} script hashes (dbId=${dbId}, bins=${this.indexBins}/${this.chunkBins}) ===`);
@@ -1422,8 +1434,10 @@ export class OnionPirWebClient {
 
       // Prepare per-address info
       const addrInfos = scriptHashes.map(sh => ({
-        tag: computeTag(this.tagSeed, sh),
-        groups: deriveGroups(sh),
+        tag: this.schemaVersion === 3
+          ? computeTagV3(this.tagSeed, sh)
+          : computeTag(this.tagSeed, sh),
+        groups: this.schemaVersion === 3 ? deriveGroupsV3(sh) : deriveGroups(sh),
       }));
 
       interface IndexResult {
@@ -1475,7 +1489,9 @@ export class OnionPirWebClient {
             let bin: number;
             if (addrIdx !== undefined) {
               const key = deriveCuckooKeyGeneric(this.indexMasterSeed, g, h);
-              bin = cuckooHash(scriptHashes[addrIdx], key, this.indexBins);
+              bin = this.schemaVersion === 3
+                ? cuckooHashV3(scriptHashes[addrIdx], key, this.indexBins)
+                : cuckooHash(scriptHashes[addrIdx], key, this.indexBins);
             } else {
               bin = Number(this.rng.nextU64() % BigInt(this.indexBins));
             }
@@ -1546,12 +1562,8 @@ export class OnionPirWebClient {
               );
             }
             decrypted++;
-            // Hash the full unpacked bin (entry_size bytes). The
-            // legacy `PACKED_ENTRY_SIZE = 3840` slice would overshoot
-            // the new 3328-byte bin and read past the end; bound the
-            // slice by the actual unpack length.
-            const hashLen = Math.min(entryBytes.length, PACKED_ENTRY_SIZE);
-            const binHash = sha256(entryBytes.slice(0, hashLen));
+            // The Merkle leaf covers the full unpacked bin.
+            const binHash = sha256(entryBytes);
             // Per-group OnionPIR Merkle leaf key: `group` selects the
             // per-group INDEX tree, `bin` is the leaf index within it.
             binsForAddr.push({ hash: binHash, pbcGroup: group, bin });
@@ -1588,6 +1600,7 @@ export class OnionPirWebClient {
         }
       }
 
+      const chunkEntrySize = wasm.paramsInfo(this.chunkBins).entrySize;
       const foundCount = indexResults.filter(r => r !== null).length;
       this.log(`Level 1 complete: ${foundCount}/${N} found in ${totalIndexRounds} rounds`);
 
@@ -1628,7 +1641,7 @@ export class OnionPirWebClient {
             !Number.isSafeInteger(ir.entryId) || !Number.isSafeInteger(ir.numEntries) ||
             ir.entryId < 0 || ir.numEntries < 0 || end > this.totalPacked ||
             !Number.isSafeInteger(ir.byteOffset) || ir.byteOffset < 0 ||
-            ir.byteOffset >= PACKED_ENTRY_SIZE
+            ir.byteOffset >= chunkEntrySize
           ) {
             throw new Error(`OnionPIR INDEX result ${i} describes an invalid CHUNK range`);
           }
@@ -1783,13 +1796,12 @@ export class OnionPirWebClient {
                 `N=${chunkWasmParams.polyDegree} es=${chunkWasmParams.entrySize})`
               );
             }
-            const hashLen = Math.min(entryBytes.length, PACKED_ENTRY_SIZE);
-            decryptedEntries.set(qi.entryId, entryBytes.slice(0, hashLen));
+            decryptedEntries.set(qi.entryId, entryBytes);
             // Per-group OnionPIR Merkle DATA leaf — `qi.group` selects
             // the per-group DATA tree, `qi.bin` is the leaf index. The
             // leaf hash is OnionPIR's no-prefix SHA256(decrypted_bin).
             dataMerkle.set(qi.entryId, {
-              hash: sha256(entryBytes.slice(0, hashLen)),
+              hash: sha256(entryBytes),
               pbcGroup: qi.group,
               bin: qi.bin,
             });

@@ -28,7 +28,8 @@
 
 use js_sys::Uint8Array;
 use pir_sdk::{
-    BucketRef, DatabaseCatalog, DatabaseInfo, DatabaseKind, QueryResult, SyncPlan, UtxoEntry,
+    BucketRef, DatabaseCatalog, DatabaseInfo, DatabaseKind, DbSchema, QueryResult, SyncPlan,
+    UtxoEntry,
 };
 use wasm_bindgen::prelude::*;
 
@@ -55,7 +56,9 @@ pub use directory::{directory_catalog_requests_v1, verify_directory_catalog_v1};
 /// Same-socket attestation and encrypted-frame bridge for the standalone
 /// browser OnionPIR/SEAL implementation.
 pub mod standalone_channel;
-pub use standalone_channel::WasmStandaloneSecureChannelV1;
+pub use standalone_channel::{
+    WasmAttestV3Verification, WasmStandaloneSecureChannelV1, WasmStandaloneSecureChannelV2,
+};
 
 /// Async PIR clients (`WasmDpfClient` / `WasmHarmonyClient` / `WasmOramClient`) wrapping the
 /// native `pir-sdk-client` structs. On wasm32 they use
@@ -349,6 +352,16 @@ impl WasmDatabaseCatalog {
             } else {
                 DatabaseKind::Delta { base_height }
             };
+            let schema = match db_val
+                .get("schemaVersion")
+                .or_else(|| db_val.get("schema_version"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(2)
+            {
+                2 => DbSchema::V2,
+                3 => DbSchema::V3,
+                other => return Err(JsError::new(&format!("invalid schema version {other}"))),
+            };
 
             databases.push(DatabaseInfo {
                 db_id,
@@ -398,6 +411,7 @@ impl WasmDatabaseCatalog {
                     .and_then(|v| v.as_str())
                     .map(parse_hex_bytes)
                     .unwrap_or_default(),
+                schema,
             });
         }
 
@@ -437,6 +451,10 @@ fn database_info_to_json(db: &DatabaseInfo) -> serde_json::Value {
         "dpfNIndex": db.dpf_n_index,
         "dpfNChunk": db.dpf_n_chunk,
         "hasBucketMerkle": db.has_bucket_merkle,
+        "schemaVersion": db.schema_version(),
+        "scriptHashLength": db.script_hash_len(),
+        "tagSize": db.tag_size(),
+        "indexSlotSize": db.index_slot_size(),
         "indexMasterSeed": format!("0x{:016x}", db.index_master_seed),
         "chunkMasterSeed": format!("0x{:016x}", db.chunk_master_seed),
         // Chain anchor surfaced for the UI: the block hash + height the

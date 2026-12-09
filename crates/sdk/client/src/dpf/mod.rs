@@ -13,7 +13,8 @@ use crate::merkle_verify::{
     TreeTop,
 };
 use crate::protocol::{
-    decode_catalog, encode_request, REQ_GET_DB_CATALOG, RESP_DB_CATALOG, RESP_ERROR,
+    decode_catalog, encode_request, v2_script_keys, validate_script_keys, REQ_GET_DB_CATALOG,
+    RESP_DB_CATALOG, RESP_ERROR,
 };
 use crate::transport::PirTransport;
 use crate::verified_roots::VerifiedRootState;
@@ -21,10 +22,10 @@ use async_trait::async_trait;
 use libdpf::Dpf;
 use pir_sdk::{
     compute_sync_plan, merge_delta_batch, require_fresh_sync, require_sync_base, BucketRef,
-    ConnectionState, DatabaseCatalog, DatabaseInfo, Instant, LeakageRecorder, NoProgress,
-    PirBackendType, PirClient, PirError, PirMetrics, PirResult, QueryResult, RoundKind,
-    RoundProfile, ScriptHash, StateListener, SyncPlan, SyncProgress, SyncResult, SyncStep,
-    UtxoEntry,
+    ConnectionState, DatabaseCatalog, DatabaseInfo, DualSchemaPirClient, Instant, LeakageRecorder,
+    NoProgress, PirBackendType, PirClient, PirError, PirMetrics, PirResult, QueryResult, RoundKind,
+    RoundProfile, ScriptHash, ScriptKey, StateListener, SyncPlan, SyncProgress, SyncResult,
+    SyncStep, UtxoEntry,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -37,6 +38,8 @@ const INDEX_CUCKOO_NUM_HASHES: usize = 2;
 const CHUNK_CUCKOO_NUM_HASHES: usize = 2;
 
 /// Index slot size: 8B tag + 4B start_chunk_id + 1B num_chunks = 13 bytes.
+#[allow(dead_code)]
+#[cfg(test)]
 const INDEX_SLOT_SIZE: usize = 13;
 
 /// Slots per index bin.
@@ -49,6 +52,8 @@ const INDEX_SLOTS_PER_BIN: usize = 4;
 // `apps/server/src/eval.rs` for the server-side table layout.
 
 /// Tag size in bytes.
+#[allow(dead_code)]
+#[cfg(test)]
 const TAG_SIZE: usize = 8;
 
 /// Chunk data size.
@@ -71,6 +76,7 @@ const NUM_HASHES: usize = 3;
 const RESP_INDEX_BATCH: u8 = 0x11;
 const RESP_CHUNK_BATCH: u8 = 0x21;
 
+mod dual;
 mod helpers;
 mod session;
 
@@ -78,7 +84,7 @@ use helpers::*;
 #[allow(unused_imports)]
 pub(crate) use helpers::{
     build_index_alphas_batched, plan_index_pbc_rounds, plan_index_pbc_rounds_for_hashes,
-    IndexPbcPlan, IndexPbcRound, IndexPlanSlot,
+    plan_index_pbc_rounds_for_keys, IndexPbcPlan, IndexPbcRound, IndexPlanSlot,
 };
 
 // ─── DPF Client ─────────────────────────────────────────────────────────────
@@ -509,8 +515,18 @@ impl DpfClient {
         _step: &SyncStep,
         db_info: &DatabaseInfo,
     ) -> PirResult<Vec<Option<QueryResult>>> {
+        self.execute_step_keys(&v2_script_keys(script_hashes), _step, db_info)
+            .await
+    }
+
+    async fn execute_step_keys(
+        &mut self,
+        script_keys: &[ScriptKey],
+        _step: &SyncStep,
+        db_info: &DatabaseInfo,
+    ) -> PirResult<Vec<Option<QueryResult>>> {
         let (results, _traces) = self
-            .execute_step_traced(script_hashes, _step, db_info)
+            .execute_step_traced_keys(script_keys, _step, db_info)
             .await?;
         Ok(results)
     }
@@ -518,19 +534,30 @@ impl DpfClient {
     /// [`execute_step`](Self::execute_step), also returning each query's
     /// probed bins. Results of a database without a bucket-Merkle commitment
     /// stay `merkle_verified = false`.
+    #[allow(dead_code)]
     async fn execute_step_traced(
         &mut self,
         script_hashes: &[ScriptHash],
         step: &SyncStep,
         db_info: &DatabaseInfo,
     ) -> PirResult<(Vec<Option<QueryResult>>, Vec<QueryTraces>)> {
-        // An empty batch sends nothing.
-        if script_hashes.is_empty() {
+        self.execute_step_traced_keys(&v2_script_keys(script_hashes), step, db_info)
+            .await
+    }
+
+    async fn execute_step_traced_keys(
+        &mut self,
+        script_keys: &[ScriptKey],
+        step: &SyncStep,
+        db_info: &DatabaseInfo,
+    ) -> PirResult<(Vec<Option<QueryResult>>, Vec<QueryTraces>)> {
+        if script_keys.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
+        validate_script_keys(db_info, script_keys)?;
 
         let (mut results, traces) = self
-            .execute_step_unverified(script_hashes, step, db_info)
+            .execute_step_unverified_keys(script_keys, step, db_info)
             .await?;
 
         if db_info.has_bucket_merkle {
@@ -548,9 +575,9 @@ impl DpfClient {
 
     /// Execute the batched INDEX/CHUNK query plan without Merkle
     /// verification.
-    async fn execute_step_unverified(
+    async fn execute_step_unverified_keys(
         &mut self,
-        script_hashes: &[ScriptHash],
+        script_hashes: &[ScriptKey],
         _step: &SyncStep,
         db_info: &DatabaseInfo,
     ) -> PirResult<(Vec<Option<QueryResult>>, Vec<QueryTraces>)> {
@@ -867,7 +894,7 @@ impl DpfClient {
     )]
     async fn query_index_phase_batched(
         &mut self,
-        script_hashes: &[ScriptHash],
+        script_hashes: &[ScriptKey],
         db_info: &DatabaseInfo,
     ) -> PirResult<Vec<IndexOutcome>> {
         let k = db_info.index_k as usize;
@@ -881,7 +908,7 @@ impl DpfClient {
         // each scripthash's `(round_id, pbc_group)` so we know which
         // round's response to read and which group its Merkle items
         // inherit; the rounds view is what the alpha matrix needs.
-        let (rounds, placement) = plan_index_pbc_rounds_for_hashes(script_hashes, k)?;
+        let (rounds, placement) = plan_index_pbc_rounds_for_keys(script_hashes, k)?;
 
         log::info!(
             "[PIR-AUDIT] INDEX batched query: {} queries planned into {} PBC round(s) (K={})",
@@ -902,7 +929,7 @@ impl DpfClient {
             let mut locs = [0u64; INDEX_CUCKOO_NUM_HASHES];
             for (h, loc) in locs.iter_mut().enumerate() {
                 let key = pir_core::hash::derive_cuckoo_key(master_seed, pbc_group, h);
-                *loc = pir_core::hash::cuckoo_hash(sh, key, bins) as u64;
+                *loc = sh.cuckoo_hash(key, bins) as u64;
             }
             my_locs_per_sh.push(locs);
         }
@@ -1003,7 +1030,7 @@ impl DpfClient {
             // Decode each scripthash placed in THIS round.
             for &(sh_idx, pbc_group) in round {
                 let sh = &script_hashes[sh_idx];
-                let my_tag = pir_core::hash::compute_tag(tag_seed, sh);
+                let my_tag = sh.tag(tag_seed);
                 let my_locs = my_locs_per_sh[sh_idx];
 
                 for h in 0..INDEX_CUCKOO_NUM_HASHES {
@@ -1026,9 +1053,11 @@ impl DpfClient {
                         continue;
                     }
 
-                    if let Some((start_chunk, num_chunks)) =
-                        find_entry_in_index_result(&bin_content, my_tag)
-                    {
+                    if let Some((start_chunk, num_chunks)) = find_entry_in_index_result_with_layout(
+                        &bin_content,
+                        &my_tag[..db_info.tag_size()],
+                        db_info.index_slot_size(),
+                    ) {
                         let is_whale = num_chunks == 0;
                         log::info!(
                             "[PIR-AUDIT] INDEX[sh={}] FOUND at h={} (group={}, bin={}): start_chunk={}, num_chunks={}, whale={}",

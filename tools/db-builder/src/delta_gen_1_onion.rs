@@ -38,7 +38,7 @@ use std::time::Instant;
 const DEFAULT_INTERMEDIATE_DIR: &str = "/Volumes/Bitcoin/data/intermediate";
 const DEFAULT_DELTA_ROOT: &str = "/Volumes/Bitcoin/data/deltas";
 
-const SCRIPT_HASH_SIZE: usize = 20;
+// Grouped key width is selected by --schema-v3.
 
 /// OnionPIR entry size derived from the linked `onionpir` crate at runtime.
 /// Pre-port (SEAL build, PlainMod=15) this was 3840 bytes hardcoded.
@@ -49,7 +49,7 @@ fn onion_entry_size() -> usize {
 }
 
 /// Onion index record: 20B script_hash + 4B entry_id + 2B byte_offset + 1B num_entries.
-const ONION_INDEX_RECORD_SIZE: usize = 20 + 4 + 2 + 1; // 27
+// Onion INDEX records contain script key, entry id, offset and entry count.
 
 /// Whale flag (same value as gen_1_onion).
 const FLAG_WHALE: u8 = 0x40;
@@ -194,6 +194,7 @@ struct CliArgs {
     end_height: u64,
     intermediate_dir: String,
     data_dir: String,
+    schema_v3: bool,
 }
 
 fn parse_args() -> CliArgs {
@@ -215,9 +216,11 @@ fn parse_args() -> CliArgs {
     let mut intermediate_dir = DEFAULT_INTERMEDIATE_DIR.to_string();
     let mut data_dir = format!("{}/{}_{}", DEFAULT_DELTA_ROOT, start_height, end_height);
 
+    let mut schema_v3 = false;
     let mut i = 3;
     while i < args.len() {
         match args[i].as_str() {
+            "--schema-v3" => schema_v3 = true,
             "--data-dir" => {
                 if let Some(v) = args.get(i + 1) {
                     data_dir = v.clone();
@@ -242,11 +245,14 @@ fn parse_args() -> CliArgs {
         end_height,
         intermediate_dir,
         data_dir,
+        schema_v3,
     }
 }
 
 fn main() {
     let cli = parse_args();
+    let script_hash_size = if cli.schema_v3 { 32 } else { 20 };
+    let onion_index_record_size = script_hash_size + 7;
 
     let input_path = format!(
         "{}/delta_grouped_{}_{}.bin",
@@ -273,7 +279,7 @@ fn main() {
         "  Entry size:         {} bytes (from onionpir::params_info(0))",
         packed_entry_size
     );
-    println!("  Index record size:  {} bytes", ONION_INDEX_RECORD_SIZE);
+    println!("  Index record size:  {} bytes", onion_index_record_size);
     println!("  Input (grouped):    {}", input_path);
     println!("  Output packed:      {}", packed_path);
     println!("  Output index:       {}", index_path);
@@ -316,12 +322,11 @@ fn main() {
     let mut size_histogram = [0u64; 8]; // 0-40, 40-100, 100-500, 500-1k, 1k-2k, 2k-3840, >3840, whale
 
     for i in 0..num_scripts {
-        if pos + SCRIPT_HASH_SIZE > mmap.len() {
+        if pos + script_hash_size > mmap.len() {
             panic!("truncated: scripthash header at entry {}", i);
         }
-        let script_hash: [u8; SCRIPT_HASH_SIZE] =
-            mmap[pos..pos + SCRIPT_HASH_SIZE].try_into().unwrap();
-        pos += SCRIPT_HASH_SIZE;
+        let script_hash = &mmap[pos..pos + script_hash_size];
+        pos += script_hash_size;
 
         let data_start = pos;
 
@@ -414,7 +419,7 @@ fn main() {
     // ── 5. Summary ─────────────────────────────────────────────────────────
     let total_elapsed = total_start.elapsed();
     let packed_file_size = packer.entry_count * packed_entry_size as u64;
-    let index_file_size = (total_groups + total_whale) * ONION_INDEX_RECORD_SIZE as u64;
+    let index_file_size = (total_groups + total_whale) * onion_index_record_size as u64;
 
     println!("=== Summary ===");
     println!("Input scripthashes:   {}", num_scripts);
@@ -432,7 +437,7 @@ fn main() {
         "Index file size:      {} ({} entries × {} B)",
         format_bytes(index_file_size),
         total_groups + total_whale,
-        ONION_INDEX_RECORD_SIZE
+        onion_index_record_size
     );
     println!();
     println!(

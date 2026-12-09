@@ -122,6 +122,9 @@ mod attest_wire_tests {
             dpf_n_index: 20,
             dpf_n_chunk: 21,
             has_bucket_merkle: true,
+            schema_version: 2,
+            script_hash_len: 20,
+            tag_size: 8,
             index_master_seed: 0x1111_2222_3333_4444,
             chunk_master_seed: 0x5555_6666_7777_8888,
             anchor,
@@ -159,6 +162,31 @@ mod attest_wire_tests {
             0x1111_2222_3333_4444
         );
         assert_eq!(decoded.databases[1].anchor, None);
+    }
+
+    #[test]
+    fn db_catalog_v3_schema_ext_roundtrip_and_validation() {
+        let mut v3 = sample_entry(1, None);
+        v3.schema_version = 3;
+        v3.script_hash_len = 32;
+        v3.tag_size = 16;
+        let cat = DatabaseCatalog {
+            databases: vec![sample_entry(0, None), v3],
+        };
+        let mut buf = Vec::new();
+        encode_db_catalog(&mut buf, &cat);
+        let decoded = decode_db_catalog(&buf).unwrap();
+        assert_eq!(decoded.databases[0].schema_version, 2);
+        assert_eq!(decoded.databases[0].script_hash_len, 20);
+        assert_eq!(decoded.databases[0].tag_size, 8);
+        assert_eq!(decoded.databases[1].schema_version, 3);
+        assert_eq!(decoded.databases[1].script_hash_len, 32);
+        assert_eq!(decoded.databases[1].tag_size, 16);
+
+        let mut invalid = buf.clone();
+        *invalid.last_mut().unwrap() = 15;
+        assert!(decode_db_catalog(&invalid).is_err());
+        assert!(decode_db_catalog(&buf[..buf.len() - 1]).is_err());
     }
 
     #[test]
@@ -297,6 +325,40 @@ mod attest_wire_tests {
         match Response::decode(&encoded[4..]).unwrap() {
             Response::OramLookupResult(decoded) => assert_eq!(decoded, result),
             other => panic!("wrong variant: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn oram_lookup_v3_roundtrip_and_cross_schema_rejection() {
+        let req = OramLookupRequestV3 {
+            db_id: 2,
+            script_hashes: vec![[0x11; 32], [0; 32], [0x22; 32]],
+            slot_present: vec![true, false, true],
+        };
+        let encoded = Request::OramLookupV3(req.clone()).encode();
+        assert_eq!(encoded[4], REQ_ORAM_LOOKUP_V2);
+        match Request::decode(&encoded[4..]).unwrap() {
+            Request::OramLookupV3(decoded) => {
+                assert_eq!(decoded.db_id, 2);
+                assert_eq!(decoded.script_hashes, req.script_hashes);
+                assert_eq!(decoded.slot_present, req.slot_present);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+        let mut wrong_schema = encoded[4..].to_vec();
+        wrong_schema[0] = REQ_ORAM_LOOKUP;
+        assert!(Request::decode(&wrong_schema).is_err());
+
+        let result = OramLookupResult {
+            db_id: 2,
+            items: Vec::new(),
+            trailing_padding_bytes: 0,
+        };
+        let encoded = Response::OramLookupResultV3(result.clone()).encode();
+        assert_eq!(encoded[4], RESP_ORAM_LOOKUP_V2);
+        match Response::decode(&encoded[4..]).unwrap() {
+            Response::OramLookupResultV3(decoded) => assert_eq!(decoded, result),
+            other => panic!("wrong variant: {other:?}"),
         }
     }
 
@@ -797,5 +859,152 @@ mod credit_wire_tests {
         let mut longer = encoded[4..].to_vec();
         longer.push(0);
         assert!(Response::decode(&longer).is_err());
+    }
+
+    #[test]
+    fn handshake_v2_and_attest_v3_roundtrip_and_length_checks() {
+        let client_eph_pub = [0x11u8; 32];
+        let client_eph_kem_ek = Box::new([0x22u8; pir_channel::MLKEM768_EK_LEN]);
+        let ct_static = Box::new([0x33u8; pir_channel::MLKEM768_CT_LEN]);
+        let nonce = [0x44u8; 32];
+
+        let req = Request::HandshakeV2 {
+            client_eph_pub,
+            client_eph_kem_ek: client_eph_kem_ek.clone(),
+            ct_static: ct_static.clone(),
+            nonce,
+        };
+        let encoded_req = req.encode();
+        match Request::decode(&encoded_req[4..]).unwrap() {
+            Request::HandshakeV2 {
+                client_eph_pub: p,
+                client_eph_kem_ek: ek,
+                ct_static: ct,
+                nonce: n,
+            } => {
+                assert_eq!(p, client_eph_pub);
+                assert_eq!(*ek, *client_eph_kem_ek);
+                assert_eq!(*ct, *ct_static);
+                assert_eq!(n, nonce);
+            }
+            other => panic!("unexpected req variant: {:?}", other),
+        }
+        assert!(Request::decode(&encoded_req[4..encoded_req.len() - 1]).is_err());
+
+        let resp_hs = Response::HandshakeV2(HandshakeV2Result {
+            server_eph_pub: [0x55u8; 32],
+            ct_eph: Box::new([0x66u8; pir_channel::MLKEM768_CT_LEN]),
+        });
+        let encoded_hs = resp_hs.encode();
+        match Response::decode(&encoded_hs[4..]).unwrap() {
+            Response::HandshakeV2(h) => {
+                assert_eq!(h.server_eph_pub, [0x55u8; 32]);
+                assert_eq!(*h.ct_eph, [0x66u8; pir_channel::MLKEM768_CT_LEN]);
+            }
+            other => panic!("unexpected resp variant: {:?}", other),
+        }
+        assert!(Response::decode(&encoded_hs[4..encoded_hs.len() - 1]).is_err());
+
+        let attest_req = Request::AttestV3 { nonce };
+        let encoded_attest_req = attest_req.encode();
+        match Request::decode(&encoded_attest_req[4..]).unwrap() {
+            Request::AttestV3 { nonce: n } => assert_eq!(n, nonce),
+            other => panic!("unexpected attest req variant: {:?}", other),
+        }
+        assert!(Request::decode(&[REQ_ATTEST_V3, 0u8]).is_err());
+
+        let attest_v3 = AttestV3Result {
+            sev_snp_report: vec![0xaa; 16],
+            manifest_roots: vec![[0xbb; 32]],
+            binary_sha256: [0xcc; 32],
+            server_static_pub: [0xdd; 32],
+            server_static_kem_ek: Box::new([0xee; pir_channel::MLKEM768_EK_LEN]),
+            git_rev: "deadbeef".into(),
+            ark_pem: b"ARK".to_vec(),
+            ask_pem: b"ASK".to_vec(),
+            vcek_pem: b"VCEK".to_vec(),
+        };
+        let encoded_attest_v3 = Response::AttestV3(attest_v3.clone()).encode();
+        match Response::decode(&encoded_attest_v3[4..]).unwrap() {
+            Response::AttestV3(dec) => {
+                assert_eq!(dec.sev_snp_report, attest_v3.sev_snp_report);
+                assert_eq!(dec.manifest_roots, attest_v3.manifest_roots);
+                assert_eq!(dec.binary_sha256, attest_v3.binary_sha256);
+                assert_eq!(dec.server_static_pub, attest_v3.server_static_pub);
+                assert_eq!(*dec.server_static_kem_ek, *attest_v3.server_static_kem_ek);
+                assert_eq!(dec.git_rev, attest_v3.git_rev);
+                assert_eq!(dec.ark_pem, attest_v3.ark_pem);
+                assert_eq!(dec.ask_pem, attest_v3.ask_pem);
+                assert_eq!(dec.vcek_pem, attest_v3.vcek_pem);
+            }
+            other => panic!("unexpected attest v3 resp variant: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn harmony_v3_and_256_requests_roundtrip_and_reject_malformed() {
+        let req_256 = Request::HarmonyHints256(HarmonyHintRequest256 {
+            prp_key: [0x5a; 32],
+            prp_backend: 3,
+            level: 10,
+            group_ids: vec![0, 1, 2],
+            db_id: 2,
+        });
+        let enc_256 = req_256.encode();
+        assert_eq!(enc_256[4], REQ_HARMONY_HINTS_256);
+        match Request::decode(&enc_256[4..]).unwrap() {
+            Request::HarmonyHints256(dec) => {
+                assert_eq!(dec.prp_key, [0x5a; 32]);
+                assert_eq!(dec.prp_backend, 3);
+                assert_eq!(dec.level, 10);
+                assert_eq!(dec.group_ids, vec![0, 1, 2]);
+                assert_eq!(dec.db_id, 2);
+            }
+            other => panic!("unexpected variant: {:?}", other),
+        }
+
+        // Reject truncated / zero trailing db_id / extra trailing bytes on 0x49.
+        assert!(Request::decode(&[REQ_HARMONY_HINTS_256; 20]).is_err());
+        let mut zero_db = enc_256[4..].to_vec();
+        *zero_db.last_mut().unwrap() = 0;
+        assert!(Request::decode(&zero_db).is_err());
+        let mut extra = enc_256[4..].to_vec();
+        extra.push(9);
+        assert!(Request::decode(&extra).is_err());
+
+        // V3 full hint request (db_id = 0 omits trailing byte).
+        let req_v3 = Request::HarmonyHintsV3(HarmonyHintRequestV3 {
+            level: 0xFF,
+            reserved: 0x00,
+            db_id: 0,
+        });
+        let enc_v3 = req_v3.encode();
+        assert_eq!(&enc_v3[4..], &[REQ_HARMONY_HINTS_V3, 0xFF, 0x00]);
+        match Request::decode(&enc_v3[4..]).unwrap() {
+            Request::HarmonyHintsV3(dec) => assert_eq!(dec.db_id, 0),
+            other => panic!("unexpected variant: {:?}", other),
+        }
+        assert!(Request::decode(&[REQ_HARMONY_HINTS_V3, 0xFE, 0x00]).is_err());
+        assert!(Request::decode(&[REQ_HARMONY_HINTS_V3, 0xFF, 0x01]).is_err());
+        assert!(Request::decode(&[REQ_HARMONY_HINTS_V3, 0xFF, 0x00, 0x00]).is_err());
+
+        // V3 half-stream hint request.
+        let req_v3_half = Request::HarmonyHintsV3Half(HarmonyHintRequestV3Half {
+            side: 1,
+            reserved: 0,
+            session_token: [0x99; 16],
+            db_id: 4,
+        });
+        let enc_v3_half = req_v3_half.encode();
+        assert_eq!(enc_v3_half[4], REQ_HARMONY_HINTS_V3_HALF);
+        match Request::decode(&enc_v3_half[4..]).unwrap() {
+            Request::HarmonyHintsV3Half(dec) => {
+                assert_eq!(dec.side, 1);
+                assert_eq!(dec.session_token, [0x99; 16]);
+                assert_eq!(dec.db_id, 4);
+            }
+            other => panic!("unexpected variant: {:?}", other),
+        }
+        assert!(Request::decode(&[REQ_HARMONY_HINTS_V3_HALF; 18]).is_err());
     }
 }

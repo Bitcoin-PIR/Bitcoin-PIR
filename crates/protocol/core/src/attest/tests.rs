@@ -165,3 +165,40 @@ fn oram_only_root_is_domain_separated_from_the_manifest_root() {
         ]
     );
 }
+
+#[test]
+fn build_report_data_v3_domain_separated_and_commits_to_kem_ek() {
+    let nonce = [0x11u8; 32];
+    let root = [0x22u8; 32];
+    let binary = [0x33u8; 32];
+    let server_pub = [0x44u8; 32];
+    let ek_a = [0x55u8; MLKEM768_EK_LEN];
+    let mut ek_b = ek_a;
+    ek_b[MLKEM768_EK_LEN - 1] ^= 0x01;
+
+    let v2 = build_report_data(nonce, &[root], binary, server_pub, "deadbeef");
+    let v3_a = build_report_data_v3(nonce, &[root], binary, server_pub, &ek_a, "deadbeef");
+    let v3_b = build_report_data_v3(nonce, &[root], binary, server_pub, &ek_b, "deadbeef");
+
+    assert_ne!(v2, v3_a);
+    assert_ne!(v3_a, v3_b);
+    assert_eq!(&v3_a[32..], &[0u8; 32]);
+}
+
+#[test]
+fn derive_attest_nonce_v2_is_deterministic_and_sensitive() {
+    let x = [0xAAu8; 32];
+    let rnd = [0xBBu8; 32];
+    let ek_a = [0xCCu8; MLKEM768_EK_LEN];
+    let mut ek_b = ek_a;
+    ek_b[0] ^= 0x01;
+
+    let n1 = derive_attest_nonce_v2(x, &ek_a, rnd);
+    let n2 = derive_attest_nonce_v2(x, &ek_a, rnd);
+    let n3 = derive_attest_nonce_v2(x, &ek_b, rnd);
+    let n_v1 = derive_attest_nonce(x, rnd);
+
+    assert_eq!(n1, n2);
+    assert_ne!(n1, n3);
+    assert_ne!(n1, n_v1);
+}

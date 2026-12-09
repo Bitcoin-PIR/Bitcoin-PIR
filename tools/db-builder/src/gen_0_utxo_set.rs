@@ -56,14 +56,13 @@ fn format_bytes(bytes: u64) -> String {
 /// Override with `--data-dir <D>`.
 const DEFAULT_DATA_DIR: &str = "/Volumes/Bitcoin/data/intermediate";
 
-/// Size of each output entry in bytes
-const ENTRY_SIZE: u64 = 68;
+/// V2 output entries are 68 bytes; V3 entries are 80 bytes.
 
 /// Write a single UTXO entry to the output file
 /// Format: hash160 (20B) + txid (32B) + vout (4B) + amount (8B) + height (4B) = 68 bytes
 fn write_utxo_entry(
     writer: &mut BufWriter<File>,
-    script_hash: &[u8; 20],
+    script_hash: &[u8],
     txid: &[u8; 32],
     vout: u32,
     amount: u64,
@@ -87,7 +86,9 @@ fn process_utxo_snapshot(
     snapshot_path: &Path,
     output_file: &Path,
     anchor_height: Option<u32>,
+    schema_v3: bool,
 ) -> Result<(), String> {
+    let entry_size = if schema_v3 { 80 } else { 68 };
     println!();
     println!("[1] Opening UTXO snapshot...");
     println!("    Snapshot path: {}", snapshot_path.display());
@@ -201,8 +202,13 @@ fn process_utxo_snapshot(
 
         // Compute HASH160 = RIPEMD160(SHA256(scriptPubKey))
         let sha256_hash = sha256::Hash::hash(script.as_bytes());
-        let hash160 = ripemd160::Hash::hash(&sha256_hash.to_byte_array());
-        let script_hash_array: [u8; 20] = hash160.to_byte_array();
+        let script_hash_array = if schema_v3 {
+            sha256_hash.to_byte_array().to_vec()
+        } else {
+            ripemd160::Hash::hash(&sha256_hash.to_byte_array())
+                .to_byte_array()
+                .to_vec()
+        };
 
         let height = txout.height;
         if height > max_height {
@@ -264,9 +270,9 @@ fn process_utxo_snapshot(
         println!("Output file size: {} ({})", format_bytes(size), size);
         println!(
             "Entry count from file size: {} ({}B x {})",
-            size / ENTRY_SIZE,
-            ENTRY_SIZE,
-            size / ENTRY_SIZE
+            size / entry_size,
+            entry_size,
+            size / entry_size
         );
     }
 
@@ -279,6 +285,7 @@ fn main() {
     let mut snapshot: Option<&str> = None;
     let mut data_dir: &str = DEFAULT_DATA_DIR;
     let mut anchor_height: Option<u32> = None;
+    let mut schema_v3 = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -302,6 +309,7 @@ fn main() {
                     std::process::exit(2);
                 }));
             }
+            "--schema-v3" => schema_v3 = true,
             "-h" | "--help" => {
                 println!(
                     "Usage: {} <utxo_snapshot_file> [--data-dir <dir>] [--anchor-height <H>]",
@@ -344,7 +352,7 @@ fn main() {
     println!("Output:   {}", output_file.display());
     println!();
 
-    if let Err(e) = process_utxo_snapshot(snapshot_path, &output_file, anchor_height) {
+    if let Err(e) = process_utxo_snapshot(snapshot_path, &output_file, anchor_height, schema_v3) {
         eprintln!("Error: {}", e);
         std::process::exit(1);
     }

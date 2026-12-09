@@ -27,8 +27,18 @@ impl HarmonyClient {
         _step: &SyncStep,
         db_info: &DatabaseInfo,
     ) -> PirResult<Vec<Option<QueryResult>>> {
+        self.execute_step_keys(&v2_script_keys(script_hashes), _step, db_info)
+            .await
+    }
+
+    pub(crate) async fn execute_step_keys(
+        &mut self,
+        script_keys: &[ScriptKey],
+        _step: &SyncStep,
+        db_info: &DatabaseInfo,
+    ) -> PirResult<Vec<Option<QueryResult>>> {
         let (results, _traces) = self
-            .execute_step_traced(script_hashes, _step, db_info)
+            .execute_step_traced_keys(script_keys, _step, db_info)
             .await?;
         Ok(results)
     }
@@ -36,19 +46,30 @@ impl HarmonyClient {
     /// [`execute_step`](Self::execute_step), also returning each query's
     /// probed bins. Results of a database without a bucket-Merkle commitment
     /// stay `merkle_verified = false`.
+    #[allow(dead_code)]
     pub(crate) async fn execute_step_traced(
         &mut self,
         script_hashes: &[ScriptHash],
         step: &SyncStep,
         db_info: &DatabaseInfo,
     ) -> PirResult<(Vec<Option<QueryResult>>, Vec<QueryTraces>)> {
-        // An empty batch sends nothing.
-        if script_hashes.is_empty() {
+        self.execute_step_traced_keys(&v2_script_keys(script_hashes), step, db_info)
+            .await
+    }
+
+    pub(crate) async fn execute_step_traced_keys(
+        &mut self,
+        script_keys: &[ScriptKey],
+        step: &SyncStep,
+        db_info: &DatabaseInfo,
+    ) -> PirResult<(Vec<Option<QueryResult>>, Vec<QueryTraces>)> {
+        if script_keys.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
+        validate_script_keys(db_info, script_keys)?;
 
         let (mut results, traces) = self
-            .execute_step_unverified(script_hashes, step, db_info)
+            .execute_step_unverified_keys(script_keys, step, db_info)
             .await?;
 
         if db_info.has_bucket_merkle {
@@ -66,9 +87,20 @@ impl HarmonyClient {
 
     /// Execute the batched INDEX/CHUNK plan, retaining the per-query traces,
     /// without Merkle verification.
+    #[allow(dead_code)]
     pub(crate) async fn execute_step_unverified(
         &mut self,
         script_hashes: &[ScriptHash],
+        step: &SyncStep,
+        db_info: &DatabaseInfo,
+    ) -> PirResult<(Vec<Option<QueryResult>>, Vec<QueryTraces>)> {
+        self.execute_step_unverified_keys(&v2_script_keys(script_hashes), step, db_info)
+            .await
+    }
+
+    pub(crate) async fn execute_step_unverified_keys(
+        &mut self,
+        script_hashes: &[ScriptKey],
         _step: &SyncStep,
         db_info: &DatabaseInfo,
     ) -> PirResult<(Vec<Option<QueryResult>>, Vec<QueryTraces>)> {
@@ -252,7 +284,7 @@ impl HarmonyClient {
     #[tracing::instrument(level = "trace", skip_all, fields(backend = "harmony", db_id = db_info.db_id, num_queries = script_hashes.len()))]
     pub(crate) async fn query_index_phase_batched(
         &mut self,
-        script_hashes: &[ScriptHash],
+        script_hashes: &[ScriptKey],
         db_info: &DatabaseInfo,
     ) -> PirResult<Vec<IndexOutcome>> {
         let k_index = db_info.index_k as usize;
@@ -261,7 +293,7 @@ impl HarmonyClient {
         let n = script_hashes.len();
 
         // PBC plan over each scripthash's three candidate groups.
-        let (rounds, _) = crate::dpf::plan_index_pbc_rounds_for_hashes(script_hashes, k_index)?;
+        let (rounds, _) = crate::dpf::plan_index_pbc_rounds_for_keys(script_hashes, k_index)?;
 
         // Build a placement view for downstream decode + Merkle traces.
         // Each scripthash's INDEX query (and its INDEX Merkle items)
@@ -302,8 +334,7 @@ impl HarmonyClient {
                 for &(sh_idx, pbc_group) in round {
                     let key =
                         pir_core::hash::derive_cuckoo_key(db_info.index_master_seed, pbc_group, h);
-                    let target_bin =
-                        pir_core::hash::cuckoo_hash(&script_hashes[sh_idx], key, index_bins);
+                    let target_bin = script_hashes[sh_idx].cuckoo_hash(key, index_bins);
                     placements.push((pbc_group as u8, target_bin as u32));
                 }
             }
@@ -338,8 +369,7 @@ impl HarmonyClient {
                     let g = pbc_group as u8;
                     let key =
                         pir_core::hash::derive_cuckoo_key(db_info.index_master_seed, pbc_group, h);
-                    let target_bin =
-                        pir_core::hash::cuckoo_hash(&script_hashes[sh_idx], key, index_bins) as u32;
+                    let target_bin = script_hashes[sh_idx].cuckoo_hash(key, index_bins) as u32;
                     let answer = answers.get(&g).ok_or_else(|| {
                         PirError::Protocol(format!(
                             "INDEX round group {} dropped for sh_idx {}",
@@ -362,8 +392,12 @@ impl HarmonyClient {
                         continue;
                     }
 
-                    let my_tag = pir_core::hash::compute_tag(tag_seed, &script_hashes[sh_idx]);
-                    if let Some(entry) = find_entry_in_index_result(answer, my_tag) {
+                    let my_tag = script_hashes[sh_idx].tag(tag_seed);
+                    if let Some(entry) = find_entry_in_index_result(
+                        answer,
+                        &my_tag[..db_info.tag_size()],
+                        db_info.index_slot_size(),
+                    ) {
                         let is_whale = entry.1 == 0;
                         log::info!(
                             "[PIR-AUDIT] HarmonyPIR INDEX[sh={}] FOUND at h={} (group={}, bin={}): start_chunk={}, num_chunks={}, whale={}",
