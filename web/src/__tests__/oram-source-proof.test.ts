@@ -271,6 +271,39 @@ describe('ORAM source input binding', () => {
     ).toBe(true);
   });
 
+  it('rejects a DB V3 Direct ORAM table under BuildEvidence V2', async () => {
+    const manifest = await readCurrentManifest();
+    const ref = manifest.attestedBuilder.artifacts.serverDbManifest;
+    const original = new TextDecoder().decode(await publicArtifactLoader(ref.path));
+    // The published records, described as 37-byte DB V3 INDEX records.
+    const v3Table = original
+      .replace('[direct_oram]\nversion = 1', '[direct_oram]\nversion = 2\nscript_hash_len = 32')
+      .replace('index_bytes = 1369300700', 'index_bytes = 2026565036');
+    expect(parseDirectOramManifestBinding(v3Table).script_hash_len).toBe('32');
+    const substituted = new TextEncoder().encode(v3Table);
+    ref.sha256 = bytesToHex(sha256(substituted));
+    ref.size = substituted.length;
+    const outer = new TextEncoder().encode(JSON.stringify(manifest));
+
+    const status = await verifyOramSourceProof({
+      artifactLoader: async (path) => {
+        if (path === DEFAULT_ORAM_SOURCE_PROOF_MANIFEST_PATH) return outer;
+        if (path === ref.path) return substituted;
+        return publicArtifactLoader(path);
+      },
+      expectedDbPin: DB0_PIN,
+      liveDatabaseProof: LIVE_DB0_PROOF,
+      liveRuntime: LIVE_DB0_RUNTIME,
+    });
+
+    expect(status.state).toBe('unverified');
+    expect(
+      status.mismatches.some((m) =>
+        m.includes('BuildEvidence v2 requires [direct_oram] script_hash_len 20, got 32'),
+      ),
+    ).toBe(true);
+  });
+
   it('rejects changed SNP REPORT_DATA', async () => {
     const manifest = await readCurrentManifest();
     const ref = manifest.attestedBuilder.artifacts.sevSnpReport;
