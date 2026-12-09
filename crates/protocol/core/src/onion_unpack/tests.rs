@@ -88,21 +88,6 @@ fn pack_truncates_oversize_input() {
     assert!(recovered.iter().all(|&b| b == 0xAB));
 }
 
-#[test]
-fn roundtrip_n4096_k2_pq80_shape() {
-    const N4096: usize = 4096;
-    const ENTRY_7680: usize = 7680;
-    assert_eq!(bits_per_coeff(ENTRY_7680, N4096), Some(15));
-
-    let payload: Vec<u8> = (0..ENTRY_7680).map(|i| (i % 251) as u8).collect();
-    let coeffs = pack_bytes_into_coefficients(&payload, ENTRY_7680, N4096);
-    assert_eq!(coeffs.len(), N4096);
-    assert!(coeffs.iter().all(|&c| c < (1u64 << 15)));
-    let wire = synthesize_wire_bytes(&coeffs);
-    let recovered = unpack_onion_plaintext(&wire, N4096, ENTRY_7680).unwrap();
-    assert_eq!(recovered, payload);
-}
-
 /// A second config to make sure the algorithm isn't accidentally
 /// hardcoded to 13-bit coefficients. Use the upstream
 /// `CONFIG_N4096_K2_MP` shape: N=4096, entry_size=19968,

@@ -2,9 +2,8 @@
 
 The checked-in OnionPIR browser artifacts are generated from
 `Bitcoin-PIR/OnionPIRv2-fork` commit
-`f2b8481be527b85c225ecef27e2fb4e1d4b75879`
-([PR #8](https://github.com/Bitcoin-PIR/OnionPIRv2-fork/pull/8)). This selects
-`CONFIG_N4096_K2_PQ80` (`N = 4096`, `K = 2`, `entry_size = 7680`) and includes
+`3709a172e72c1e8dbcb9729c27e2dbacce6f7a6a`
+([PR #7](https://github.com/Bitcoin-PIR/OnionPIRv2-fork/pull/7)). This includes
 OS-seeded ChaCha20 for client keys, masks, and noise.
 
 Build environment and commands, run from that fork revision's repository root:
@@ -32,6 +31,6 @@ byte-for-byte. The web-build CI job runs this check with the emsdk commit above.
 SHA-256:
 
 ```text
-aadf8f0915a863a6821bf0eddb56aa085da9288f43080d2cd0df4c96b49d5283  onionpir_client.mjs
-0d6c826bff235ec9b5761fea97f5073173140ec667107f9cf1e135a4c24e58cb  onionpir_client.wasm
+2d07058b6a169dd6953ebf5d3f20bd5c971c385efaffc17fb7e12c8e2ba1e0d5  onionpir_client.mjs
+6ed35ea2a91d854aa0286f8f849ce93ce3f53500f32dc0da346ee2b1699a1485  onionpir_client.wasm
 ```

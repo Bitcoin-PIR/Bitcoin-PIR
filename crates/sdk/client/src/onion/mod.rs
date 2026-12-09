@@ -586,6 +586,13 @@ impl OnionClient {
             }
             #[cfg(feature = "onion")]
             {
+                if packed_entry_size() != layout.entry_size as usize {
+                    return Err(PirError::VerificationFailed(format!(
+                        "local OnionPIR entry size {} disagrees with proof v2 {}",
+                        packed_entry_size(),
+                        layout.entry_size
+                    )));
+                }
                 let merkle = self.onion_merkle.get(&db_id).ok_or_else(|| {
                     PirError::VerificationFailed(format!(
                         "db_id {db_id} has no OnionPIR Merkle metadata"

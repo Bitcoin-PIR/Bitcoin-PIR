@@ -53,7 +53,7 @@ Because `tag_seed` is published in the database catalog and file headers (`INDEX
 - **Option B (`TAG_SIZE = 16`, Recommended for DB V3)**:
   - Derive the 16-byte tag using keyed `SHA-256(b"BitcoinPIR/tag/v3\0" || tag_seed_le || script_hash_32)[..16]` (removing any 64-bit `splitmix64` algebraic weakness on tags).
   - **DPF / HarmonyPIR impact**: INDEX bin width increases from `52 B` to `84 B` (`+32 B` per bin), increasing INDEX table RAM and HarmonyPIR INDEX hints by `61.5%`, while CHUNK tables (`44 B/slot`, which dominate total UTXO payload storage) and CHUNK hints stay completely unchanged.
-  - **OnionPIRv2 impact**: under baseline `entry_size = 3328 B`, slots per bin drop from `221` (`floor(3328/15)`) to `144` (`floor(3328/23)`). Under the recommended post-quantum `CONFIG_N4096_K2_PQ80` configuration (`entry_size = 7680 B`, see [`POST_QUANTUM_ONIONPIR_EVALUATION.md`](./POST_QUANTUM_ONIONPIR_EVALUATION.md)), each bin still packs `floor(7680 / 23) = 333` slots per bin (with 21 bytes padding) cleanly inside a single ciphertext response.
+  - **OnionPIRv2 impact**: under the pinned `entry_size = 3328 B`, slots per bin drop from `221` (`floor(3328/15)`) to `144` (`floor(3328/23)`).
 
 ### 2.4 Protocol & Backend Engine Compatibility
 - **CHUNK tables & per-bucket Merkle**: unaffected. `CHUNK_SLOT_SIZE = 44` indexes integer `chunk_id`s, and [`crates/protocol/core/src/merkle.rs`](../crates/protocol/core/src/merkle.rs) already hashes leaves and arity-`N` internal nodes with 32-byte `SHA-256`.
@@ -90,7 +90,7 @@ In [`crates/trust/db-attest/src/lib.rs`](../crates/trust/db-attest/src/lib.rs):
    - Ship `EVIDENCE_VERSION_V3` verification in `pir-db-attest`, `ScriptKey` support in `pir-sdk-client` / `pir-sdk-wasm`, and `SHA-256` query key derivation in [`web/src/hash.ts`](../web/src/hash.ts) alongside `HASH160`.
    - Clients inspect `db_info.schema_version` / `script_hash_len` per database ID and hash queried `scriptPubKey`s with `HASH160` for V2 DBs and `SHA-256` for V3 DBs.
 2. **Phase 2 — Builder & Side-by-Side Serving (`databases.toml`)**:
-   - Extend `tools/db-builder` with `--schema-v3` (recommended alongside PQ OnionPIRv2 `CONFIG_N4096_K2_PQ80` from [`POST_QUANTUM_ONIONPIR_EVALUATION.md`](./POST_QUANTUM_ONIONPIR_EVALUATION.md)) and build fresh V3 snapshots + deltas with chain-separated `TAG_PREFIX_V2` seeds.
+   - Extend `tools/db-builder` with `--schema-v3` and build fresh V3 snapshots + deltas with chain-separated `TAG_PREFIX_V2` seeds.
    - Servers publish both the live V2 snapshot (e.g. `db_id = 0`) and V3 snapshot (`db_id = N`) in the same catalog without breaking un-upgraded V2 clients.
 3. **Phase 3 — Primary Switchover**:
    - Upgrade Nostr directory descriptors and web client defaults to select the V3 snapshot + V3 delta chain; pair HarmonyPIR pool hints on V3 (`PRP_HMR12_256` / `PRP_FASTPRP_256`) and Direct ORAM (`REQ_ORAM_LOOKUP_V2`) on V3 DBs.

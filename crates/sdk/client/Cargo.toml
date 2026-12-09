@@ -72,13 +72,12 @@ harmonypir = { git = "https://github.com/Bitcoin-PIR/harmonypir.git", rev = "06e
 # OnionPIR v2 FFI bindings — C++ BV-keyswitch FHE (SEAL-free). Pulled in only
 # under the `onion` feature because it requires a native toolchain (cmake +
 # a C++20 compiler). Pinned to the same rev used by the `runtime` crate.
-# rev f2b8481 — OS-seeded ChaCha20 for client keys, masks and noise + PQ params
-# (`CONFIG_N4096_K2_PQ80`: N=4096, K=2, RnsMods={40,40}, sigma=3.19, PlainMod=16);
+# rev 3709a17 — OS-seeded ChaCha20 for client keys, masks and noise;
 # self-contained crate; build.rs emits HEXL + cpu_features link directives
 # natively (via the package's *Targets*.cmake IMPORTED_LOCATION,
 # split-output-safe), so consumers link cleanly with no manual flag injection;
 # shared-store batch path (prepare_query / shared_first_dim / finish_query).
-onionpir = { git = "https://github.com/Bitcoin-PIR/OnionPIRv2-fork.git", rev = "f2b8481be527b85c225ecef27e2fb4e1d4b75879", optional = true }
+onionpir = { git = "https://github.com/Bitcoin-PIR/OnionPIRv2-fork.git", rev = "3709a172e72c1e8dbcb9729c27e2dbacce6f7a6a", optional = true }
 rand = { version = "0.8", optional = true }
 
 # `async_trait` is pure-Rust and works on any target — both the native

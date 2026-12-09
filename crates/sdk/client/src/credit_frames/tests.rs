@@ -218,13 +218,7 @@ fn response_estimates_cover_the_corpora() {
         }) > 10_547_611
     );
     assert!(expected_response_bytes(MeteredOp::HarmonyHintSet { level: 10 }) > 7_219_586);
-    assert!(expected_response_bytes(MeteredOp::OnionIndexQuery) > 150 * 38_912);
-    assert!(expected_response_bytes(MeteredOp::OnionChunkQuery) > 80 * 38_912);
-    assert!(
-        expected_response_bytes(MeteredOp::OnionSiblingQuery {
-            table: TableKind::Index
-        }) > 80 * 38_912
-    );
+    assert!(expected_response_bytes(MeteredOp::OnionIndexQuery) > 1_690_208);
     assert!(
         expected_response_bytes(MeteredOp::DpfSiblingPass {
             table: TableKind::Chunk,
