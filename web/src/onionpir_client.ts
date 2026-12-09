@@ -108,7 +108,7 @@ const RESP_ONIONPIR_CHUNK_RESULT  = 0x52;
 //
 // Post-port surface (onionpir rev 2402b16, upstream's wasm/bindings.cpp +
 // hand-written .d.ts at web/public/wasm/onionpir_client.d.ts). The checked-in
-// onionpir_client.mjs/.wasm artifacts are rebuilt from rev 3709a17; see
+// onionpir_client.mjs/.wasm artifacts are rebuilt from rev f2b8481; see
 // web/public/wasm/BUILD_PROVENANCE.md for the full revision and hashes.
 //
 //   * `OnionPirClient(numEntries)`, `createClientFromSecretKey(numEntries,

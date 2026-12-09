@@ -108,3 +108,11 @@ Switching the active OnionPIRv2 config changes `PolyDegree` and `entry_size` (`3
   - [`crates/protocol/core/src/onion_unpack.rs`](../crates/protocol/core/src/onion_unpack.rs) and [`crates/trust/db-attest/src/lib.rs`](../crates/trust/db-attest/src/lib.rs) parameterize `OnionQueryLayoutV2::current(..., entry_size)` by `entry_size`. `pir-db-attest` now includes unit tests covering `entry_size in {4608, 6656, 7680}`. Note that `BuildParamsV2` changes `params_hash` automatically whenever `entry_size` changes, preventing silent layout mismatches between builder, server, and verifier.
 - **Credit & egress sizing**:
   - Update client gas pre-funding estimates in [`crates/sdk/client/src/credit_frames.rs`](../crates/sdk/client/src/credit_frames.rs) (`expected_response_bytes`) and server calibration for `K = 2` register-key (`~12 MiB`) and reply (`~38–50 KiB`) payloads.
+
+---
+
+## 6. Limits of this Evaluation
+
+- **Security estimates**: the figures in §2 come from an in-house primal-uSVP / dual Core-SVP estimator that is not part of this repository. They have not been cross-checked against the lattice-estimator, so they are estimates, not an independent security analysis.
+- **Noise margin**: the budgets in §3 are from 5 query indices per configuration at `64 MiB` and `512 MiB`; the `bench_pq` harness is not part of this repository either. The production database is about `3 GB`, with more first-dimension plaintexts and GSW folds, and its noise margin under `CONFIG_N4096_K2_PQ80` has not been measured.
+- **Deployment**: the production database, its attested proofs and the web pins still describe `3328`-byte bins. This parameter set is live only once those are rebuilt, re-attested and re-pinned.
