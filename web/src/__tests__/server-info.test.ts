@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   databaseCatalogFromWasmJson,
   decodeDatabaseCatalog,
+  fetchDatabaseCatalog,
   parseServerInfoJson,
 } from '../server-info.js';
 
@@ -248,6 +249,56 @@ describe('decodeDatabaseCatalog', () => {
     const data = new Uint8Array([0]); // num_databases = 0
     const catalog = decodeDatabaseCatalog(data);
     expect(catalog.databases).toHaveLength(0);
+  });
+});
+
+// ─── fetchDatabaseCatalog ───────────────────────────────────────────────────
+
+describe('fetchDatabaseCatalog', () => {
+  /** A server answering each request with the next scripted frame. */
+  function scripted(...frames: number[][]) {
+    const opcodes: number[] = [];
+    const ws = {
+      async sendRaw(msg: Uint8Array): Promise<Uint8Array> {
+        opcodes.push(msg[4]);
+        const body = frames.shift();
+        if (!body) throw new Error('no scripted frame');
+        return Uint8Array.from([body.length, 0, 0, 0, ...body]);
+      },
+    };
+    return { ws, opcodes };
+  }
+  const EMPTY = 0; // num_databases
+  const ERROR = [0xff, 2, 0, 0, 0, 0x6e, 0x6f];
+
+  it('asks for the schema-aware catalog', async () => {
+    const { ws, opcodes } = scripted([0x16, EMPTY]);
+    const rounds: number[][] = [];
+    const catalog = await fetchDatabaseCatalog(ws, (req, resp) => rounds.push([req, resp]));
+    expect(catalog.databases).toHaveLength(0);
+    expect(opcodes).toEqual([0x16]);
+    expect(rounds).toEqual([[5, 6]]);
+  });
+
+  it('falls back to the legacy catalog on a server without the new opcode', async () => {
+    const { ws, opcodes } = scripted(ERROR, [0x02, EMPTY]);
+    const rounds: number[][] = [];
+    const catalog = await fetchDatabaseCatalog(ws, (req, resp) => rounds.push([req, resp]));
+    expect(catalog.databases).toHaveLength(0);
+    expect(opcodes).toEqual([0x16, 0x02]);
+    expect(rounds).toHaveLength(2);
+  });
+
+  it('rejects an answer to the other opcode, and a second error', async () => {
+    await expect(fetchDatabaseCatalog(scripted([0x02, EMPTY]).ws)).rejects.toThrow(
+      'Unexpected database catalog response',
+    );
+    await expect(fetchDatabaseCatalog(scripted(ERROR, [0x16, EMPTY]).ws)).rejects.toThrow(
+      'Unexpected database catalog response',
+    );
+    await expect(fetchDatabaseCatalog(scripted(ERROR, ERROR).ws)).rejects.toThrow(
+      'Server returned error',
+    );
   });
 });
 

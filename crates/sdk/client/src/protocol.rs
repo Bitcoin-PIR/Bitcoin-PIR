@@ -13,9 +13,10 @@
 //! `decode_catalog`, and three separate off-by-one fixes had to be tracked
 //! whenever the catalog layout changed.
 
+use crate::transport::PirTransport;
 use pir_sdk::{
     DatabaseCatalog, DatabaseInfo, DatabaseKind, DbSchema, PirError, PirResult, ScriptHash,
-    ScriptKey,
+    ScriptKey, SyncPlan,
 };
 
 pub(crate) fn v2_script_keys(script_hashes: &[ScriptHash]) -> Vec<ScriptKey> {
@@ -42,6 +43,43 @@ pub(crate) fn validate_script_keys(db: &DatabaseInfo, keys: &[ScriptKey]) -> Pir
     Ok(())
 }
 
+/// The one schema of a key batch. An empty batch plans as DB V2.
+pub(crate) fn batch_schema(keys: &[ScriptKey]) -> PirResult<DbSchema> {
+    let schema = keys.first().map_or(DbSchema::V2, ScriptKey::schema);
+    match keys.iter().position(|key| key.schema() != schema) {
+        Some(index) => Err(PirError::InvalidScriptHash(format!(
+            "script key {index} has schema {}, but key 0 has schema {}",
+            keys[index].schema_version(),
+            keys[0].schema_version()
+        ))),
+        None => Ok(schema),
+    }
+}
+
+/// Check, before any network work, that every step of `plan` names a catalog
+/// database of one schema, the schema of `keys`. A chain never crosses
+/// schemas: a snapshot result cannot be merged with a delta of the other.
+pub(crate) fn validate_sync_plan(
+    catalog: &DatabaseCatalog,
+    plan: &SyncPlan,
+    keys: &[ScriptKey],
+) -> PirResult<()> {
+    let mut plan_schema = None;
+    for step in &plan.steps {
+        let db = catalog
+            .get(step.db_id)
+            .ok_or(PirError::DatabaseNotFound(step.db_id))?;
+        validate_script_keys(db, keys)?;
+        if *plan_schema.get_or_insert(db.schema) != db.schema {
+            return Err(PirError::InvalidState(format!(
+                "sync plan mixes DB schemas at {} (db_id {})",
+                step.name, step.db_id
+            )));
+        }
+    }
+    Ok(())
+}
+
 // ─── Wire constants (mirror `runtime::protocol`) ────────────────────────────
 
 /// Request-catalog variant byte. Supported by both Harmony roles
@@ -51,6 +89,13 @@ pub(crate) const REQ_GET_DB_CATALOG: u8 = 0x02;
 
 /// Successful catalog response variant.
 pub(crate) const RESP_DB_CATALOG: u8 = 0x02;
+
+/// Schema-aware catalog: every database, DB V3 included. The legacy
+/// `REQ_GET_DB_CATALOG` answer carries the DB V2 entries only.
+pub(crate) const REQ_GET_DB_CATALOG_V2: u8 = 0x16;
+
+/// Successful schema-aware catalog response variant.
+pub(crate) const RESP_DB_CATALOG_V2: u8 = 0x16;
 
 /// Generic server-side error envelope:
 /// `[0xff][4B reason_len LE][UTF-8 reason]`. Clients must short-circuit to a
@@ -113,6 +158,51 @@ pub(crate) fn encode_request(variant: u8, payload: &[u8]) -> Vec<u8> {
     buf.push(variant);
     buf.extend_from_slice(payload);
     buf
+}
+
+// ─── Catalog fetch ──────────────────────────────────────────────────────────
+
+/// Fetch the server's database catalog over `transport`.
+///
+/// Asks for the schema-aware catalog first. A server that predates it answers
+/// `RESP_ERROR` and keeps the connection; the legacy request then returns all
+/// such a server can hold, DB V2 entries. `rounds` receives the
+/// `(request, response)` wire size of each exchange.
+pub(crate) async fn request_catalog(
+    transport: &mut dyn PirTransport,
+    rounds: &mut Vec<(u64, u64)>,
+) -> PirResult<DatabaseCatalog> {
+    let mut response = catalog_round(transport, REQ_GET_DB_CATALOG_V2, rounds).await?;
+    let mut expected = RESP_DB_CATALOG_V2;
+    if response.first() == Some(&RESP_ERROR) {
+        response = catalog_round(transport, REQ_GET_DB_CATALOG, rounds).await?;
+        expected = RESP_DB_CATALOG;
+    }
+    reject_error_response(&response, "database catalog")?;
+    match response.first() {
+        None => Err(PirError::Protocol("empty catalog response".into())),
+        Some(&variant) if variant == expected => decode_catalog(&response[1..]),
+        Some(&variant) => Err(PirError::UnexpectedResponse {
+            expected: "RESP_DB_CATALOG",
+            actual: format!("0x{variant:02x}"),
+        }),
+    }
+}
+
+async fn catalog_round(
+    transport: &mut dyn PirTransport,
+    variant: u8,
+    rounds: &mut Vec<(u64, u64)>,
+) -> PirResult<Vec<u8>> {
+    let request = encode_request(variant, &[]);
+    let response = transport.roundtrip(&request).await?;
+    // `roundtrip` strips the 4-byte length prefix; add it back so the size
+    // matches what a wire-level observer sees.
+    rounds.push((
+        request.len() as u64,
+        (response.len() as u64).saturating_add(4),
+    ));
+    Ok(response)
 }
 
 // ─── Catalog decoding ───────────────────────────────────────────────────────

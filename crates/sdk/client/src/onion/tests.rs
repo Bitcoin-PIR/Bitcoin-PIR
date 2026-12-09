@@ -47,7 +47,13 @@ fn onion_info_response(index_bins: u32, chunk_bins: u32) -> Vec<u8> {
 }
 
 fn standard_catalog_response(db: &DatabaseInfo) -> Vec<u8> {
-    let mut payload = vec![RESP_DB_CATALOG, 1, db.db_id, 0, db.name.len() as u8];
+    let mut payload = vec![
+        crate::protocol::RESP_DB_CATALOG_V2,
+        1,
+        db.db_id,
+        0,
+        db.name.len() as u8,
+    ];
     payload.extend_from_slice(db.name.as_bytes());
     payload.extend_from_slice(&db.base_height().to_le_bytes());
     payload.extend_from_slice(&db.height.to_le_bytes());

@@ -58,16 +58,16 @@ use crate::protocol::reject_error_response;
 #[cfg(feature = "onion")]
 use crate::protocol::validate_script_keys;
 use crate::protocol::{
-    decode_catalog, encode_request, v2_script_keys, REQ_GET_DB_CATALOG, RESP_DB_CATALOG,
+    batch_schema, encode_request, request_catalog, v2_script_keys, validate_sync_plan,
 };
 use crate::transport::PirTransport;
 use crate::verified_roots::VerifiedRootState;
 use async_trait::async_trait;
 use pir_sdk::{
-    compute_sync_plan, merge_delta_batch, require_fresh_sync, require_sync_base, DatabaseCatalog,
-    DatabaseInfo, DualSchemaPirClient, Instant, LeakageRecorder, PirBackendType, PirClient,
-    PirError, PirMetrics, PirResult, QueryResult, RoundKind, RoundProfile, ScriptHash, ScriptKey,
-    SyncPlan, SyncResult, SyncStep,
+    compute_sync_plan, compute_sync_plan_for_schema, merge_delta_batch, require_fresh_sync,
+    require_sync_base, DatabaseCatalog, DatabaseInfo, DualSchemaPirClient, Instant,
+    LeakageRecorder, PirBackendType, PirClient, PirError, PirMetrics, PirResult, QueryResult,
+    RoundKind, RoundProfile, ScriptHash, ScriptKey, SyncPlan, SyncResult, SyncStep,
 };
 use std::sync::Arc;
 
@@ -1036,21 +1036,19 @@ impl OnionClient {
 
     async fn try_fetch_dpf_catalog(&mut self) -> PirResult<DatabaseCatalog> {
         let conn = self.conn.as_mut().ok_or(PirError::NotConnected)?;
-        let req = encode_request(REQ_GET_DB_CATALOG, &[]);
-        let request_bytes = req.len() as u64;
-        let response = conn.roundtrip(&req).await?;
-        self.record_round(RoundProfile {
-            kind: RoundKind::Info,
-            server_id: 0,
-            db_id: None,
-            request_bytes,
-            response_bytes: (response.len() as u64).saturating_add(4),
-            items: Vec::new(),
-        });
-        if response.is_empty() || response[0] != RESP_DB_CATALOG {
-            return Err(PirError::Protocol("no DPF catalog available".into()));
+        let mut rounds = Vec::new();
+        let catalog = request_catalog(conn.as_mut(), &mut rounds).await;
+        for (request_bytes, response_bytes) in rounds {
+            self.record_round(RoundProfile {
+                kind: RoundKind::Info,
+                server_id: 0,
+                db_id: None,
+                request_bytes,
+                response_bytes,
+                items: Vec::new(),
+            });
         }
-        decode_catalog(&response[1..])
+        catalog
     }
 
     /// Execute a single sync step for a batch of script hashes.

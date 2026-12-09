@@ -562,6 +562,7 @@ where
             | REQ_GET_INFO
             | 0x03
             | REQ_GET_DB_CATALOG
+            | REQ_GET_DB_CATALOG_V2
             | REQ_GET_DB_PROOF
             | REQ_GET_DB_PROOF_V2
             | REQ_CREDIT_PRESENT
@@ -597,6 +598,9 @@ where
         }
         REQ_GET_DB_CATALOG => {
             let _ = send_resp(sink, channel_session.as_mut(), Response::DbCatalog(front.build_catalog()).encode()).await;
+        }
+        REQ_GET_DB_CATALOG_V2 => {
+            let _ = send_resp(sink, channel_session.as_mut(), Response::DbCatalogV2(front.build_catalog()).encode()).await;
         }
         REQ_GET_DB_PROOF => {
             if body.len() != 1 {

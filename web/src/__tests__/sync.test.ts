@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeSyncPlan } from '../sync.js';
+import { computeSyncPlan, keySchemaVersion } from '../sync.js';
 import type { DatabaseCatalog, DatabaseCatalogEntry } from '../server-info.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -213,5 +213,58 @@ describe('computeSyncPlan', () => {
       entry({ dbId: 0, dbType: 1, name: 'delta_only', baseHeight: 940611, height: 944000 }),
     );
     expect(() => computeSyncPlan(cat)).toThrow('No full checkpoint');
+  });
+});
+
+// DB V2 and DB V3 databases listed side by side. The V3 snapshot is the
+// highest one and a V2 delta from its height is listed first: a planner that
+// ignores the schema builds `v3_full -> v2_delta`.
+describe('computeSyncPlan with side-by-side schemas', () => {
+  const v3 = (e: DatabaseCatalogEntry): DatabaseCatalogEntry => ({
+    ...e, schemaVersion: 3, scriptHashLength: 32, tagSize: 16, indexSlotSize: 21,
+  });
+  const cat = catalog(
+    entry({ dbId: 0, dbType: 0, name: 'v2_full', baseHeight: 0, height: 100 }),
+    entry({ dbId: 1, dbType: 1, name: 'v2_delta', baseHeight: 100, height: 120 }),
+    v3(entry({ dbId: 2, dbType: 0, name: 'v3_full', baseHeight: 0, height: 110 })),
+    entry({ dbId: 3, dbType: 1, name: 'v2_delta_110', baseHeight: 110, height: 120 }),
+    v3(entry({ dbId: 4, dbType: 1, name: 'v3_delta', baseHeight: 110, height: 120 })),
+  );
+  const ids = (plan: { steps: { dbId: number }[] }) => plan.steps.map(step => step.dbId);
+
+  it('plans each schema over its own databases', () => {
+    expect(ids(computeSyncPlan(cat))).toEqual([0, 1]);
+    expect(ids(computeSyncPlan(cat, undefined, 3))).toEqual([2, 4]);
+    expect(ids(computeSyncPlan(cat, 110))).toEqual([3]);
+    expect(ids(computeSyncPlan(cat, 110, 3))).toEqual([4]);
+    // No V3 delta starts at 100: fall back to the V3 snapshot, not to db 1.
+    expect(ids(computeSyncPlan(cat, 100, 3))).toEqual([2, 4]);
+  });
+
+  it('never mixes schemas', () => {
+    for (const schemaVersion of [2, 3] as const) {
+      for (const last of [undefined, 100, 105, 110, 120]) {
+        for (const step of computeSyncPlan(cat, last, schemaVersion).steps) {
+          const db = cat.databases.find(d => d.dbId === step.dbId)!;
+          expect(db.schemaVersion ?? 2).toBe(schemaVersion);
+        }
+      }
+    }
+  });
+
+  it('has no plan for a schema the server does not hold', () => {
+    const v3Only = catalog(...cat.databases.filter(db => db.schemaVersion === 3));
+    expect(() => computeSyncPlan(v3Only)).toThrow('no DB V2 database');
+    expect(ids(computeSyncPlan(v3Only, undefined, 3))).toEqual([2, 4]);
+  });
+
+  it('derives the schema from the key width', () => {
+    const k20 = new Uint8Array(20);
+    const k32 = new Uint8Array(32);
+    expect(keySchemaVersion([])).toBe(2);
+    expect(keySchemaVersion([k20, k20])).toBe(2);
+    expect(keySchemaVersion([k32])).toBe(3);
+    expect(() => keySchemaVersion([k20, k32])).toThrow('Script keys');
+    expect(() => keySchemaVersion([new Uint8Array(21)])).toThrow('Script keys');
   });
 });

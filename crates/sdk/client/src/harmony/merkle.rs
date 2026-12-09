@@ -684,7 +684,8 @@ impl HarmonyClient {
                 Some(catalog) => catalog.clone(),
                 None => self.fetch_catalog().await?,
             };
-            let plan = self.compute_sync_plan(&catalog, last_height)?;
+            let plan =
+                compute_sync_plan_for_schema(&catalog, batch_schema(script_keys)?, last_height)?;
             self.run_sync_plan_keys(script_keys, &plan, None, progress)
                 .await
         }
@@ -742,6 +743,7 @@ impl HarmonyClient {
             .map(|r| r.to_vec())
             .unwrap_or_else(|| vec![None; script_hashes.len()]);
 
+        validate_sync_plan(&catalog, plan, script_hashes)?;
         for step in &plan.steps {
             let db = catalog
                 .get(step.db_id)

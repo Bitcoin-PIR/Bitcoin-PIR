@@ -385,6 +385,18 @@ impl DatabaseCatalog {
         self.databases.iter().find(|db| db.db_id == db_id)
     }
 
+    /// The databases of one script-key schema, each under its own `db_id`.
+    pub fn with_schema(&self, schema: DbSchema) -> Self {
+        Self {
+            databases: self
+                .databases
+                .iter()
+                .filter(|db| db.schema == schema)
+                .cloned()
+                .collect(),
+        }
+    }
+
     /// Get all full snapshot databases.
     pub fn full_snapshots(&self) -> impl Iterator<Item = &DatabaseInfo> {
         self.databases.iter().filter(|db| db.kind.is_full())

@@ -13,19 +13,19 @@ use crate::merkle_verify::{
     TreeTop,
 };
 use crate::protocol::{
-    decode_catalog, encode_request, v2_script_keys, validate_script_keys, REQ_GET_DB_CATALOG,
-    RESP_DB_CATALOG, RESP_ERROR,
+    batch_schema, request_catalog, v2_script_keys, validate_script_keys, validate_sync_plan,
+    RESP_ERROR,
 };
 use crate::transport::PirTransport;
 use crate::verified_roots::VerifiedRootState;
 use async_trait::async_trait;
 use libdpf::Dpf;
 use pir_sdk::{
-    compute_sync_plan, merge_delta_batch, require_fresh_sync, require_sync_base, BucketRef,
-    ConnectionState, DatabaseCatalog, DatabaseInfo, DualSchemaPirClient, Instant, LeakageRecorder,
-    NoProgress, PirBackendType, PirClient, PirError, PirMetrics, PirResult, QueryResult, RoundKind,
-    RoundProfile, ScriptHash, ScriptKey, StateListener, SyncPlan, SyncProgress, SyncResult,
-    SyncStep, UtxoEntry,
+    compute_sync_plan, compute_sync_plan_for_schema, merge_delta_batch, require_fresh_sync,
+    require_sync_base, BucketRef, ConnectionState, DatabaseCatalog, DatabaseInfo,
+    DualSchemaPirClient, Instant, LeakageRecorder, NoProgress, PirBackendType, PirClient, PirError,
+    PirMetrics, PirResult, QueryResult, RoundKind, RoundProfile, ScriptHash, ScriptKey,
+    StateListener, SyncPlan, SyncProgress, SyncResult, SyncStep, UtxoEntry,
 };
 use std::{collections::HashMap, sync::Arc};
 

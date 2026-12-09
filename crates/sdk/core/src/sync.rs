@@ -8,7 +8,7 @@
 //! maximum chain length of 5 steps. Longer chains fall back to a full snapshot.
 
 use crate::error::{PirError, PirResult};
-use crate::types::{DatabaseCatalog, DatabaseInfo, DatabaseKind, QueryResult, UtxoEntry};
+use crate::types::{DatabaseCatalog, DatabaseInfo, DatabaseKind, DbSchema, QueryResult, UtxoEntry};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Maximum number of delta steps in a chain before falling back to full snapshot.
@@ -153,6 +153,10 @@ pub fn require_sync_base(
 ///    - If chain is too long (> [`MAX_DELTA_CHAIN_LENGTH`]) or doesn't
 ///      exist, fall back to full snapshot + deltas
 ///
+/// The plan uses the DB V2 (HASH160) databases only: this is the planner for
+/// `ScriptHash` callers. DB V3 keys plan with
+/// [`compute_sync_plan_for_schema`].
+///
 /// # Arguments
 ///
 /// * `catalog` - Database catalog from server
@@ -161,9 +165,25 @@ pub fn compute_sync_plan(
     catalog: &DatabaseCatalog,
     last_height: Option<u32>,
 ) -> PirResult<SyncPlan> {
+    compute_sync_plan_for_schema(catalog, DbSchema::V2, last_height)
+}
+
+/// [`compute_sync_plan`] over the databases of one script-key schema.
+///
+/// A sync chain never crosses schemas: a script key is valid for one of
+/// them, and a snapshot result cannot be merged with a delta of the other.
+pub fn compute_sync_plan_for_schema(
+    catalog: &DatabaseCatalog,
+    schema: DbSchema,
+    last_height: Option<u32>,
+) -> PirResult<SyncPlan> {
+    if catalog.databases.is_empty() {
+        return Err(PirError::InvalidCatalog("empty catalog".into()));
+    }
+    let catalog = &catalog.with_schema(schema);
     let latest_tip = catalog
         .latest_tip()
-        .ok_or_else(|| PirError::InvalidCatalog("empty catalog".into()))?;
+        .ok_or_else(|| PirError::NoSyncPath(format!("catalog has no DB {schema:?} database")))?;
     let last = last_height.unwrap_or(0);
     if last > 0 && last >= latest_tip {
         return Ok(SyncPlan::empty(last));

@@ -68,6 +68,11 @@ pub const REQ_ORAM_LOOKUP_V2: u8 = 0x61;
 // ─── Extended request variants (multi-database) ────────────────────────────
 
 pub const REQ_GET_DB_CATALOG: u8 = 0x02;
+/// Schema-aware catalog: every database, DB V3 included. Clients that
+/// predate DB V3 validate each `REQ_GET_DB_CATALOG` entry with DB V2 rules and
+/// reject the whole catalog on a V3 entry, so that response carries the DB V2
+/// entries only and V3 entries are served under this opcode.
+pub const REQ_GET_DB_CATALOG_V2: u8 = 0x16;
 /// Fetch the attested-builder proof bundle for one database.
 ///
 /// 0x03 is already used by the production `unified_server` JSON info path
@@ -180,6 +185,7 @@ pub const REQ_ANNOUNCE: u8 = 0x07;
 pub const RESP_PONG: u8 = 0x00;
 pub const RESP_INFO: u8 = 0x01;
 pub const RESP_DB_CATALOG: u8 = 0x02;
+pub const RESP_DB_CATALOG_V2: u8 = 0x16;
 pub const RESP_DB_PROOF: u8 = 0x0a;
 pub const RESP_DB_PROOF_V2: u8 = 0x0c;
 pub const RESP_ATTEST: u8 = 0x05;
@@ -421,6 +427,7 @@ pub enum Request {
     Ping,
     GetInfo,
     GetDbCatalog,
+    GetDbCatalogV2,
     GetDbProof {
         db_id: u8,
     },
@@ -556,6 +563,21 @@ pub struct DatabaseCatalog {
     pub databases: Vec<DatabaseCatalogEntry>,
 }
 
+impl DatabaseCatalog {
+    /// The DB V2 entries, each under its own `db_id`: what a client that
+    /// predates DB V3 can validate.
+    pub fn v2_only(&self) -> Self {
+        Self {
+            databases: self
+                .databases
+                .iter()
+                .filter(|entry| entry.schema_version < 3)
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
 /// Result of an attestation request.
 ///
 /// Wire format (encoded after the `RESP_ATTEST` variant byte):
@@ -631,7 +653,10 @@ pub struct BatchResult {
 pub enum Response {
     Pong,
     Info(ServerInfo),
+    /// Legacy catalog: encoded with the DB V2 entries only.
     DbCatalog(DatabaseCatalog),
+    /// Schema-aware catalog with every entry.
+    DbCatalogV2(DatabaseCatalog),
     DbProof(DatabaseProofBundle),
     DbProofV2(DatabaseProofBundle),
     Attest(AttestResult),
@@ -679,6 +704,9 @@ impl Request {
             }
             Request::GetDbCatalog => {
                 payload.push(REQ_GET_DB_CATALOG);
+            }
+            Request::GetDbCatalogV2 => {
+                payload.push(REQ_GET_DB_CATALOG_V2);
             }
             Request::GetDbProof { db_id } => {
                 payload.push(REQ_GET_DB_PROOF);
@@ -813,6 +841,7 @@ impl Request {
             REQ_PING => Ok(Request::Ping),
             REQ_GET_INFO => Ok(Request::GetInfo),
             REQ_GET_DB_CATALOG => Ok(Request::GetDbCatalog),
+            REQ_GET_DB_CATALOG_V2 => Ok(Request::GetDbCatalogV2),
             REQ_GET_DB_PROOF => {
                 if data.len() != 2 {
                     return Err(io::Error::new(
@@ -990,6 +1019,10 @@ impl Response {
             }
             Response::DbCatalog(cat) => {
                 payload.push(RESP_DB_CATALOG);
+                encode_db_catalog(&mut payload, &cat.v2_only());
+            }
+            Response::DbCatalogV2(cat) => {
+                payload.push(RESP_DB_CATALOG_V2);
                 encode_db_catalog(&mut payload, cat);
             }
             Response::DbProof(bundle) => {
@@ -1119,6 +1152,10 @@ impl Response {
             RESP_DB_CATALOG => {
                 let cat = decode_db_catalog(&data[1..])?;
                 Ok(Response::DbCatalog(cat))
+            }
+            RESP_DB_CATALOG_V2 => {
+                let cat = decode_db_catalog(&data[1..])?;
+                Ok(Response::DbCatalogV2(cat))
             }
             RESP_DB_PROOF => {
                 let bundle = decode_db_proof_bundle(&data[1..], DATABASE_PROOF_BUNDLE_VERSION)?;

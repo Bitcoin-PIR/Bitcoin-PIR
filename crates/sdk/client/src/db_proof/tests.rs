@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::{REQ_GET_DB_CATALOG_V2, RESP_DB_CATALOG_V2};
 use crate::transport::PirTransport;
 use async_trait::async_trait;
 use pir_core::cuckoo::HeaderAnchor;
@@ -287,7 +288,7 @@ fn encode_proof_response(bundle: &DatabaseProofBundle) -> Vec<u8> {
 }
 
 fn encode_catalog_response(db: &DatabaseInfo) -> Vec<u8> {
-    let mut response = vec![RESP_DB_CATALOG];
+    let mut response = vec![RESP_DB_CATALOG_V2];
     response.push(1); // num_dbs
     response.push(db.db_id);
     response.push(match db.kind {
@@ -443,7 +444,7 @@ async fn fetch_catalog_and_v2_proof_over_transport() {
     assert_eq!(verified.bucket_super_root, [7u8; 32]);
 
     assert_eq!(transport.requests.len(), 2);
-    assert_eq!(transport.requests[0][4], REQ_GET_DB_CATALOG);
+    assert_eq!(transport.requests[0][4], REQ_GET_DB_CATALOG_V2);
     assert_eq!(transport.requests[1][4], REQ_GET_DB_PROOF_V2);
     assert_eq!(transport.requests[1][5], 1);
 

@@ -40,8 +40,8 @@ pub(crate) use crate::merkle_verify::{
     TreeTop, BUCKET_MERKLE_ARITY, BUCKET_MERKLE_SIB_ROW_SIZE,
 };
 pub(crate) use crate::protocol::{
-    decode_catalog, decode_error_response_message, encode_request, reject_error_response,
-    v2_script_keys, validate_script_keys, REQ_GET_DB_CATALOG, RESP_DB_CATALOG, RESP_ERROR,
+    batch_schema, decode_error_response_message, encode_request, reject_error_response,
+    request_catalog, v2_script_keys, validate_script_keys, validate_sync_plan, RESP_ERROR,
 };
 pub(crate) use crate::transport::PirTransport;
 pub(crate) use crate::verified_roots::VerifiedRootState;
@@ -56,11 +56,11 @@ pub(crate) use pir_core::params::{
 #[cfg(test)]
 pub(crate) use pir_sdk::DatabaseKind;
 pub(crate) use pir_sdk::{
-    compute_sync_plan, merge_delta_batch, require_fresh_sync, require_sync_base, BucketRef,
-    ConnectionState, DatabaseCatalog, DatabaseInfo, DualSchemaPirClient, Instant, LeakageRecorder,
-    NoProgress, PirBackendType, PirClient, PirError, PirMetrics, PirResult, QueryResult, RoundKind,
-    RoundProfile, ScriptHash, ScriptKey, StateListener, SyncPlan, SyncProgress, SyncResult,
-    SyncStep, UtxoEntry,
+    compute_sync_plan, compute_sync_plan_for_schema, merge_delta_batch, require_fresh_sync,
+    require_sync_base, BucketRef, ConnectionState, DatabaseCatalog, DatabaseInfo,
+    DualSchemaPirClient, Instant, LeakageRecorder, NoProgress, PirBackendType, PirClient, PirError,
+    PirMetrics, PirResult, QueryResult, RoundKind, RoundProfile, ScriptHash, ScriptKey,
+    StateListener, SyncPlan, SyncProgress, SyncResult, SyncStep, UtxoEntry,
 };
 pub(crate) use std::collections::HashMap;
 pub(crate) use std::path::PathBuf;

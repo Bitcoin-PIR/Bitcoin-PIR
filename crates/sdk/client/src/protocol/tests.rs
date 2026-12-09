@@ -141,3 +141,138 @@ fn reject_error_response_requires_canonical_exact_envelope() {
     ));
     assert!(reject_error_response(&[RESP_DB_CATALOG], "query").is_ok());
 }
+
+// ─── Catalog fetch: schema-aware opcode with legacy fallback ────────────────
+
+/// Answers each request with the next scripted reply.
+struct ScriptedTransport {
+    replies: std::collections::VecDeque<Vec<u8>>,
+    requests: Vec<Vec<u8>>,
+}
+
+impl ScriptedTransport {
+    fn new(replies: Vec<Vec<u8>>) -> Self {
+        Self {
+            replies: replies.into(),
+            requests: Vec::new(),
+        }
+    }
+
+    fn opcodes(&self) -> Vec<u8> {
+        self.requests.iter().map(|request| request[4]).collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl PirTransport for ScriptedTransport {
+    async fn send(&mut self, _data: Vec<u8>) -> PirResult<()> {
+        unimplemented!()
+    }
+
+    async fn recv(&mut self) -> PirResult<Vec<u8>> {
+        unimplemented!()
+    }
+
+    async fn roundtrip(&mut self, request: &[u8]) -> PirResult<Vec<u8>> {
+        self.requests.push(request.to_vec());
+        self.replies
+            .pop_front()
+            .ok_or_else(|| PirError::ServerError("no scripted reply".into()))
+    }
+
+    async fn close(&mut self) -> PirResult<()> {
+        Ok(())
+    }
+
+    fn url(&self) -> &str {
+        "scripted://catalog"
+    }
+}
+
+fn catalog_reply(variant: u8) -> Vec<u8> {
+    let mut reply = vec![variant];
+    reply.extend_from_slice(&catalog_with_geometry(750_000, 1_500_000, 75, 80));
+    reply
+}
+
+fn error_reply(message: &str) -> Vec<u8> {
+    let mut reply = vec![RESP_ERROR];
+    reply.extend_from_slice(&(message.len() as u32).to_le_bytes());
+    reply.extend_from_slice(message.as_bytes());
+    reply
+}
+
+#[tokio::test]
+async fn catalog_request_uses_the_schema_aware_opcode() {
+    let mut transport = ScriptedTransport::new(vec![catalog_reply(RESP_DB_CATALOG_V2)]);
+    let mut rounds = Vec::new();
+    let catalog = request_catalog(&mut transport, &mut rounds).await.unwrap();
+    assert_eq!(catalog.databases.len(), 1);
+    assert_eq!(transport.opcodes(), [REQ_GET_DB_CATALOG_V2]);
+    assert_eq!(rounds.len(), 1);
+    assert_eq!(rounds[0].0, 5);
+}
+
+/// A server that predates the schema-aware opcode answers `RESP_ERROR` and
+/// keeps the connection; the legacy catalog is then all it can hold.
+#[tokio::test]
+async fn catalog_request_falls_back_on_a_server_without_the_new_opcode() {
+    let mut transport = ScriptedTransport::new(vec![
+        error_reply("unsupported request 0x16 for query role"),
+        catalog_reply(RESP_DB_CATALOG),
+    ]);
+    let mut rounds = Vec::new();
+    let catalog = request_catalog(&mut transport, &mut rounds).await.unwrap();
+    assert_eq!(catalog.databases.len(), 1);
+    assert_eq!(
+        transport.opcodes(),
+        [REQ_GET_DB_CATALOG_V2, REQ_GET_DB_CATALOG]
+    );
+    assert_eq!(rounds.len(), 2);
+}
+
+#[tokio::test]
+async fn catalog_request_rejects_an_answer_to_the_other_opcode() {
+    let rejected = [
+        vec![catalog_reply(RESP_DB_CATALOG)],
+        vec![error_reply("no"), catalog_reply(RESP_DB_CATALOG_V2)],
+        vec![Vec::new()],
+    ];
+    for replies in rejected {
+        let mut transport = ScriptedTransport::new(replies);
+        let error = request_catalog(&mut transport, &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                PirError::UnexpectedResponse { .. } | PirError::Protocol(_)
+            ),
+            "{error}"
+        );
+    }
+
+    let mut transport = ScriptedTransport::new(vec![error_reply("no"), error_reply("still no")]);
+    let error = request_catalog(&mut transport, &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, PirError::ServerError(ref text) if text.ends_with("still no")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_key_batch_has_one_schema() {
+    let v2 = ScriptKey::Hash160([1; 20]);
+    let v3 = ScriptKey::Sha256([2; 32]);
+    assert_eq!(batch_schema(&[]).unwrap(), DbSchema::V2);
+    assert_eq!(batch_schema(&[v2, v2]).unwrap(), DbSchema::V2);
+    assert_eq!(batch_schema(&[v3]).unwrap(), DbSchema::V3);
+    for mixed in [[v2, v3], [v3, v2]] {
+        assert!(matches!(
+            batch_schema(&mixed),
+            Err(PirError::InvalidScriptHash(_))
+        ));
+    }
+}

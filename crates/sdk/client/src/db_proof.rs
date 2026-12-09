@@ -1,8 +1,6 @@
 //! Client-side fetch and verification for attested-builder DB proof bundles.
 
-use crate::protocol::{
-    decode_catalog, encode_request, REQ_GET_DB_CATALOG, RESP_DB_CATALOG, RESP_ERROR,
-};
+use crate::protocol::{encode_request, request_catalog, RESP_ERROR};
 use crate::transport::PirTransport;
 use pir_db_attest::{
     build_kind_label, display_hash_hex, hex32, BuildKind, BuildParamsV2, BuildParamsV3,
@@ -129,21 +127,7 @@ pub async fn fetch_database_proof_v2(
 pub async fn fetch_database_catalog(
     transport: &mut dyn PirTransport,
 ) -> PirResult<DatabaseCatalog> {
-    let request = encode_request(REQ_GET_DB_CATALOG, &[]);
-    let response = transport.roundtrip(&request).await?;
-    if response.is_empty() {
-        return Err(PirError::Decode("database catalog response empty".into()));
-    }
-    if response[0] == RESP_ERROR {
-        return Err(PirError::ServerError(decode_error_message(&response)));
-    }
-    if response[0] != RESP_DB_CATALOG {
-        return Err(PirError::UnexpectedResponse {
-            expected: "RESP_DB_CATALOG (0x02)",
-            actual: format!("0x{:02x}", response[0]),
-        });
-    }
-    decode_catalog(&response[1..])
+    request_catalog(transport, &mut Vec::new()).await
 }
 
 pub fn verify_database_proof(

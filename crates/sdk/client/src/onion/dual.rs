@@ -15,7 +15,7 @@ impl DualSchemaPirClient for OnionClient {
             Some(catalog) => catalog.clone(),
             None => self.fetch_catalog().await?,
         };
-        let plan = self.compute_sync_plan(&catalog, last_height)?;
+        let plan = compute_sync_plan_for_schema(&catalog, batch_schema(script_keys)?, last_height)?;
         self.sync_keys_with_plan(script_keys, &plan, None).await
     }
 
@@ -44,6 +44,7 @@ impl DualSchemaPirClient for OnionClient {
             .map(|r| r.to_vec())
             .unwrap_or_else(|| vec![None; script_keys.len()]);
 
+        validate_sync_plan(&catalog, plan, script_keys)?;
         for step in &plan.steps {
             self.preflight_trusted_tree_tops(step.db_id).await?;
         }

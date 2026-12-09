@@ -5,7 +5,7 @@
  * All backends extract their parameters from the same JSON structure.
  */
 
-import { REQ_GET_INFO_JSON, REQ_GET_DB_CATALOG } from './constants.js';
+import { REQ_GET_INFO_JSON, REQ_GET_DB_CATALOG, REQ_GET_DB_CATALOG_V2 } from './constants.js';
 import type { ManagedWebSocket } from './ws.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -425,8 +425,9 @@ export function databaseCatalogFromWasmJson(raw: any): DatabaseCatalog {
   return catalog;
 }
 
-/** Pre-built request: [4B len=1 LE][1B variant=REQ_GET_DB_CATALOG] */
+/** Pre-built requests: [4B len=1 LE][1B variant] */
 const CATALOG_REQUEST = new Uint8Array([1, 0, 0, 0, REQ_GET_DB_CATALOG]);
+const CATALOG_V2_REQUEST = new Uint8Array([1, 0, 0, 0, REQ_GET_DB_CATALOG_V2]);
 
 /**
  * Decode a database catalog response.
@@ -520,22 +521,35 @@ export function decodeDatabaseCatalog(data: Uint8Array): DatabaseCatalog {
 /**
  * Fetch the database catalog from a connected server.
  *
+ * Asks for the schema-aware catalog (0x16) first. A server that predates it
+ * answers RESP_ERROR and keeps the connection; the legacy catalog (0x02) is
+ * then all such a server can hold, DB V2 entries.
+ *
  * Wire format:
- *   Request:  [4B len=1 LE][1B 0x02]
- *   Response: [4B len LE][1B 0x02][catalog bytes...]
+ *   Request:  [4B len=1 LE][1B variant]
+ *   Response: [4B len LE][1B variant][catalog bytes...]
  */
 export async function fetchDatabaseCatalog(
-  ws: ManagedWebSocket,
+  ws: Pick<ManagedWebSocket, 'sendRaw'>,
   onRoundtrip?: (requestBytes: number, responseBytes: number) => void,
 ): Promise<DatabaseCatalog> {
-  const raw = await ws.sendRaw(CATALOG_REQUEST);
-  onRoundtrip?.(CATALOG_REQUEST.length, raw.length);
+  let request = CATALOG_V2_REQUEST;
+  let raw = await ws.sendRaw(request);
+  onRoundtrip?.(request.length, raw.length);
+  if (raw.length >= 5 && raw[4] === 0xFF) {
+    request = CATALOG_REQUEST;
+    raw = await ws.sendRaw(request);
+    onRoundtrip?.(request.length, raw.length);
+  }
   if (raw.length < 6) {
     throw new Error('Database catalog response too short');
   }
   const variant = raw[4];
   if (variant === 0xFF) {
     throw new Error('Server returned error for database catalog request');
+  }
+  if (variant !== request[4]) {
+    throw new Error(`Unexpected database catalog response 0x${variant.toString(16)}`);
   }
   return decodeDatabaseCatalog(raw.slice(5));
 }

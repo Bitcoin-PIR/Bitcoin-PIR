@@ -495,7 +495,8 @@ impl DpfClient {
                 Some(catalog) => catalog.clone(),
                 None => self.fetch_catalog().await?,
             };
-            let plan = self.compute_sync_plan(&catalog, last_height)?;
+            let plan =
+                compute_sync_plan_for_schema(&catalog, batch_schema(script_keys)?, last_height)?;
             self.run_sync_plan_keys(script_keys, &plan, None, progress)
                 .await
         }
@@ -553,6 +554,7 @@ impl DpfClient {
             .map(|r| r.to_vec())
             .unwrap_or_else(|| vec![None; script_hashes.len()]);
 
+        validate_sync_plan(&catalog, plan, script_hashes)?;
         for step in &plan.steps {
             let db = catalog
                 .get(step.db_id)
@@ -710,21 +712,8 @@ impl PirClient for DpfClient {
             return Err(PirError::NotConnected);
         }
 
-        // Try to fetch full catalog first
-        let request = encode_request(REQ_GET_DB_CATALOG, &[]);
         let conn0 = self.conn0.as_mut().ok_or(PirError::NotConnected)?;
-        let response = conn0.roundtrip(&request).await?;
-
-        if response.is_empty() {
-            return Err(PirError::Protocol("empty catalog response".into()));
-        }
-
-        if response[0] != RESP_DB_CATALOG {
-            return Err(PirError::Protocol(
-                "unexpected database catalog response".into(),
-            ));
-        }
-        let catalog = decode_catalog(&response[1..])?;
+        let catalog = request_catalog(conn0.as_mut(), &mut Vec::new()).await?;
         self.verified_roots.reconcile_catalog(&catalog);
         self.verified_tree_tops
             .retain(|db_id, _| self.verified_roots.get(*db_id).is_some());

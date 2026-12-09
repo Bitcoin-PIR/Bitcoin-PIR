@@ -15,10 +15,7 @@ use crate::connection::WsConnection;
 use crate::db_proof::{
     fetch_database_proof_v2, verify_database_proof_v2, DatabaseProofPolicy, VerifiedDatabaseRoots,
 };
-use crate::protocol::{
-    decode_catalog, encode_request, validate_script_keys, REQ_GET_DB_CATALOG, RESP_DB_CATALOG,
-    RESP_ERROR,
-};
+use crate::protocol::{encode_request, request_catalog, validate_script_keys, RESP_ERROR};
 use crate::transport::PirTransport;
 use crate::verified_roots::VerifiedRootState;
 #[cfg(target_arch = "wasm32")]
@@ -187,23 +184,9 @@ impl OramClient {
     /// Fetch and cache the server catalog. This may be called before or after
     /// encrypted-channel upgrade; it does not reveal a queried scripthash.
     pub async fn fetch_catalog(&mut self) -> PirResult<DatabaseCatalog> {
-        let request = encode_request(REQ_GET_DB_CATALOG, &[]);
-        let response = self.conn_mut()?.roundtrip(&request).await?;
-        if response.is_empty() {
-            return Err(PirError::Protocol("empty catalog response".into()));
-        }
-        match response[0] {
-            RESP_DB_CATALOG => {
-                let catalog = decode_catalog(&response[1..])?;
-                self.catalog = Some(catalog.clone());
-                Ok(catalog)
-            }
-            RESP_ERROR => Err(decode_error_response(&response)),
-            other => Err(PirError::UnexpectedResponse {
-                expected: "RESP_DB_CATALOG (0x02)",
-                actual: format!("0x{:02x}", other),
-            }),
-        }
+        let catalog = request_catalog(self.conn_mut()?.as_mut(), &mut Vec::new()).await?;
+        self.catalog = Some(catalog.clone());
+        Ok(catalog)
     }
 
     /// Fetch and verify the V2 attested-builder proof bundle for `db_id`.

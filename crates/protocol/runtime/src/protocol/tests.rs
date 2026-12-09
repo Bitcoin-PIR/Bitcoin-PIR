@@ -189,6 +189,51 @@ mod attest_wire_tests {
         assert!(decode_db_catalog(&buf[..buf.len() - 1]).is_err());
     }
 
+    /// A client that predates DB V3 validates every legacy-catalog entry with
+    /// DB V2 rules and rejects the whole catalog on a V3 entry, so the legacy
+    /// response carries neither V3 entries nor the schema extension.
+    #[test]
+    fn legacy_catalog_response_carries_v2_entries_only() {
+        let mut v3 = sample_entry(1, None);
+        v3.schema_version = 3;
+        v3.script_hash_len = 32;
+        v3.tag_size = 16;
+        let v2_only = DatabaseCatalog {
+            databases: vec![sample_entry(0, None), sample_entry(2, None)],
+        };
+        let mixed = DatabaseCatalog {
+            databases: vec![sample_entry(0, None), v3, sample_entry(2, None)],
+        };
+        let schemas = |cat: &DatabaseCatalog| -> Vec<(u8, u8)> {
+            cat.databases
+                .iter()
+                .map(|entry| (entry.db_id, entry.schema_version))
+                .collect()
+        };
+
+        let legacy = Response::DbCatalog(mixed.clone()).encode();
+        assert_eq!(legacy[4], RESP_DB_CATALOG);
+        assert_eq!(legacy, Response::DbCatalog(v2_only).encode());
+        match Response::decode(&legacy[4..]).unwrap() {
+            Response::DbCatalog(cat) => assert_eq!(schemas(&cat), [(0, 2), (2, 2)]),
+            _ => panic!("wrong response variant"),
+        }
+
+        let full = Response::DbCatalogV2(mixed).encode();
+        assert_eq!(full[4], RESP_DB_CATALOG_V2);
+        match Response::decode(&full[4..]).unwrap() {
+            Response::DbCatalogV2(cat) => assert_eq!(schemas(&cat), [(0, 2), (1, 3), (2, 2)]),
+            _ => panic!("wrong response variant"),
+        }
+
+        let request = Request::GetDbCatalogV2.encode();
+        assert_eq!(request, vec![1, 0, 0, 0, REQ_GET_DB_CATALOG_V2]);
+        assert!(matches!(
+            Request::decode(&request[4..]).unwrap(),
+            Request::GetDbCatalogV2
+        ));
+    }
+
     #[test]
     fn db_catalog_without_ext_decodes_with_defaults() {
         // A pre-ext server stops after the entries; the decoder must

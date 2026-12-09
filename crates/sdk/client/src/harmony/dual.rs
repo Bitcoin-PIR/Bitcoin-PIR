@@ -15,7 +15,7 @@ impl DualSchemaPirClient for HarmonyClient {
             Some(catalog) => catalog.clone(),
             None => self.fetch_catalog().await?,
         };
-        let plan = self.compute_sync_plan(&catalog, last_height)?;
+        let plan = compute_sync_plan_for_schema(&catalog, batch_schema(script_keys)?, last_height)?;
         self.run_sync_plan_keys(script_keys, &plan, None, &NoProgress)
             .await
     }

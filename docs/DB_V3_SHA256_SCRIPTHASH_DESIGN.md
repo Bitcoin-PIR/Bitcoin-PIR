@@ -69,7 +69,7 @@ Because `tag_seed` is published in the database catalog and file headers (`INDEX
 - **Chain-derived seed domain separation**: bump `TAG_PREFIX_V1` in [`crates/protocol/core/src/seeds.rs`](../crates/protocol/core/src/seeds.rs) to `TAG_PREFIX_V2 = b"BitcoinPIR/seed/v2/"` for DB V3 builds so V2 and V3 tables anchored at the exact same `(block_hash, block_height)` never share `master_seed` or `tag_seed`.
 
 ### 3.2 Catalog & Client SDK Types
-- **Catalog extension**: append a backward-compatible trailing per-DB metadata block (or introduce `REQ_GET_DB_CATALOG_V2`) carrying:
+- **Schema-aware catalog**: `REQ_GET_DB_CATALOG_V2 = 0x16` returns every database. The legacy `REQ_GET_DB_CATALOG = 0x02` response carries the DB V2 entries only, because clients that predate DB V3 validate every entry with DB V2 seed rules and reject the whole catalog on a V3 entry. Upgraded clients ask `0x16` first and fall back to `0x02` when a server answers `RESP_ERROR`. When a V3 database is present, the `0x16` response appends a trailing per-DB metadata block carrying:
   - `schema_version: u8` (`2` = HASH160 + 8B tag, `3` = SHA-256 + parameterized tag)
   - `script_hash_len: u8` (`20` or `32`)
   - `tag_size: u8` (`8` or `16`)
@@ -91,7 +91,7 @@ In [`crates/trust/db-attest/src/lib.rs`](../crates/trust/db-attest/src/lib.rs):
    - Clients inspect `db_info.schema_version` / `script_hash_len` per database ID and hash queried `scriptPubKey`s with `HASH160` for V2 DBs and `SHA-256` for V3 DBs.
 2. **Phase 2 — Builder & Side-by-Side Serving (`databases.toml`)**:
    - Extend `tools/db-builder` with `--schema-v3` and build fresh V3 snapshots + deltas with chain-separated `TAG_PREFIX_V2` seeds.
-   - Servers publish both the live V2 snapshot (e.g. `db_id = 0`) and V3 snapshot (`db_id = N`) in the same catalog without breaking un-upgraded V2 clients.
+   - Servers hold both the live V2 snapshot (e.g. `db_id = 0`) and the V3 snapshot (`db_id = N`). Un-upgraded clients see the V2 entries through `REQ_GET_DB_CATALOG`; upgraded clients see both through `REQ_GET_DB_CATALOG_V2` and plan each sync within one schema, so a chain never joins a V3 snapshot to a V2 delta.
 3. **Phase 3 — Primary Switchover**:
    - Upgrade Nostr directory descriptors and web client defaults to select the V3 snapshot + V3 delta chain; pair HarmonyPIR pool hints on V3 (`PRP_HMR12_256` / `PRP_FASTPRP_256`) and Direct ORAM (`REQ_ORAM_LOOKUP_V2`) on V3 DBs.
 4. **Phase 4 — V2 Sunset**:

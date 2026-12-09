@@ -555,6 +555,8 @@ impl WasmSyncPlan {
 /// # Arguments
 /// * `catalog` - Database catalog from server
 /// * `last_synced_height` - Last synced height (0 or undefined for fresh sync)
+/// * `schema_version` - DB schema of the script keys: 2 (HASH160, the
+///   default) or 3 (SHA-256). A plan never crosses schemas.
 ///
 /// # Returns
 /// A WasmSyncPlan with steps to execute.
@@ -562,8 +564,14 @@ impl WasmSyncPlan {
 pub fn compute_sync_plan(
     catalog: &WasmDatabaseCatalog,
     last_synced_height: Option<u32>,
+    schema_version: Option<u8>,
 ) -> Result<WasmSyncPlan, JsError> {
-    let plan = pir_sdk::compute_sync_plan(&catalog.inner, last_synced_height)
+    let schema = match schema_version.unwrap_or(2) {
+        2 => DbSchema::V2,
+        3 => DbSchema::V3,
+        other => return Err(JsError::new(&format!("unsupported DB schema {other}"))),
+    };
+    let plan = pir_sdk::compute_sync_plan_for_schema(&catalog.inner, schema, last_synced_height)
         .map_err(|e| JsError::new(&format!("sync plan error: {}", e)))?;
     Ok(WasmSyncPlan { inner: plan })
 }

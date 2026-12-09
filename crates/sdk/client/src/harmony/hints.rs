@@ -1,34 +1,23 @@
 use super::*;
 
 impl HarmonyClient {
-    /// Fetch the `DatabaseCatalog` via `REQ_GET_DB_CATALOG`. Both Harmony
-    /// roles answer it; this uses `hint_conn`.
+    /// Fetch the `DatabaseCatalog`. Both Harmony roles answer the catalog
+    /// requests; this uses `hint_conn`.
     pub(crate) async fn fetch_db_catalog(&mut self) -> PirResult<DatabaseCatalog> {
         let conn = self.hint_conn.as_mut().ok_or(PirError::NotConnected)?;
-        let request = encode_request(REQ_GET_DB_CATALOG, &[]);
-        let request_bytes = request.len() as u64;
-        let response = conn.roundtrip(&request).await?;
-        // `roundtrip` strips the 4-byte length prefix; add it back so the
-        // recorded byte count matches what a wire-level observer sees.
-        self.record_round(RoundProfile {
-            kind: RoundKind::Info,
-            server_id: 1,
-            db_id: None,
-            request_bytes,
-            response_bytes: (response.len() as u64).saturating_add(4),
-            items: Vec::new(),
-        });
-
-        if let Some(message) = decode_error_response_message(&response, "Harmony database catalog")?
-        {
-            return Err(PirError::ServerError(message.to_owned()));
+        let mut rounds = Vec::new();
+        let catalog = request_catalog(conn.as_mut(), &mut rounds).await;
+        for (request_bytes, response_bytes) in rounds {
+            self.record_round(RoundProfile {
+                kind: RoundKind::Info,
+                server_id: 1,
+                db_id: None,
+                request_bytes,
+                response_bytes,
+                items: Vec::new(),
+            });
         }
-        if response.first() != Some(&RESP_DB_CATALOG) {
-            return Err(PirError::Protocol(
-                "unexpected database catalog response".into(),
-            ));
-        }
-        decode_catalog(&response[1..])
+        catalog
     }
 
     /// Ensure the per-group `HarmonyGroup` instances exist for `db_info`
