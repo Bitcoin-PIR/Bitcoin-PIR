@@ -935,7 +935,16 @@ function compareAttestedDbEvidence(
   );
 
   try {
-    return parseDirectOramManifestBinding(decodeUtf8(manifestBytes));
+    const binding = parseDirectOramManifestBinding(decodeUtf8(manifestBytes));
+    // The evidence version fixes the DB schema, and with it the key width.
+    const keyLength = binding.script_hash_len ?? '20';
+    const evidenceKeyLength = attested.version === 3 ? '32' : '20';
+    if (keyLength !== evidenceKeyLength) {
+      mismatches.push(
+        `BuildEvidence v${attested.version} requires [direct_oram] script_hash_len ${evidenceKeyLength}, got ${keyLength}`,
+      );
+    }
+    return binding;
   } catch (err) {
     mismatches.push(`server DB manifest direct_oram: ${(err as Error).message}`);
     return undefined;

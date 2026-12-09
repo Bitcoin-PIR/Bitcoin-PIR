@@ -77,8 +77,12 @@ describe('findEntryInOnionPirIndexResult', () => {
       byteOffset: 5000,
       numEntries: 3,
     });
-    expect(findEntryInOnionPirIndexResult(data, tag, 1, 15)).toBeNull();
-    expect(findEntryInOnionPirIndexResult(data, tag.slice(0, 8), 1, 23)).toBeNull();
+    // A tag and a slot size of different schemas is an error, not a miss.
+    expect(() => findEntryInOnionPirIndexResult(data, tag, 1, 15)).toThrow('does not match');
+    expect(() => findEntryInOnionPirIndexResult(data, tag.slice(0, 8), 1, 23)).toThrow(
+      'does not match',
+    );
+    expect(() => findEntryInOnionPirIndexResult(data, 1n, 1, 23)).toThrow('does not match');
   });
 
   it('reads the builder whale flag as a whale (numEntries 0)', () => {

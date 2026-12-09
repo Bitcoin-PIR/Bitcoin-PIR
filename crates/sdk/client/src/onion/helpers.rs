@@ -50,7 +50,7 @@ pub(super) fn scan_index_bin(
     tag: u64,
     slots_per_bin: usize,
     slot_size: usize,
-) -> Option<IndexResult> {
+) -> PirResult<Option<IndexResult>> {
     scan_index_bin_with_layout(entry_bytes, &tag.to_le_bytes(), slots_per_bin, slot_size)
 }
 
@@ -60,9 +60,13 @@ pub(super) fn scan_index_bin_with_layout(
     tag: &[u8],
     slots_per_bin: usize,
     slot_size: usize,
-) -> Option<IndexResult> {
+) -> PirResult<Option<IndexResult>> {
+    // A tag and a slot size of different schemas is an error, not "not found".
     if !matches!(tag.len(), 8 | 16) || slot_size != tag.len() + 7 {
-        return None;
+        return Err(PirError::InvalidState(format!(
+            "Onion INDEX slot size {slot_size} does not match a {}-byte tag",
+            tag.len()
+        )));
     }
     for slot in 0..slots_per_bin {
         let off = slot * slot_size;
@@ -71,25 +75,28 @@ pub(super) fn scan_index_bin_with_layout(
         }
         if entry_bytes[off..off + tag.len()] == *tag && tag.iter().any(|&b| b != 0) {
             let entry_id_at = off + tag.len();
-            let entry_id =
-                u32::from_le_bytes(entry_bytes[entry_id_at..entry_id_at + 4].try_into().ok()?);
+            let entry_id = u32::from_le_bytes(
+                entry_bytes[entry_id_at..entry_id_at + 4]
+                    .try_into()
+                    .unwrap(),
+            );
             let byte_offset = u16::from_le_bytes(
                 entry_bytes[entry_id_at + 4..entry_id_at + 6]
                     .try_into()
-                    .ok()?,
+                    .unwrap(),
             );
             let num_entries = match entry_bytes[entry_id_at + 6] {
                 ONION_WHALE_NUM_ENTRIES => 0,
                 n => n,
             };
-            return Some(IndexResult {
+            return Ok(Some(IndexResult {
                 entry_id,
                 byte_offset,
                 num_entries,
-            });
+            }));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Stitch raw entry bytes into a single UTXO data blob starting at byte_offset.

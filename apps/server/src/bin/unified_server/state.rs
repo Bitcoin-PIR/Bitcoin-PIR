@@ -225,10 +225,9 @@ impl UnifiedServerData {
     /// Build a JSON server info string covering all protocols.
     pub(crate) fn server_info_json(&self) -> String {
         let mut json = self.front.info_json_head();
+        // `info_json_head` already carries the main DB's `index_slot_size`.
         if self.main_db().index.schema_version >= 3 {
-            json.push_str(
-                r#","schema_version":3,"script_hash_len":32,"tag_size":16,"index_slot_size":21"#,
-            );
+            json.push_str(r#","schema_version":3,"script_hash_len":32,"tag_size":16"#);
         }
 
         if let Some(Some(ref opi)) = self.onionpir_infos.first() {

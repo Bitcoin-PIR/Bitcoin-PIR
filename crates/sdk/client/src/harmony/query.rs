@@ -397,7 +397,7 @@ impl HarmonyClient {
                         answer,
                         &my_tag[..db_info.tag_size()],
                         db_info.index_slot_size(),
-                    ) {
+                    )? {
                         let is_whale = entry.1 == 0;
                         log::info!(
                             "[PIR-AUDIT] HarmonyPIR INDEX[sh={}] FOUND at h={} (group={}, bin={}): start_chunk={}, num_chunks={}, whale={}",

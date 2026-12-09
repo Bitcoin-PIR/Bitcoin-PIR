@@ -4,7 +4,10 @@
  */
 export const ONION_WHALE_NUM_ENTRIES = 0x40;
 
-/** Scan an OnionPIR INDEX result for an 8- or 16-byte tag. */
+/**
+ * Scan an OnionPIR INDEX result for an 8- or 16-byte tag. A tag and a slot
+ * size of different schemas throw: that is not "not found".
+ */
 export function findEntryInOnionPirIndexResult(
   data: Uint8Array,
   expectedTag: bigint | Uint8Array,
@@ -12,14 +15,17 @@ export function findEntryInOnionPirIndexResult(
   slotSize: number,
 ): { entryId: number; byteOffset: number; numEntries: number } | null {
   const tagLength = slotSize - 7;
-  if (tagLength !== 8 && tagLength !== 16) return null;
+  const givenLength = typeof expectedTag === 'bigint' ? 8 : expectedTag.length;
+  if ((tagLength !== 8 && tagLength !== 16) || givenLength !== tagLength) {
+    throw new Error(
+      `Onion INDEX slot size ${slotSize} does not match a ${givenLength}-byte tag`,
+    );
+  }
   let expected: Uint8Array;
   if (typeof expectedTag === 'bigint') {
-    if (tagLength !== 8) return null;
     expected = new Uint8Array(8);
     new DataView(expected.buffer).setBigUint64(0, expectedTag, true);
   } else {
-    if (expectedTag.length !== tagLength) return null;
     expected = expectedTag;
   }
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);

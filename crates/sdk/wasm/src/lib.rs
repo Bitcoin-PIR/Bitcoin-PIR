@@ -352,16 +352,7 @@ impl WasmDatabaseCatalog {
             } else {
                 DatabaseKind::Delta { base_height }
             };
-            let schema = match db_val
-                .get("schemaVersion")
-                .or_else(|| db_val.get("schema_version"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(2)
-            {
-                2 => DbSchema::V2,
-                3 => DbSchema::V3,
-                other => return Err(JsError::new(&format!("invalid schema version {other}"))),
-            };
+            let schema = parse_db_schema(db_val).map_err(|e| JsError::new(&e))?;
 
             databases.push(DatabaseInfo {
                 db_id,
@@ -466,6 +457,37 @@ fn database_info_to_json(db: &DatabaseInfo) -> serde_json::Value {
         "anchorKind": db.anchor_kind,
         "anchorHex": hex_encode(&db.anchor_bytes),
     })
+}
+
+/// DB schema of one catalog JSON entry. An absent `schemaVersion` is DB V2,
+/// as servers that predate DB V3 send. A present one must be the number 2 or
+/// 3, and any width sent with it must be that schema's.
+fn parse_db_schema(db: &serde_json::Value) -> Result<DbSchema, String> {
+    let schema = match db.get("schemaVersion").or_else(|| db.get("schema_version")) {
+        None => DbSchema::V2,
+        Some(value) => match value.as_u64() {
+            Some(2) => DbSchema::V2,
+            Some(3) => DbSchema::V3,
+            _ => return Err(format!("invalid schema version {value}")),
+        },
+    };
+    let widths = match schema {
+        DbSchema::V2 => [20, 8, 13],
+        DbSchema::V3 => [32, 16, 21],
+    };
+    for (field, expected) in ["scriptHashLength", "tagSize", "indexSlotSize"]
+        .into_iter()
+        .zip(widths)
+    {
+        if let Some(value) = db.get(field) {
+            if value.as_u64() != Some(expected) {
+                return Err(format!(
+                    "{field} {value} does not match DB schema {schema:?}"
+                ));
+            }
+        }
+    }
+    Ok(schema)
 }
 
 fn parse_tag_seed(v: Option<&serde_json::Value>) -> u64 {

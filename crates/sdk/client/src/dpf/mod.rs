@@ -1057,7 +1057,7 @@ impl DpfClient {
                         &bin_content,
                         &my_tag[..db_info.tag_size()],
                         db_info.index_slot_size(),
-                    ) {
+                    )? {
                         let is_whale = num_chunks == 0;
                         log::info!(
                             "[PIR-AUDIT] INDEX[sh={}] FOUND at h={} (group={}, bin={}): start_chunk={}, num_chunks={}, whale={}",

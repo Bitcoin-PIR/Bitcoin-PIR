@@ -438,7 +438,7 @@ impl OnionClient {
                             &tag[..db_info.tag_size()],
                             params.index_slots_per_bin,
                             params.index_slot_size,
-                        ) {
+                        )? {
                             results[sh_idx] = Some(ir);
                         }
                     }

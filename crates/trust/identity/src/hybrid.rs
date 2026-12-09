@@ -122,8 +122,9 @@ impl HybridSigningKey {
         &self,
         preimage: &[u8],
     ) -> Result<([u8; ED25519_SIG_LEN], Box<[u8; MLDSA65_SIG_LEN]>), IdentityError> {
-        // Hedged signing seed derived deterministically from private hash + preimage? Wait:
-        // caller wanting hedged randomness uses sign_deterministic; default uses zero rnd per FIPS 204.
+        // The FIPS 204 deterministic variant: `rnd` is all zero. A caller
+        // that wants the hedged variant passes its own `rnd` to
+        // `sign_deterministic`.
         self.sign_deterministic(preimage, &[0u8; 32])
     }
 }

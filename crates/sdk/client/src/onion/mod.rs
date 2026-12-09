@@ -579,6 +579,12 @@ impl OnionClient {
                 || query_db.index_k != layout.index_k as u8
                 || query_db.chunk_k != layout.chunk_k as u8
                 || query_db.tag_seed != proof_db.tag_seed
+                // The Onion info JSON may deliver its own cuckoo seeds. Queries
+                // are placed with them, so they must be the chain-derived
+                // seeds of the proof catalog: with other seeds every probe
+                // lands in a real bin that verifies and holds another script.
+                || query_db.index_master_seed != proof_db.index_master_seed
+                || query_db.chunk_master_seed != proof_db.chunk_master_seed
             {
                 return Err(PirError::VerificationFailed(format!(
                     "server Onion query geometry disagrees with proof v2 for db_id {db_id}"

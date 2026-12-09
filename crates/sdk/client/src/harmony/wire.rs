@@ -528,14 +528,18 @@ pub(crate) fn bytes_to_u32_vec(data: &[u8]) -> PirResult<Vec<u32>> {
 // ─── PIR helpers ────────────────────────────────────────────────────────────
 
 /// Scan the XOR-recovered INDEX bin for an entry matching `expected_tag`.
-/// Returns `(start_chunk_id, num_chunks)` if found.
+/// Returns `(start_chunk_id, num_chunks)` if found. A tag and a slot size of
+/// different schemas is an error, not "not found".
 pub(crate) fn find_entry_in_index_result(
     result: &[u8],
     expected_tag: &[u8],
     slot_size: usize,
-) -> Option<(u32, u8)> {
+) -> PirResult<Option<(u32, u8)>> {
     if !matches!(expected_tag.len(), 8 | 16) || slot_size != expected_tag.len() + 5 {
-        return None;
+        return Err(PirError::InvalidState(format!(
+            "INDEX slot size {slot_size} does not match a {}-byte tag",
+            expected_tag.len()
+        )));
     }
     for slot in 0..INDEX_SLOTS_PER_BIN {
         let base = slot * slot_size;
@@ -546,10 +550,10 @@ pub(crate) fn find_entry_in_index_result(
             let start_at = base + expected_tag.len();
             let start_chunk_id =
                 u32::from_le_bytes(result[start_at..start_at + 4].try_into().unwrap());
-            return Some((start_chunk_id, result[start_at + 4]));
+            return Ok(Some((start_chunk_id, result[start_at + 4])));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Scan a CHUNK bin for the slot whose chunk_id matches `chunk_id`.

@@ -974,14 +974,20 @@ fn db_v3_index_slot_layout() {
     bin[16..20].copy_from_slice(&42u32.to_le_bytes());
     bin[20] = 7;
     assert_eq!(
-        find_entry_in_index_result_with_layout(&bin, &tag, 21),
+        find_entry_in_index_result_with_layout(&bin, &tag, 21).unwrap(),
         Some((42, 7))
     );
     assert_eq!(
-        find_entry_in_index_result_with_layout(&bin, &tag[..8], 13),
+        find_entry_in_index_result_with_layout(&bin, &tag[..8], 13).unwrap(),
         Some((0xABABABAB, 0xAB))
     );
-    assert_eq!(find_entry_in_index_result_with_layout(&bin, &tag, 15), None);
+    // A tag and a slot size of different schemas is an error, not a miss.
+    for (tag, slot_size) in [(&tag[..], 13), (&tag[..8], 21), (&tag[..], 15)] {
+        assert!(matches!(
+            find_entry_in_index_result_with_layout(&bin, tag, slot_size),
+            Err(PirError::InvalidState(_))
+        ));
+    }
 }
 
 fn tiny_db_info() -> DatabaseInfo {

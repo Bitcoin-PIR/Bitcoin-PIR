@@ -236,6 +236,7 @@ impl DirectOramTables {
             })?
             .validate()
             .map_err(|error| error.to_string())?;
+        check_direct_key_width(direct.script_hash_len, database.index.schema_version)?;
         if database.index.schema_version == 3 {
             let expected = DirectOramDatasetBindingV2 {
                 server_db_manifest_sha256: manifest_root,
@@ -315,6 +316,26 @@ impl DirectOramTables {
         }
         Ok(())
     }
+}
+
+/// The database schema comes from the build evidence version (or the table
+/// headers); the manifest's `[direct_oram]` section must declare the script
+/// key width of that schema.
+pub(crate) fn check_direct_key_width(
+    script_hash_len: u32,
+    schema_version: u8,
+) -> Result<(), String> {
+    let expected = match schema_version {
+        2 => 20,
+        3 => 32,
+        other => return Err(format!("unsupported Direct ORAM database schema {other}")),
+    };
+    if script_hash_len != expected {
+        return Err(format!(
+            "[direct_oram] script_hash_len {script_hash_len} does not match DB schema V{schema_version}"
+        ));
+    }
+    Ok(())
 }
 
 impl DirectOramIndexTable {
