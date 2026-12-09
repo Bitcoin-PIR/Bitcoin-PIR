@@ -44,7 +44,9 @@ impl BuildParamsV3 {
         encode_table(&mut out, 80, self.chunk_bins_per_table, 3, 44, false);
         put_u32(&mut out, self.onion_entry_size);
         let slots = (self.onion_entry_size / 23) as u16;
-        for n in [39u16, 23, slots, 80, 16, 32, 0] {
+        // The V2 trailer order: record size, slot size, slots per bin, CHUNK
+        // groups, bucket Merkle arity, Merkle hash size, CHUNK Merkle item pad.
+        for n in [39u16, 23, slots, 80, 8, 32, 0] {
             put_u16(&mut out, n);
         }
         put_u32(&mut out, self.onion_total_packed_entries);

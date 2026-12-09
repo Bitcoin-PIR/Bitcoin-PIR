@@ -86,7 +86,8 @@ impl BuildParamsV3 {
             self.onion.index_slot_size,
             self.onion.index_slots_per_bin,
             self.onion.chunk_k,
-            self.tag_bytes,
+            // Bucket Merkle arity, in the slot it has in V2.
+            8,
             self.onion.merkle_hash_bytes,
             0,
         ] {

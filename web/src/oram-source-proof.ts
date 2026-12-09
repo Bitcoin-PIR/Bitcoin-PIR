@@ -480,7 +480,7 @@ export function paramsHashV3ForAttestedBuildEvidence(
     23,
     Math.floor(evidence.onionEntrySize / 23),
     80,
-    16,
+    8, // bucket Merkle arity, in the slot it has in V2
     32,
     0,
   ]) {

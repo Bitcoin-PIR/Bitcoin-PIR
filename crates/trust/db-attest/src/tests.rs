@@ -190,11 +190,11 @@ fn db_v3_params_hash_matches_the_shared_golden_and_binds_every_dimension() {
     for (entry_size, expected) in [
         (
             3_328,
-            "4b03f497a612b545ca3ba9e4907a60ad3e48cddca2b23ac4ccbf055140e96775",
+            "2ec5767f55baec207f21db23f8e76f5fbcc92989168b177af9aa1f7a9e17669f",
         ),
         (
             7_680,
-            "29a2bbe737d31e6e4237d91c9c79733a7710f32ad9876b3acf3b90f26fc93802",
+            "5e50352b5779faa906655c77560247cab8fb33b914f92c7db41db0cf94f1e759",
         ),
     ] {
         let params = BuildParamsV3::current(
@@ -222,6 +222,28 @@ fn db_v3_params_hash_matches_the_shared_golden_and_binds_every_dimension() {
             assert_ne!(other.params_hash(), params.params_hash());
         }
     }
+}
+
+/// The Onion trailer keeps the V2 slot order: CHUNK groups, bucket Merkle
+/// arity, Merkle hash size, CHUNK Merkle item pad. Only the record and slot
+/// sizes in front of them are DB V3 values.
+#[test]
+fn db_v3_params_keep_the_v2_onion_trailer_slots() {
+    let v2 = BuildParamsV2 {
+        index_bins_per_table: 565_684,
+        chunk_bins_per_table: 1_064_454,
+        onion: OnionQueryLayoutV2::current(964_962, 10_452, 38_572, 3_328),
+    }
+    .encode();
+    let v3 = BuildParamsV3::current(
+        565_684,
+        1_064_454,
+        OnionQueryLayoutV2::v3(964_962, 10_452, 38_572, 3_328),
+    )
+    .encode();
+    // V3 has two more u16 header fields, so its trailer starts 4 bytes later.
+    assert_eq!(v3[80..88], v2[76..84]);
+    assert_eq!(v3[82..84], 8u16.to_le_bytes());
 }
 
 #[test]
