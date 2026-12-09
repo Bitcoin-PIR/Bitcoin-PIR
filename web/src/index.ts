@@ -32,6 +32,7 @@ export {
   ripemd160,
   scriptHash,
   scriptHashV3,
+  scriptKeysForSchema,
   scriptPubKeyToAddress,
   addressToScriptPubKey,
   decompileScript,
@@ -178,6 +179,7 @@ export {
 } from './codec.js';
 
 export {
+  catalogSchemaVersion,
   fetchDatabaseCatalog,
   decodeDatabaseCatalog,
   type DatabaseCatalog,
@@ -187,6 +189,8 @@ export {
 
 export {
   computeSyncPlan,
+  keySchemaVersion,
+  syncSchemaVersion,
   type SyncPlan,
   type SyncStep,
 } from './sync.js';

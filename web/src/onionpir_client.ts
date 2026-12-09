@@ -1153,9 +1153,10 @@ export class OnionPirWebClient {
     }
   }
 
-  /** Take a pin-matched v2 proof's Onion root as the database's Merkle root.
-   * Throws, consuming `proof`, when the proof's layout does not match the
-   * server's query metadata. */
+  /** Take a pin-matched typed proof's Onion root as the database's Merkle
+   * root: evidence v2 for a DB V2 database, v3 for DB V3. Throws, consuming
+   * `proof`, when the proof's layout does not match the server's query
+   * metadata. */
   installVerifiedDatabaseProof(proof: WasmDatabaseProof): void {
     try {
       const catalogEntry = this.catalog?.databases.find((db) => db.dbId === proof.dbId);
@@ -1171,10 +1172,13 @@ export class OnionPirWebClient {
         indexSlotsPerBin: proof.onionIndexSlotsPerBin,
         indexSlotSize: proof.onionIndexSlotSize,
       };
-      if (proof.proofVersion !== 2 || Object.values(typed).some(
+      const schemaVersion = catalogSchemaVersion(catalogEntry);
+      if (proof.proofVersion !== schemaVersion || Object.values(typed).some(
         (value) => !Number.isInteger(value) || (value ?? 0) <= 0,
       )) {
-        throw new Error(`db ${proof.dbId} proof is missing a valid v2 Onion layout`);
+        throw new Error(
+          `db ${proof.dbId} (DB V${schemaVersion}) proof is missing a valid v${schemaVersion} Onion layout`,
+        );
       }
       if (proof.height !== catalogEntry.height || proof.fromHeight !== catalogEntry.baseHeight) {
         throw new Error(`db ${proof.dbId} proof/catalog height changed during install`);
@@ -1217,6 +1221,7 @@ export class OnionPirWebClient {
       }
       check('onion.index_slots_per_bin', advertised.index_slots_per_bin, indexSlotsPerBin);
       check('onion.index_slot_size', advertised.index_slot_size, indexSlotSize);
+      check('proof.index_slot_size', indexSlotSize, schemaVersion === 3 ? 23 : 15);
       check('merkle.arity', merkle.arity, merkleArity);
       check('merkle.index.k', merkle.index.k, indexK);
       check('merkle.data.k', merkle.data.k, chunkK);
@@ -1226,7 +1231,7 @@ export class OnionPirWebClient {
       check('local chunk entry_size', this.wasmModule!.paramsInfo(chunkBinsPerTable).entrySize, proof.onionEntrySize);
       check('Merkle sibling entry_size', merkleArity * 32, proof.onionEntrySize);
       if (mismatches.length > 0) {
-        throw new Error(`db ${proof.dbId} proof-v2 query-layout mismatch: ${mismatches.join('; ')}`);
+        throw new Error(`db ${proof.dbId} proof query-layout mismatch: ${mismatches.join('; ')}`);
       }
       const root = proof.onionSuperRootHex.toLowerCase();
       if (!/^[0-9a-f]{64}$/.test(root)) {

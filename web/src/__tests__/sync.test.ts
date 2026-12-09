@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { computeSyncPlan, keySchemaVersion } from '../sync.js';
+import { computeSyncPlan, keySchemaVersion, syncSchemaVersion } from '../sync.js';
+import { bytesToHex, scriptKeysForSchema } from '../hash.js';
 import type { DatabaseCatalog, DatabaseCatalogEntry } from '../server-info.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -256,6 +257,27 @@ describe('computeSyncPlan with side-by-side schemas', () => {
     const v3Only = catalog(...cat.databases.filter(db => db.schemaVersion === 3));
     expect(() => computeSyncPlan(v3Only)).toThrow('no DB V2 database');
     expect(ids(computeSyncPlan(v3Only, undefined, 3))).toEqual([2, 4]);
+  });
+
+  it('syncs in DB V2 while a V2 snapshot is listed, and derives keys for the schema', () => {
+    const v3Only = catalog(...cat.databases.filter(db => db.schemaVersion === 3));
+    expect(syncSchemaVersion(cat)).toBe(2);
+    expect(syncSchemaVersion(v3Only)).toBe(3);
+
+    // scriptPubKey 0x51 (OP_TRUE): HASH160 and SHA-256 known answers.
+    const [hash160] = scriptKeysForSchema(['51'], 2);
+    const [sha256] = scriptKeysForSchema(['51'], 3);
+    expect(bytesToHex(hash160)).toBe('da1745e9b549bd0bfa1a569971c77eba30cd5a4b');
+    expect(bytesToHex(sha256)).toBe(
+      '4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260',
+    );
+    for (const schemaVersion of [2, 3] as const) {
+      const keys = scriptKeysForSchema(['51', '0014' + '00'.repeat(20)], schemaVersion);
+      expect(keySchemaVersion(keys)).toBe(schemaVersion);
+      expect(ids(computeSyncPlan(cat, undefined, keySchemaVersion(keys)))).toEqual(
+        schemaVersion === 3 ? [2, 4] : [0, 1],
+      );
+    }
   });
 
   it('derives the schema from the key width', () => {

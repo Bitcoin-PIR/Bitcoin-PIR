@@ -212,6 +212,15 @@ export function scriptHashV3(scriptPubkey: Uint8Array): Uint8Array {
   return sha256(scriptPubkey);
 }
 
+/**
+ * Query keys for scriptPubKeys (hex) in one DB schema: HASH160 for DB V2,
+ * SHA-256 for DB V3. A key is only valid for a database of its schema.
+ */
+export function scriptKeysForSchema(spkHexes: string[], schemaVersion: 2 | 3): Uint8Array[] {
+  const derive = schemaVersion === 3 ? scriptHashV3 : scriptHash;
+  return spkHexes.map(spkHex => derive(hexToBytes(spkHex)));
+}
+
 // ─── Bitcoin address encoding ─────────────────────────────────────────────
 
 /** Bech32 character set */

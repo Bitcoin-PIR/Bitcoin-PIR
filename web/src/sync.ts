@@ -37,6 +37,17 @@ const MAX_DELTA_CHAIN_LENGTH = 5;
 // ─── Core ────────────────────────────────────────────────────────────────────
 
 /**
+ * The schema a wallet sync runs in: DB V2 while the server lists a DB V2
+ * snapshot, DB V3 once it holds DB V3 snapshots only.
+ */
+export function syncSchemaVersion(catalog: DatabaseCatalog): 2 | 3 {
+  const hasV2Snapshot = catalog.databases.some(
+    db => db.dbType === 0 && catalogSchemaVersion(db) === 2,
+  );
+  return hasV2Snapshot ? 2 : 3;
+}
+
+/**
  * DB schema of a key batch: 20-byte HASH160 keys are DB V2, 32-byte SHA-256
  * keys DB V3. An empty batch plans as DB V2.
  */

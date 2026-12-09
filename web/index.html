@@ -1522,7 +1522,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
     </section>
 
     <script type="module">
-        import { BatchPirClientAdapter, OnionPirWebClient, HarmonyPirClientAdapter, OramPirClientAdapter, hexToBytes, bytesToHex, scriptHash, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, mergeDeltaIntoHarmonySnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
+        import { BatchPirClientAdapter, OnionPirWebClient, HarmonyPirClientAdapter, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeysForSchema, catalogSchemaVersion, syncSchemaVersion, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, mergeDeltaIntoHarmonySnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
         import { ORAM_PAUSED_MESSAGE, ORAM_PROVIDER, PIR1_PROVIDER, PIR2_PROVIDER, PRODUCTION_DIRECTORY, PRODUCTION_ORAM_BATCH_PLANNER } from './src/production-providers.js';
         import { DIRECTORY_SLOTS_V1, describeDirectoryCatalogV1, describeDirectoryTrustV1, directoryBindingMismatchV1, directoryProviderChoicesV1, fetchLiveServerInfoV1, refreshNostrDirectoryV1 } from './src/index.ts';
         import { PRODUCTION_ISSUER_URL } from './src/index.ts';
@@ -3219,13 +3219,12 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             log(`Starting batched query for ${N} addresses...`, 'info');
 
             try {
-                // Compute all script hashes up front
-                const scriptHashes = lines.map(spkHex => scriptHash(hexToBytes(spkHex)));
-
                 const dbId = parseInt(document.getElementById('dbSelect')?.value ?? '0') || 0;
                 const queryClient = client;
                 const dbEntry = queryClient.getCatalogEntry(dbId);
                 const isDelta = dbEntry?.dbType === 1;
+                // Compute all script keys up front, in the selected database's schema.
+                const scriptHashes = scriptKeysForSchema(lines, dbEntry ? catalogSchemaVersion(dbEntry) : 2);
 
                 setProgress(5, `Batching ${N} queries${isDelta ? ` (delta db ${dbId})` : ''}...`);
 
@@ -3333,13 +3332,13 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 log('No valid inputs found', 'error');
                 return null;
             }
-            return { lines, scriptHashes: lines.map(spkHex => scriptHash(hexToBytes(spkHex))) };
+            return { lines };
         }
 
         async function planSync() {
             const parsed = parseScriptInputs('scriptPubkeys');
             if (!parsed) return;
-            const { lines, scriptHashes } = parsed;
+            const { lines } = parsed;
 
             try {
                 await ensureDpfConnection();
@@ -3352,6 +3351,8 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 log('No catalog available', 'error');
                 return;
             }
+            // A sync stays within one DB schema; the keys are derived for it.
+            const scriptHashes = scriptKeysForSchema(lines, syncSchemaVersion(catalog));
 
             // computePlan applies the page-refresh safety rule: if the in-memory
             // cache does NOT hold snapshots for every scripthash, it treats the
@@ -3803,13 +3804,15 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
 
             const parsed = parseOpScriptInputs();
             if (!parsed) return;
-            const { lines, scriptHashes } = parsed;
+            const { lines } = parsed;
 
             const catalog = opClient.getCatalog();
             if (!catalog || catalog.databases.length === 0) {
                 log('OnionPIR: No catalog available', 'error');
                 return;
             }
+            // A sync stays within one DB schema; the keys are derived for it.
+            const scriptHashes = scriptKeysForSchema(lines, syncSchemaVersion(catalog));
 
             let plan;
             try {
@@ -3877,7 +3880,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 setTimeout(() => { convNote.style.display = 'none'; }, 5000);
             }
             if (lines.length === 0) { log('No valid inputs', 'error'); return null; }
-            return { lines, scriptHashes: lines.map(spkHex => scriptHash(hexToBytes(spkHex))) };
+            return { lines };
         }
 
         function opCancelSync() {
@@ -4023,7 +4026,8 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             log(`OnionPIR: Starting query for ${N} addresses...`, 'info');
 
             try {
-                const scriptHashes = lines.map(spkHex => scriptHash(hexToBytes(spkHex)));
+                const opDbEntry = opClient.getCatalog()?.databases.find(db => db.dbId === opClient.getDbId());
+                const scriptHashes = scriptKeysForSchema(lines, opDbEntry ? catalogSchemaVersion(opDbEntry) : 2);
                 opSetProgress(5, `Batching ${N} queries...`);
 
                 const results = await opClient.queryBatch(scriptHashes, (step, detail) => {
@@ -4411,7 +4415,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 setTimeout(() => { convNote.style.display = 'none'; }, 5000);
             }
             if (lines.length === 0) { log('No valid inputs', 'error'); return null; }
-            return { lines, scriptHashes: lines.map(spkHex => scriptHash(hexToBytes(spkHex))) };
+            return { lines };
         }
 
         async function hpPlanSync() {
@@ -4424,13 +4428,15 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
 
             const parsed = parseHpScriptInputs();
             if (!parsed) return;
-            const { lines, scriptHashes } = parsed;
+            const { lines } = parsed;
 
             const catalog = hpClient.getCatalog();
             if (!catalog || catalog.databases.length === 0) {
                 log('HarmonyPIR: No catalog available', 'error');
                 return;
             }
+            // A sync stays within one DB schema; the keys are derived for it.
+            const scriptHashes = scriptKeysForSchema(lines, syncSchemaVersion(catalog));
 
             let plan;
             try {
@@ -4620,7 +4626,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
 
             const N = lines.length;
             log(`HarmonyPIR: Starting batch query for ${N} addresses...`, 'info');
-            const scriptHashes = lines.map(spkHex => scriptHash(hexToBytes(spkHex)));
 
             try {
                 hpSetProgress(5, `Batching ${N} queries...`);
@@ -4922,10 +4927,10 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             document.getElementById('oram-queryBtn').disabled = true;
 
             const N = lines.length;
-            const scriptHashes = lines.map(spkHex => scriptHash(hexToBytes(spkHex)));
             const dbId = parseInt(document.getElementById('oram-dbSelect')?.value ?? '0') || 0;
             const dbEntry = oramClient.getCatalogEntry(dbId);
             const isDelta = dbEntry?.dbType === 1;
+            const scriptHashes = scriptKeysForSchema(lines, dbEntry ? catalogSchemaVersion(dbEntry) : 2);
 
             try {
                 oramSetProgress(5, `Preparing ${N} ORAM lookup${N === 1 ? '' : 's'}${isDelta ? ` (delta db ${dbId})` : ''}...`);
