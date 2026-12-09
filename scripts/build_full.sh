@@ -67,6 +67,17 @@ CHUNK_CUCKOO_OUT="$CHECKPOINT_DIR/chunk_pir_cuckoo.bin"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+# DB_SCHEMA=3 builds DB V3 (32-byte SHA-256 script keys). Every stage that
+# depends on the key width takes --schema-v3 from this one switch, and each
+# stage checks the schema marker of its input, so the pipeline cannot mix
+# schemas.
+DB_SCHEMA="${DB_SCHEMA:-2}"
+case "$DB_SCHEMA" in
+    2) SCHEMA_FLAG=() ;;
+    3) SCHEMA_FLAG=(--schema-v3) ;;
+    *) echo "ERROR: DB_SCHEMA must be 2 or 3, got: $DB_SCHEMA" >&2; exit 1 ;;
+esac
+
 cd "$PROJECT_DIR"
 
 mkdir -p "$INTERMEDIATE_DIR"
@@ -77,6 +88,7 @@ echo "Bitcoin PIR — Full Snapshot Build Pipeline"
 echo "========================================"
 echo "Snapshot:       $SNAPSHOT"
 echo "Height:         $HEIGHT"
+echo "DB schema:      V$DB_SCHEMA"
 echo "Intermediate:   $INTERMEDIATE_DIR"
 echo "Checkpoint:     $CHECKPOINT_DIR"
 echo ""
@@ -98,7 +110,7 @@ echo ""
 echo "[1/10] gen_0_extract_utxo_set — reading dumptxoutset..."
 ./target/release/gen_0_extract_utxo_set "$SNAPSHOT" \
     --data-dir "$INTERMEDIATE_DIR" \
-    --anchor-height "$HEIGHT"
+    --anchor-height "$HEIGHT" "${SCHEMA_FLAG[@]}"
 # Stage chain_anchor.bin into the checkpoint dir so gen_2_onion / gen_3_onion
 # (--data-dir $CHECKPOINT_DIR) auto-detect it. build_cuckoo_generic below
 # reads it from $INTERMEDIATE_DIR explicitly.
@@ -107,12 +119,16 @@ echo ""
 
 # ── Step 2: pack into 80B chunks + 25B index ────────────────────────────────
 echo "[2/10] gen_1_build_utxo_chunks — packing into chunks + index..."
-./target/release/gen_1_build_utxo_chunks --data-dir "$INTERMEDIATE_DIR"
+./target/release/gen_1_build_utxo_chunks --data-dir "$INTERMEDIATE_DIR" "${SCHEMA_FLAG[@]}"
 if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
     echo "[2/10] Preserving direct ORAM inputs..."
     mkdir -p "$ORAM_DIRECT_INPUT_DIR"
     cp -f "$INDEX_INPUT" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin"
     cp -f "$CHUNKS_INPUT" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_nodust.bin"
+    rm -f "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin.schema"
+    if [[ -f "$INDEX_INPUT.schema" ]]; then
+        cp -f "$INDEX_INPUT.schema" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin.schema"
+    fi
     (
         cd "$ORAM_DIRECT_INPUT_DIR"
         sha256sum utxo_chunks_index_nodust.bin utxo_chunks_nodust.bin > direct-inputs.sha256
@@ -124,13 +140,13 @@ echo ""
 # ── Step 3: INDEX cuckoo (DPF/HarmonyPIR) ───────────────────────────────────
 echo "[3/10] build_cuckoo_generic index — building INDEX cuckoo..."
 ./target/release/build_cuckoo_generic index "$INDEX_INPUT" "$INDEX_CUCKOO_OUT" \
-    --anchor "$INTERMEDIATE_DIR/chain_anchor.bin"
+    --anchor "$INTERMEDIATE_DIR/chain_anchor.bin" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 4: CHUNK cuckoo (DPF/HarmonyPIR) ───────────────────────────────────
 echo "[4/10] build_cuckoo_generic chunk — building CHUNK cuckoo..."
 ./target/release/build_cuckoo_generic chunk "$CHUNKS_INPUT" "$INDEX_INPUT" "$CHUNK_CUCKOO_OUT" \
-    --anchor "$INTERMEDIATE_DIR/chain_anchor.bin"
+    --anchor "$INTERMEDIATE_DIR/chain_anchor.bin" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 5: per-bucket bin Merkle for DPF/Harmony ──────────────────────────
@@ -140,23 +156,28 @@ echo ""
 
 # ── Step 6: pack UTXOs into 3840B OnionPIR entries ─────────────────────────
 echo "[6/10] gen_1_onion — packing into OnionPIR 3840B entries..."
-./target/release/gen_1_onion --data-dir "$INTERMEDIATE_DIR"
+./target/release/gen_1_onion --data-dir "$INTERMEDIATE_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 7: stage onion_packed_entries.bin + onion_index.bin into checkpoint dir ──
 echo "[7/10] Staging OnionPIR inputs into checkpoint dir..."
 mv -f "$INTERMEDIATE_DIR/onion_packed_entries.bin" "$CHECKPOINT_DIR/onion_packed_entries.bin"
 mv -f "$INTERMEDIATE_DIR/onion_index.bin"          "$CHECKPOINT_DIR/onion_index.bin"
+# The DB V3 schema marker travels with the records it describes.
+rm -f "$CHECKPOINT_DIR/onion_index.bin.schema"
+if [[ -f "$INTERMEDIATE_DIR/onion_index.bin.schema" ]]; then
+    mv -f "$INTERMEDIATE_DIR/onion_index.bin.schema" "$CHECKPOINT_DIR/onion_index.bin.schema"
+fi
 echo ""
 
 # ── Step 8: NTT store + chunk cuckoo + DATA bin hashes ─────────────────────
 echo "[8/10] gen_2_onion — NTT store + chunk cuckoo..."
-./target/release/gen_2_onion --data-dir "$CHECKPOINT_DIR"
+./target/release/gen_2_onion --data-dir "$CHECKPOINT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 9: per-group index PIR databases + INDEX bin hashes ───────────────
 echo "[9/10] gen_3_onion — per-group index PIR databases..."
-./target/release/gen_3_onion --data-dir "$CHECKPOINT_DIR"
+./target/release/gen_3_onion --data-dir "$CHECKPOINT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 10: per-bin Merkle for OnionPIR (INDEX + DATA sub-trees) ──────────
@@ -169,7 +190,8 @@ echo ""
 # them. Remove so the checkpoint dir matches the canonical layout
 # (compare scripts/build_db_manifest.sh + production checkpoints/).
 rm -f "$CHECKPOINT_DIR/onion_packed_entries.bin" \
-      "$CHECKPOINT_DIR/onion_index.bin"
+      "$CHECKPOINT_DIR/onion_index.bin" \
+      "$CHECKPOINT_DIR/onion_index.bin.schema"
 
 manifest_direct_args=()
 if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
@@ -180,6 +202,7 @@ if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
         --direct-index-hash-fns "$DIRECT_ORAM_INDEX_HASH_FNS"
         --direct-index-load-factor-ppb "$DIRECT_ORAM_INDEX_LOAD_FACTOR_PPB"
         --direct-index-seed "$DIRECT_ORAM_INDEX_SEED"
+        "${SCHEMA_FLAG[@]}"
     )
 fi
 "$SCRIPT_DIR/build_db_manifest.sh" "$CHECKPOINT_DIR" "${manifest_direct_args[@]}"

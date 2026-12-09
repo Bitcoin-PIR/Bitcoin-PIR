@@ -391,6 +391,12 @@ fn main() {
     // packing size). The pre-port hardcoded `PACKED_ENTRY_SIZE = 3840`
     // is gone.
     let packed_entry_size = onion_entry_size();
+    // The packed entries carry no script keys; the Onion INDEX records
+    // written next to them by the same stage do, and are marked.
+    build::schema_marker::require_or_exit(
+        std::path::Path::new(&packed_file_path).with_file_name("onion_index.bin"),
+        paths.schema_v3,
+    );
     println!("[1] Memory-mapping packed entries: {}", packed_file_path);
     let packed_file = File::open(&packed_file_path).expect("open packed entries file");
     let packed_mmap = unsafe { Mmap::map(&packed_file) }.expect("mmap packed entries");

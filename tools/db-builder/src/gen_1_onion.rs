@@ -314,6 +314,8 @@ fn main() {
 
     // ── 1. mmap input ──────────────────────────────────────────────────
     println!("[1] Memory-mapping input...");
+    build::schema_marker::require_or_exit(&input_path, schema_v3);
+    build::schema_marker::record_or_exit(&onion_index_path, schema_v3);
     let input_file = File::open(&input_path).expect("open input");
     let mmap = unsafe { Mmap::map(&input_file) }.expect("mmap");
     let entry_count = mmap.len() / entry_size_raw;

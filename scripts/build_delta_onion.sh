@@ -74,12 +74,24 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+# DB_SCHEMA=3 builds DB V3 (32-byte SHA-256 script keys). Every stage that
+# depends on the key width takes --schema-v3 from this one switch, and each
+# stage checks the schema marker of its input, so the pipeline cannot mix
+# schemas.
+DB_SCHEMA="${DB_SCHEMA:-2}"
+case "$DB_SCHEMA" in
+    2) SCHEMA_FLAG=() ;;
+    3) SCHEMA_FLAG=(--schema-v3) ;;
+    *) echo "ERROR: DB_SCHEMA must be 2 or 3, got: $DB_SCHEMA" >&2; exit 1 ;;
+esac
+
 cd "$PROJECT_DIR"
 
 echo "========================================"
 echo "Bitcoin PIR — OnionPIR Delta Build"
 echo "========================================"
 echo "Range:      $START_HEIGHT -> $END_HEIGHT"
+echo "DB schema:  V$DB_SCHEMA"
 echo "Input:      $DELTA_GROUPED_FILE"
 echo "Output dir: $DELTA_OUT_DIR"
 echo ""
@@ -96,17 +108,17 @@ echo ""
 # ── Step 1: pack delta into 3840B entries + 27B index ──────────────────────
 echo "[1/4] delta_gen_1_onion — packing delta into OnionPIR 3840B entries..."
 ./target/release/delta_gen_1_onion "$START_HEIGHT" "$END_HEIGHT" \
-    --data-dir "$DELTA_OUT_DIR"
+    --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 2: NTT store + chunk cuckoo + DATA bin hashes ─────────────────────
 echo "[2/4] gen_2_onion — building NTT store + chunk cuckoo..."
-./target/release/gen_2_onion --data-dir "$DELTA_OUT_DIR"
+./target/release/gen_2_onion --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 3: per-group index PIR databases + INDEX bin hashes ───────────────
 echo "[3/4] gen_3_onion — building index PIR databases..."
-./target/release/gen_3_onion --data-dir "$DELTA_OUT_DIR"
+./target/release/gen_3_onion --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 4: per-bin Merkle trees (INDEX + DATA sub-trees) ──────────────────

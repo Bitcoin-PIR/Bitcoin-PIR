@@ -379,6 +379,7 @@ fn main() {
     );
     println!("[3] Writing grouped delta to {} ...", output_path);
 
+    build::schema_marker::record_or_exit(&output_path, schema_v3);
     let f = File::create(&output_path).expect("create delta file");
     let mut w = BufWriter::with_capacity(4 * 1024 * 1024, f);
 

@@ -808,6 +808,7 @@ fn main() {
     }
 
     // ── 1. Read index file ──────────────────────────────────────────────
+    build::schema_marker::require_or_exit(index_file_path, gen_args.schema_v3);
     println!("[1] Memory-mapping index file: {}", index_file_path);
     let file = File::open(index_file_path).expect("open index file");
     let mmap = unsafe { Mmap::map(&file) }.expect("mmap index");

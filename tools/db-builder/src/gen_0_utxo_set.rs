@@ -356,6 +356,7 @@ fn main() {
         eprintln!("Error: {}", e);
         std::process::exit(1);
     }
+    build::schema_marker::record_or_exit(&output_file, schema_v3);
 
     println!();
     println!("Done.");

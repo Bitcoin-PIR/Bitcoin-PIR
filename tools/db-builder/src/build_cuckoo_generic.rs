@@ -190,6 +190,7 @@ fn main() {
                 );
                 std::process::exit(1);
             }
+            build::schema_marker::require_or_exit(&positional[1], schema_v3);
             build_index_cuckoo(&positional[1], &positional[2], &seeds);
         }
         "chunk" => {
@@ -200,6 +201,7 @@ fn main() {
                 );
                 std::process::exit(1);
             }
+            build::schema_marker::require_or_exit(&positional[2], schema_v3);
             build_chunk_cuckoo(&positional[1], &positional[2], &positional[3], &seeds);
         }
         _ => {

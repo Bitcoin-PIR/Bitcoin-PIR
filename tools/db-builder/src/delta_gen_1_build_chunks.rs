@@ -19,7 +19,7 @@
 //! Usage:
 //!   delta_gen_1 <start_height> <end_height>
 
-use pir_core::codec::read_varint;
+use build::delta_grouped::parse_grouped_delta;
 use std::env;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
@@ -73,13 +73,19 @@ fn main() {
 
     // Read entire grouped delta file
     println!("[1] Reading grouped delta...");
+    build::schema_marker::require_or_exit(&input_path, schema_v3);
+    build::schema_marker::record_or_exit(&index_path, schema_v3);
     let mut data = Vec::new();
     File::open(&input_path)
         .expect("open delta grouped file")
         .read_to_end(&mut data)
         .expect("read delta grouped file");
 
-    let num_scripts = u32::from_le_bytes(data[0..4].try_into().unwrap()) as usize;
+    let scripts = parse_grouped_delta(&data, script_hash_size).unwrap_or_else(|error| {
+        eprintln!("error: {input_path}: {error}");
+        std::process::exit(1);
+    });
+    let num_scripts = scripts.len();
     println!("    {} scripthashes", num_scripts);
 
     // Open output files
@@ -91,41 +97,14 @@ fn main() {
     // Process each scripthash entry
     println!("[2] Packing into chunks...");
 
-    let mut pos = 4; // skip header
     let mut chunk_id: u32 = 0;
     let mut total_chunks: u64 = 0;
     let mut skipped_too_large: u64 = 0;
 
-    for i in 0..num_scripts {
-        // Read scripthash
-        let script_hash = &data[pos..pos + script_hash_size];
-        pos += script_hash_size;
-
-        // Read the delta data for this scripthash (spent + new)
-        let data_start = pos;
-
-        // Skip past spent entries
-        let (num_spent, consumed) = read_varint(&data[pos..]);
-        pos += consumed;
-        for _ in 0..num_spent {
-            pos += 32; // txid
-            let (_, consumed) = read_varint(&data[pos..]); // vout
-            pos += consumed;
-        }
-
-        // Skip past new entries
-        let (num_new, consumed) = read_varint(&data[pos..]);
-        pos += consumed;
-        for _ in 0..num_new {
-            pos += 32; // txid
-            let (_, consumed) = read_varint(&data[pos..]); // vout
-            pos += consumed;
-            let (_, consumed) = read_varint(&data[pos..]); // amount
-            pos += consumed;
-        }
-
-        let data_end = pos;
-        let delta_bytes = &data[data_start..data_end];
+    for (i, script) in scripts.iter().enumerate() {
+        let script_hash = &data[script.key.clone()];
+        // The delta data for this scripthash (spent + new)
+        let delta_bytes = &data[script.delta.clone()];
 
         // Compute number of 40-byte chunks needed
         let num_blocks = delta_bytes.len().div_ceil(BLOCK_SIZE);
