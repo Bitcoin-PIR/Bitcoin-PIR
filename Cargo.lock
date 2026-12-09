@@ -706,6 +706,7 @@ dependencies = [
  "onionpir",
  "pir-core",
  "rayon",
+ "tempfile",
  "txoutset",
 ]
 
