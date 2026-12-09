@@ -761,9 +761,9 @@ where
     let mut pending_bytes = 0usize;
     'outer: for part in 0..2 {
         let slice = if part == 0 { first } else { second };
-        for i in 0..slice.len() {
-            pending_bytes += slice[i].len();
-            pending.push(slice[i].clone());
+        for frame in slice {
+            pending_bytes += frame.len();
+            pending.push(frame.clone());
             if pending_bytes >= HINT_BATCH_BYTES {
                 let batch = std::mem::take(&mut pending);
                 pending_bytes = 0;

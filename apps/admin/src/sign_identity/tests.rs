@@ -70,7 +70,7 @@ fn sign_identity_hybrid_produces_verifiable_v2_cert() {
         server_id: "pir1".into(),
         identity_pubkey_hex: hex::encode(id_vk.ed25519),
         hybrid: true,
-        identity_mldsa65_pubkey_hex: Some(hex::encode(&*id_vk.mldsa65)),
+        identity_mldsa65_pubkey_hex: Some(hex::encode(*id_vk.mldsa65)),
         valid_from: 0,
         valid_until: 1_900_000_000,
         out: Some(cert_path.clone()),

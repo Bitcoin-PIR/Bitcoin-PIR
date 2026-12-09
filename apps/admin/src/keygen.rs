@@ -46,7 +46,7 @@ pub fn run(args: KeygenArgs) -> Result<(), String> {
             out.display()
         );
         println!("ed25519_pubkey={}", hex::encode(vk.ed25519));
-        println!("mldsa65_pubkey={}", hex::encode(&*vk.mldsa65));
+        println!("mldsa65_pubkey={}", hex::encode(*vk.mldsa65));
         return Ok(());
     }
 
