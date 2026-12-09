@@ -533,6 +533,78 @@ impl From<DirectTableMetadataV2Legacy> for DirectTableMetadata {
     }
 }
 
+/// Exact DB V3 bincode shape. Every field is always written: bincode is not
+/// self-describing, so a field skipped on write (an absent dataset binding)
+/// cannot be read back. V1 and V2 keep their historical shapes above.
+#[derive(Deserialize, Serialize)]
+struct DirectTableMetadataV3Wire {
+    version: u32,
+    level: DirectLevel,
+    script_hash_len: usize,
+    source_path: PathBuf,
+    source_file_bytes: u64,
+    source_records: usize,
+    total_items: usize,
+    item_size: usize,
+    items_per_block: usize,
+    slots_per_bin: usize,
+    hash_fns: usize,
+    load_factor_ppb: u32,
+    seed: u64,
+    logical_blocks: usize,
+    block_payload_bytes: usize,
+    dataset_binding: Option<DirectOramDatasetBindingV1>,
+    dataset_binding_v2: Option<DirectOramDatasetBindingV2>,
+}
+
+impl From<DirectTableMetadata> for DirectTableMetadataV3Wire {
+    fn from(m: DirectTableMetadata) -> Self {
+        Self {
+            version: m.version,
+            level: m.level,
+            script_hash_len: m.script_hash_len,
+            source_path: m.source_path,
+            source_file_bytes: m.source_file_bytes,
+            source_records: m.source_records,
+            total_items: m.total_items,
+            item_size: m.item_size,
+            items_per_block: m.items_per_block,
+            slots_per_bin: m.slots_per_bin,
+            hash_fns: m.hash_fns,
+            load_factor_ppb: m.load_factor_ppb,
+            seed: m.seed,
+            logical_blocks: m.logical_blocks,
+            block_payload_bytes: m.block_payload_bytes,
+            dataset_binding: m.dataset_binding,
+            dataset_binding_v2: m.dataset_binding_v2,
+        }
+    }
+}
+
+impl From<DirectTableMetadataV3Wire> for DirectTableMetadata {
+    fn from(w: DirectTableMetadataV3Wire) -> Self {
+        Self {
+            version: w.version,
+            level: w.level,
+            script_hash_len: w.script_hash_len,
+            source_path: w.source_path,
+            source_file_bytes: w.source_file_bytes,
+            source_records: w.source_records,
+            total_items: w.total_items,
+            item_size: w.item_size,
+            items_per_block: w.items_per_block,
+            slots_per_bin: w.slots_per_bin,
+            hash_fns: w.hash_fns,
+            load_factor_ppb: w.load_factor_ppb,
+            seed: w.seed,
+            logical_blocks: w.logical_blocks,
+            block_payload_bytes: w.block_payload_bytes,
+            dataset_binding: w.dataset_binding,
+            dataset_binding_v2: w.dataset_binding_v2,
+        }
+    }
+}
+
 impl DirectTableMetadata {
     /// Build persisted metadata from source metadata and an ORAM pack factor.
     pub fn from_info(info: &DirectTableInfo, items_per_block: usize) -> Result<Self> {
@@ -621,7 +693,12 @@ impl DirectTableMetadata {
     /// Save direct metadata.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         self.validate()?;
-        fs::write(path, bincode::serialize(self)?)?;
+        let bytes = if self.version == DIRECT_METADATA_VERSION_V3 {
+            bincode::serialize(&DirectTableMetadataV3Wire::from(self.clone()))?
+        } else {
+            bincode::serialize(self)?
+        };
+        fs::write(path, bytes)?;
         Ok(())
     }
 
@@ -661,7 +738,9 @@ impl DirectTableMetadata {
                     Err(_) => bincode::deserialize(&bytes)?,
                 }
             }
-            DIRECT_METADATA_VERSION_V3 => bincode::deserialize(&bytes)?,
+            DIRECT_METADATA_VERSION_V3 => {
+                bincode::deserialize::<DirectTableMetadataV3Wire>(&bytes)?.into()
+            }
             other => {
                 return Err(Error::InvalidInput(format!(
                     "unsupported direct metadata version {other}"
@@ -2100,6 +2179,27 @@ mod tests {
         );
         assert!(source.metadata().validate().is_ok());
         assert!(source.metadata().require_dataset_binding_v2().is_err());
+
+        // An unbound development image round-trips through its metadata
+        // file and still is not a dataset-bound proof.
+        let unbound = source.metadata().clone();
+        let unbound_path = dir.path().join("unbound.metadata");
+        unbound.save(&unbound_path).unwrap();
+        let loaded = DirectTableMetadata::load(&unbound_path).unwrap();
+        assert_eq!(loaded, unbound);
+        assert!(loaded.require_dataset_binding_v2().is_err());
+
+        // A bound image round-trips too, in the bytes bound V3 metadata has
+        // always had.
+        let bound_path = dir.path().join("bound.metadata");
+        metadata.save(&bound_path).unwrap();
+        assert_eq!(
+            fs::read(&bound_path).unwrap(),
+            bincode::serialize(&metadata).unwrap()
+        );
+        let loaded = DirectTableMetadata::load(&bound_path).unwrap();
+        assert_eq!(loaded, metadata);
+        assert_eq!(*loaded.require_dataset_binding_v2().unwrap(), binding);
     }
 
     #[test]
@@ -2409,6 +2509,38 @@ mod tests {
         let loaded = DirectTableMetadata::load(&v2_path).unwrap();
         assert_eq!(loaded.version, 2);
         assert_eq!(*loaded.require_dataset_binding().unwrap(), binding);
+
+        // The V1 and V2 files keep their historical bytes: the shape before
+        // the script-key width and the V3 binding existed.
+        let v2_shape = |version, dataset_binding| DirectTableMetadataV2Legacy {
+            version,
+            level: bound.level,
+            source_path: bound.source_path.clone(),
+            source_file_bytes: bound.source_file_bytes,
+            source_records: bound.source_records,
+            total_items: bound.total_items,
+            item_size: bound.item_size,
+            items_per_block: bound.items_per_block,
+            slots_per_bin: bound.slots_per_bin,
+            hash_fns: bound.hash_fns,
+            load_factor_ppb: bound.load_factor_ppb,
+            seed: bound.seed,
+            logical_blocks: bound.logical_blocks,
+            block_payload_bytes: bound.block_payload_bytes,
+            dataset_binding,
+        };
+        assert_eq!(
+            fs::read(&v2_path).unwrap(),
+            bincode::serialize(&v2_shape(2, Some(binding))).unwrap()
+        );
+        let v1_path = dir.path().join("unbound-v1.metadata");
+        let unbound_v1 = DirectTableMetadata::from_info(&info, 2).unwrap();
+        unbound_v1.save(&v1_path).unwrap();
+        assert_eq!(
+            fs::read(&v1_path).unwrap(),
+            bincode::serialize(&v2_shape(1, None)).unwrap()
+        );
+        assert_eq!(DirectTableMetadata::load(&v1_path).unwrap(), unbound_v1);
 
         let legacy = DirectTableMetadataV1 {
             version: 1,

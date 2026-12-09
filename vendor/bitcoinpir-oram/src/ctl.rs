@@ -2315,7 +2315,7 @@ fn direct_source_files_evidence(infos: &[DirectTableInfo; 2]) -> Result<DirectSo
         .find(|info| info.level == DirectLevel::Chunk)
         .expect("direct_infos returns chunks");
     Ok(DirectSourceFilesEvidence {
-        index: direct_source_file_evidence(index, DIRECT_INDEX_INPUT_RECORD_SIZE)?,
+        index: direct_source_file_evidence(index, index.script_hash_len + 5)?,
         chunks: direct_source_file_evidence(chunks, DIRECT_CHUNK_RECORD_SIZE)?,
     })
 }
