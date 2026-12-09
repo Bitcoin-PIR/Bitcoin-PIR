@@ -412,6 +412,14 @@ impl MappedDatabase {
             &base_dir.join("chunk_pir_cuckoo.bin"),
             descriptor.chunk_params.clone(),
         );
+        // One database is one schema: its script-key width, seed domain and
+        // catalog entry all come from it. Refuse a mix instead of leaving
+        // the mismatch for clients to find.
+        assert_eq!(
+            index.schema_version, chunk.schema_version,
+            "[DB:{}] INDEX and CHUNK cuckoo tables are from different DB schemas",
+            descriptor.name
+        );
 
         // ── Load per-bucket bin Merkle files ──────────────────────────────
         let mut bucket_merkle_index_siblings = Vec::new();

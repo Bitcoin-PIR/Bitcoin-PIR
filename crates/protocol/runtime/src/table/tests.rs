@@ -1,6 +1,6 @@
 use super::*;
-use pir_core::cuckoo::{write_header_with_anchor, HeaderAnchor};
-use pir_core::params::INDEX_PARAMS;
+use pir_core::cuckoo::{write_header_with_anchor, write_header_with_anchor_v3, HeaderAnchor};
+use pir_core::params::{CHUNK_PARAMS, INDEX_PARAMS, INDEX_PARAMS_V3};
 use pir_core::seeds::{ChainAnchor, CHAIN_ANCHOR_BYTES};
 use std::io::Write as _;
 
@@ -157,4 +157,86 @@ fn group_bytes_legacy_no_anchor_unchanged() {
     assert_eq!(st.group_bytes(0)[0], 0x5A);
 
     std::fs::remove_file(&path).ok();
+}
+
+/// Write a chain-anchored one-bin cuckoo table of the given schema.
+/// `body` gives the bin geometry the tables are sized for.
+fn write_anchored_table(
+    dir: &Path,
+    name: &str,
+    header: &TableParams,
+    body: &TableParams,
+    v3: bool,
+) {
+    let anchor = HeaderAnchor::Snapshot(ChainAnchor {
+        block_hash: [0xAB; 32],
+        block_height: 948_454,
+    });
+    let mut bytes = if v3 {
+        write_header_with_anchor_v3(header, 1, 7, &anchor)
+    } else {
+        write_header_with_anchor(header, 1, 7, Some(&anchor))
+    };
+    bytes.resize(bytes.len() + body.k * body.table_byte_size(1), 0);
+    std::fs::write(dir.join(name), bytes).unwrap();
+}
+
+fn descriptor() -> DatabaseDescriptor {
+    DatabaseDescriptor {
+        name: "synthetic".into(),
+        db_type: DatabaseType::Full,
+        base_height: 0,
+        height: 948_454,
+        index_params: INDEX_PARAMS,
+        chunk_params: CHUNK_PARAMS,
+    }
+}
+
+#[test]
+fn a_database_loads_its_tables_at_the_schema_bin_width() {
+    for (v3, index_body, slot_size) in [(false, INDEX_PARAMS, 13), (true, INDEX_PARAMS_V3, 21)] {
+        let dir = tempfile::tempdir().unwrap();
+        write_anchored_table(
+            dir.path(),
+            "batch_pir_cuckoo.bin",
+            &INDEX_PARAMS,
+            &index_body,
+            v3,
+        );
+        write_anchored_table(
+            dir.path(),
+            "chunk_pir_cuckoo.bin",
+            &CHUNK_PARAMS,
+            &CHUNK_PARAMS,
+            v3,
+        );
+        let db = MappedDatabase::load(dir.path(), descriptor());
+        let schema_version = if v3 { 3 } else { 2 };
+        assert_eq!(db.index.schema_version, schema_version);
+        assert_eq!(db.chunk.schema_version, schema_version);
+        assert_eq!(db.index.params.slot_size, slot_size);
+    }
+}
+
+/// One database is one schema: a V3 INDEX table next to a V2 CHUNK table is
+/// refused at load instead of being left for clients to find.
+#[test]
+#[should_panic(expected = "different DB schemas")]
+fn a_database_refuses_index_and_chunk_tables_of_different_schemas() {
+    let dir = tempfile::tempdir().unwrap();
+    write_anchored_table(
+        dir.path(),
+        "batch_pir_cuckoo.bin",
+        &INDEX_PARAMS,
+        &INDEX_PARAMS_V3,
+        true,
+    );
+    write_anchored_table(
+        dir.path(),
+        "chunk_pir_cuckoo.bin",
+        &CHUNK_PARAMS,
+        &CHUNK_PARAMS,
+        false,
+    );
+    MappedDatabase::load(dir.path(), descriptor());
 }

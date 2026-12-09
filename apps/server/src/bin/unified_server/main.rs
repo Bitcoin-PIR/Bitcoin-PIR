@@ -214,7 +214,7 @@ async fn main() {
     }
 
     let (onionpir_txs, onionpir_infos, onionpir_merkle_per_db) =
-        crate::onion::setup_onionpir_workers(&args, &db_paths);
+        crate::onion::setup_onionpir_workers(&args, &db_paths, &all_databases);
 
     // ── Build server state ──────────────────────────────────────────────
     // (OnionPIR per-bin Merkle info was built per-DB inside the loading
