@@ -234,6 +234,34 @@ async fn lookup_raw_rejects_oversized_batch_before_send() {
     }
 }
 
+/// The HASH160 entry points need no catalog, but refuse a database the
+/// cached catalog lists as DB V3 before anything is sent: the mock has no
+/// reply queued, so a request would surface as a transport error instead.
+#[tokio::test]
+async fn hash160_lookups_refuse_a_known_v3_database_before_send() {
+    let mut catalog = delta_tests::catalog(pir_sdk::DatabaseKind::Full);
+    catalog.databases[0].schema = DbSchema::V3;
+    let db_id = catalog.databases[0].db_id;
+    let mut client = OramClient::new("mock://oram");
+    client.connect_with_transport(Box::new(MockTransport::new("mock://oram")));
+    client.catalog = Some(catalog);
+
+    let keys = [[7u8; SCRIPT_HASH_SIZE]];
+    let slots = [OramLookupSlot::present(keys[0])];
+    let refused = |error: PirError| matches!(error, PirError::InvalidScriptHash(_));
+    assert!(refused(client.lookup_raw(&keys, db_id).await.unwrap_err()));
+    assert!(refused(
+        client.lookup_raw_slots(&slots, db_id).await.unwrap_err()
+    ));
+    assert!(refused(client.query_batch(&keys, db_id).await.unwrap_err()));
+    assert!(refused(
+        client
+            .query_batch_padded(&keys, 4, db_id)
+            .await
+            .unwrap_err()
+    ));
+}
+
 #[test]
 fn decode_error_response_accepts_length_prefixed_envelope() {
     let mut response = vec![RESP_ERROR];

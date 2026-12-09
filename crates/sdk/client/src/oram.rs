@@ -403,6 +403,7 @@ impl OramClient {
         script_hashes: &[ScriptHash],
         db_id: u8,
     ) -> PirResult<OramLookupResult> {
+        self.require_hash160_database(db_id)?;
         let request = encode_oram_lookup_request(db_id, script_hashes)?;
         let response = self.conn_mut()?.roundtrip(&request).await?;
         let result = decode_oram_lookup_response(&response)?;
@@ -423,6 +424,7 @@ impl OramClient {
         slots: &[OramLookupSlot],
         db_id: u8,
     ) -> PirResult<OramLookupResult> {
+        self.require_hash160_database(db_id)?;
         let request = encode_oram_lookup_slots_request(db_id, slots)?;
         let response = self.conn_mut()?.roundtrip(&request).await?;
         let result = decode_oram_lookup_response(&response)?;
@@ -592,6 +594,19 @@ impl OramClient {
             .take(script_hashes.len())
             .map(|item| lookup_item_to_query_result(item, is_delta))
             .collect()
+    }
+
+    /// The HASH160 lookup entry points predate DB V3 and need no catalog.
+    /// When the cached catalog lists `db_id` as a DB V3 database, they refuse
+    /// before anything is sent: its keys are 32-byte SHA-256 hashes.
+    fn require_hash160_database(&self, db_id: u8) -> PirResult<()> {
+        match self.catalog.as_ref().and_then(|catalog| catalog.get(db_id)) {
+            Some(db) if db.schema != DbSchema::V2 => Err(PirError::InvalidScriptHash(format!(
+                "DB {db_id} uses schema {}; query it with 32-byte SHA-256 script keys",
+                db.schema_version()
+            ))),
+            _ => Ok(()),
+        }
     }
 
     fn database_info(&self, db_id: u8) -> PirResult<DatabaseInfo> {

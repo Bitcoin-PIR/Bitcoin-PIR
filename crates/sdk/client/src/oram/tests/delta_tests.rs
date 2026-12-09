@@ -29,7 +29,7 @@ fn found(raw: Vec<u8>) -> OramLookupItem {
     }
 }
 
-fn catalog(kind: DatabaseKind) -> DatabaseCatalog {
+pub(super) fn catalog(kind: DatabaseKind) -> DatabaseCatalog {
     DatabaseCatalog {
         databases: vec![DatabaseInfo {
             db_id: 1,
