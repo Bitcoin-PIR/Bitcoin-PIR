@@ -323,6 +323,35 @@ fn typed_roots_require_the_proof_catalog_cuckoo_seeds() {
     }
 }
 
+/// A proof of another entry size installs (historical proofs stay
+/// verifiable), but its database is not queried with the linked parameters.
+#[cfg(feature = "onion")]
+#[test]
+fn a_database_proven_with_another_entry_size_is_not_queried() {
+    let db = proof_test_db(10_273, 20_547, 948_454);
+    let mut client = OnionClient::new("wss://mock-onion");
+    seed_test_session_bindings(&mut client, &db);
+    let proven = client
+        .verified_database_roots(db.db_id)
+        .unwrap()
+        .onion_entry_size as usize;
+    assert_eq!(proven, 3328);
+
+    let result = client.require_local_entry_size(db.db_id);
+    if packed_entry_size() == proven {
+        result.unwrap();
+    } else {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(err, PirError::VerificationFailed(ref m) if m.contains("entry size")),
+            "{err}"
+        );
+    }
+    // No typed proof installed: nothing to compare against.
+    client.clear_verified_database_roots();
+    client.require_local_entry_size(db.db_id).unwrap();
+}
+
 #[test]
 fn v1_roots_remain_installable_during_staged_v2_migration() {
     let db = proof_test_db(10_273, 20_547, 948_454);

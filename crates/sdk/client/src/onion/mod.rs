@@ -1064,6 +1064,27 @@ impl OnionClient {
             .await
     }
 
+    /// A typed proof states the size of the bins the server holds. The linked
+    /// OnionPIR parameter set must produce bins of that size, or no answer
+    /// decrypts: refuse before anything is sent. A proof of another entry
+    /// size still installs, so historical proofs stay verifiable.
+    #[cfg(feature = "onion")]
+    fn require_local_entry_size(&self, db_id: u8) -> PirResult<()> {
+        match self.verified_roots.get(db_id) {
+            Some(roots)
+                if roots.onion_layout_v2.is_some()
+                    && roots.onion_entry_size as usize != packed_entry_size() =>
+            {
+                Err(PirError::VerificationFailed(format!(
+                    "local OnionPIR entry size {} disagrees with the proven entry size {} of db_id {db_id}",
+                    packed_entry_size(),
+                    roots.onion_entry_size
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
     #[cfg(feature = "onion")]
     async fn execute_step_keys(
         &mut self,
@@ -1075,6 +1096,7 @@ impl OnionClient {
             return Ok(Vec::new());
         }
         validate_script_keys(db_info, script_hashes)?;
+        self.require_local_entry_size(db_info.db_id)?;
 
         let params = self
             .onion_params
