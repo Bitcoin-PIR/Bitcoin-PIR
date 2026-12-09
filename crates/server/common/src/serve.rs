@@ -221,12 +221,7 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                         raw_bin[0], raw_bin[1], raw_bin[2], raw_bin[3],
                     ]))
                     .unwrap_or(usize::MAX);
-                    let allowed_reassembled = MAX_REASSEMBLED;
-                    if declared != raw_bin.len().saturating_sub(4)
-                        || total == 0
-                        || usize::from(total) > MAX_CHUNK_FRAMES
-                        || seq >= total
-                        || seq != chunk_expected
+                    if !chunk_header_admissible(declared, raw_bin.len(), seq, total, chunk_expected)
                     {
                         unsafe_debug_log!(
                             "[{}] bad chunk frame (seq={} total={} expected={}) — closing",
@@ -246,10 +241,7 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                         break;
                     }
                     let piece = &raw_bin[4 + CHUNK_HDR..];
-                    let Some(next_len) = chunk_acc.len().checked_add(piece.len()) else {
-                        break;
-                    };
-                    if piece.is_empty() || next_len > allowed_reassembled {
+                    if chunk_piece_admissible(chunk_acc.len(), piece.len()).is_none() {
                         unsafe_debug_log!(
                             "[{}] reassembled message exceeds active cap — closing",
                             peer

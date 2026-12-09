@@ -417,7 +417,10 @@ where
 pub const CHUNK_MAGIC: u8 = 0xc7;
 pub const CHUNK_SIZE: usize = 256 * 1024;
 pub const CHUNK_HDR: usize = 1 + 2 + 2; // magic + seq + total
-pub const MAX_REASSEMBLED: usize = 16 * 1024 * 1024;
+                                        // The largest legitimate upload is an OnionPIR INDEX round: 150 queries in
+                                        // one request. At `CONFIG_N4096_K2_PQ80` that is 18.75 MiB (4.69 MiB at
+                                        // `CONFIG_N2048_K1`); 24 MiB leaves about a quarter of headroom.
+pub const MAX_REASSEMBLED: usize = 24 * 1024 * 1024;
 // Client uploads larger than this use BitcoinPIR's 256 KiB chunk envelope.
 // Keeping the WebSocket parser itself small bounds memory before application
 // admission logic sees the frame.
@@ -443,9 +446,35 @@ pub fn production_ws_config_v1() -> WebSocketConfig {
 }
 // Process-wide cap across all partially/completely reassembled client
 // requests.  This is independent of the connection count and signed grant
-// limits so many slow clients cannot each retain a 16 MiB buffer.
-pub const MAX_GLOBAL_REASSEMBLY_BYTES: usize = 64 * 1024 * 1024;
+// limits so many slow clients cannot each retain a maximum-size buffer.
+// Four maximum-size uploads fit at once, as before.
+pub const MAX_GLOBAL_REASSEMBLY_BYTES: usize = 4 * MAX_REASSEMBLED;
 pub const MAX_CHUNK_FRAMES: usize = MAX_REASSEMBLED.div_ceil(CHUNK_SIZE);
+
+/// Whether the header of an inbound chunk frame is acceptable: `declared` is
+/// its 4-byte length prefix, `frame_len` the WebSocket message length, and
+/// `expected` the next sequence number of the upload in progress. The
+/// connection is closed otherwise.
+pub fn chunk_header_admissible(
+    declared: usize,
+    frame_len: usize,
+    seq: u16,
+    total: u16,
+    expected: u16,
+) -> bool {
+    declared == frame_len.saturating_sub(4)
+        && total != 0
+        && usize::from(total) <= MAX_CHUNK_FRAMES
+        && seq < total
+        && seq == expected
+}
+
+/// The reassembled length after a `piece_len`-byte piece, or `None` when the
+/// piece is empty or would pass [`MAX_REASSEMBLED`].
+pub fn chunk_piece_admissible(reassembled: usize, piece_len: usize) -> Option<usize> {
+    let next = reassembled.checked_add(piece_len)?;
+    (piece_len != 0 && next <= MAX_REASSEMBLED).then_some(next)
+}
 
 /// Target accumulation size before flushing a coalesced HarmonyPIR hint
 /// batch as one WebSocket Binary message. Per-group hint records

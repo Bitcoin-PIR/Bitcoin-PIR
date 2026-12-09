@@ -738,3 +738,61 @@ mod onion_schema_tests {
         assert_onion_matches_db("db", &index, &chunk, &ch, &im);
     }
 }
+
+#[cfg(test)]
+mod onion_upload_limit_tests {
+    use pir_server_common::io::{CHUNK_SIZE, MAX_CHUNK_FRAMES, MAX_REASSEMBLED};
+    use runtime::onionpir::{
+        OnionPirBatchQuery, RegisterKeysMsg, REQ_ONIONPIR_CHUNK_QUERY, REQ_ONIONPIR_INDEX_QUERY,
+    };
+
+    /// The linked OnionPIR parameter set decides the upload sizes. Whatever
+    /// it is, the largest requests a client sends (the key registration, a
+    /// 150-query INDEX round, an 80-query CHUNK round) must pass the chunk
+    /// reassembly cap, or the server closes the connection at the first
+    /// chunk.
+    #[test]
+    fn real_onionpir_uploads_pass_the_reassembly_cap() {
+        // Encrypted-channel framing: length, magic, sequence number, AEAD tag.
+        const SEALED_OVERHEAD: usize = 4 + 1 + 8 + 16;
+        // Production-scale Onion tables: bins per INDEX and CHUNK group.
+        let index_client = onionpir::Client::new(10_452);
+        let chunk_client = onionpir::Client::new(38_572);
+        let batch = |client: &onionpir::Client, queries: usize, variant: u8| {
+            OnionPirBatchQuery {
+                round_id: 1,
+                queries: vec![client.generate_query(0); queries],
+                db_id: 1,
+            }
+            .encode(variant)
+            .len()
+        };
+        let uploads = [
+            (
+                "INDEX round",
+                batch(&index_client, 150, REQ_ONIONPIR_INDEX_QUERY),
+            ),
+            (
+                "CHUNK round",
+                batch(&chunk_client, 80, REQ_ONIONPIR_CHUNK_QUERY),
+            ),
+            (
+                "key registration",
+                RegisterKeysMsg {
+                    galois_keys: index_client.galois_keys(),
+                    gsw_keys: index_client.gsw_key(),
+                    db_id: 1,
+                }
+                .encode()
+                .len(),
+            ),
+        ];
+        for (name, len) in uploads {
+            let sealed = len + SEALED_OVERHEAD;
+            assert!(
+                sealed <= MAX_REASSEMBLED && sealed.div_ceil(CHUNK_SIZE) <= MAX_CHUNK_FRAMES,
+                "{name} is {sealed} bytes: over the {MAX_REASSEMBLED}-byte reassembly cap"
+            );
+        }
+    }
+}
