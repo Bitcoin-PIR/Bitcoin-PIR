@@ -396,19 +396,25 @@ where
                         reply: reply_tx,
                     })
                     .await;
-                // A dropped worker counts as a rejection.
-                if !reply_rx.await.unwrap_or(false) {
-                    let resp = Response::Error(
-                        "OnionPIR keys rejected: not the wire format of this server's parameters"
-                            .to_string(),
-                    );
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    return;
+                match reply_rx.await {
+                    Ok(true) => {
+                        let mut resp = Vec::with_capacity(5);
+                        resp.extend_from_slice(&1u32.to_le_bytes());
+                        resp.push(RESP_KEYS_ACK);
+                        let _ = send_resp(sink, channel_session.as_mut(), resp).await;
+                    }
+                    Ok(false) => {
+                        let resp = Response::Error(
+                            "OnionPIR keys rejected: not the wire format of this server's parameters"
+                                .to_string(),
+                        );
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    }
+                    Err(_) => {
+                        let resp = Response::Error("OnionPIR worker unavailable".to_string());
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    }
                 }
-                let mut resp = Vec::with_capacity(5);
-                resp.extend_from_slice(&1u32.to_le_bytes());
-                resp.push(RESP_KEYS_ACK);
-                let _ = send_resp(sink, channel_session.as_mut(), resp).await;
             }
             Err(error) => {
                 let response =
@@ -439,18 +445,29 @@ where
                         reply: reply_tx,
                     })
                     .await;
-                let results = reply_rx.await.unwrap();
-                let result_msg = OnionPirBatchResult {
-                    round_id: batch.round_id,
-                    results,
-                };
-                let _ = send_resp_chunked(
-                    sink,
-                    channel_session.as_mut(),
-                    result_msg.encode(RESP_ONIONPIR_INDEX_RESULT),
-                    client_supports_chunks,
-                )
-                .await;
+                match reply_rx.await {
+                    Ok(Ok(results)) => {
+                        let result_msg = OnionPirBatchResult {
+                            round_id: batch.round_id,
+                            results,
+                        };
+                        let _ = send_resp_chunked(
+                            sink,
+                            channel_session.as_mut(),
+                            result_msg.encode(RESP_ONIONPIR_INDEX_RESULT),
+                            client_supports_chunks,
+                        )
+                        .await;
+                    }
+                    Ok(Err(reason)) => {
+                        let resp = Response::Error(format!("OnionPIR batch rejected: {reason}"));
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    }
+                    Err(_) => {
+                        let resp = Response::Error("OnionPIR worker unavailable".to_string());
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    }
+                }
             }
         }
         REQ_ONIONPIR_CHUNK_QUERY if server.has_any_onionpir() => {
@@ -476,18 +493,29 @@ where
                         reply: reply_tx,
                     })
                     .await;
-                let results = reply_rx.await.unwrap();
-                let result_msg = OnionPirBatchResult {
-                    round_id: batch.round_id,
-                    results,
-                };
-                let _ = send_resp_chunked(
-                    sink,
-                    channel_session.as_mut(),
-                    result_msg.encode(RESP_ONIONPIR_CHUNK_RESULT),
-                    client_supports_chunks,
-                )
-                .await;
+                match reply_rx.await {
+                    Ok(Ok(results)) => {
+                        let result_msg = OnionPirBatchResult {
+                            round_id: batch.round_id,
+                            results,
+                        };
+                        let _ = send_resp_chunked(
+                            sink,
+                            channel_session.as_mut(),
+                            result_msg.encode(RESP_ONIONPIR_CHUNK_RESULT),
+                            client_supports_chunks,
+                        )
+                        .await;
+                    }
+                    Ok(Err(reason)) => {
+                        let resp = Response::Error(format!("OnionPIR batch rejected: {reason}"));
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    }
+                    Err(_) => {
+                        let resp = Response::Error("OnionPIR worker unavailable".to_string());
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    }
+                }
             }
         }
         REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP if server.has_any_onionpir_merkle() => {
@@ -577,18 +605,29 @@ where
                         reply: reply_tx,
                     })
                     .await;
-                let results = reply_rx.await.unwrap();
-                let result_msg = OnionPirBatchResult {
-                    round_id: batch.round_id,
-                    results,
-                };
-                let _ = send_resp_chunked(
-                    sink,
-                    channel_session.as_mut(),
-                    result_msg.encode(RESP_ONIONPIR_MERKLE_INDEX_SIBLING),
-                    client_supports_chunks,
-                )
-                .await;
+                match reply_rx.await {
+                    Ok(Ok(results)) => {
+                        let result_msg = OnionPirBatchResult {
+                            round_id: batch.round_id,
+                            results,
+                        };
+                        let _ = send_resp_chunked(
+                            sink,
+                            channel_session.as_mut(),
+                            result_msg.encode(RESP_ONIONPIR_MERKLE_INDEX_SIBLING),
+                            client_supports_chunks,
+                        )
+                        .await;
+                    }
+                    Ok(Err(reason)) => {
+                        let resp = Response::Error(format!("OnionPIR batch rejected: {reason}"));
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    }
+                    Err(_) => {
+                        let resp = Response::Error("OnionPIR worker unavailable".to_string());
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    }
+                }
             }
         }
         REQ_ONIONPIR_MERKLE_DATA_SIBLING
@@ -619,18 +658,29 @@ where
                         reply: reply_tx,
                     })
                     .await;
-                let results = reply_rx.await.unwrap();
-                let result_msg = OnionPirBatchResult {
-                    round_id: batch.round_id,
-                    results,
-                };
-                let _ = send_resp_chunked(
-                    sink,
-                    channel_session.as_mut(),
-                    result_msg.encode(RESP_ONIONPIR_MERKLE_DATA_SIBLING),
-                    client_supports_chunks,
-                )
-                .await;
+                match reply_rx.await {
+                    Ok(Ok(results)) => {
+                        let result_msg = OnionPirBatchResult {
+                            round_id: batch.round_id,
+                            results,
+                        };
+                        let _ = send_resp_chunked(
+                            sink,
+                            channel_session.as_mut(),
+                            result_msg.encode(RESP_ONIONPIR_MERKLE_DATA_SIBLING),
+                            client_supports_chunks,
+                        )
+                        .await;
+                    }
+                    Ok(Err(reason)) => {
+                        let resp = Response::Error(format!("OnionPIR batch rejected: {reason}"));
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    }
+                    Err(_) => {
+                        let resp = Response::Error("OnionPIR worker unavailable".to_string());
+                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    }
+                }
             }
         }
 

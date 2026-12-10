@@ -2,11 +2,11 @@
 
 The checked-in OnionPIR browser artifacts are generated from
 `Bitcoin-PIR/OnionPIRv2-fork` commit
-`a4de5ba7173ac1f849dada00f2e127f4c1313e63` (branch
-`feat/d2-params-seeded-wire`). This is the `CONFIG_N4096_K1_COMP` parameter
-set (N = 4096, 7680-byte bins) with the seeded wire format (`wire=2`):
-queries and keys carry one 32-byte seed for their uniform halves. Client
-keys, masks, and noise use OS-seeded ChaCha20.
+`3a77e285aba77055ec0c3f5a02a9e6abfc166872` (PR #11 `feat/shape-min-cost`).
+This is the `CONFIG_N4096_K1_COMP` parameter set (N = 4096, 7680-byte bins)
+with the seeded wire format (`wire=2`) and 4-term cost-minimizing first-
+dimension shape policy: queries and keys carry one 32-byte seed for their
+uniform halves. Client keys, masks, and noise use OS-seeded ChaCha20.
 
 Build environment and commands, run from that fork revision's repository root:
 
@@ -33,6 +33,6 @@ byte-for-byte. The web-build CI job runs this check with the emsdk commit above.
 SHA-256:
 
 ```text
-669bbde3c66340908f0e8b764b93ee1fad24359c9de7d2835a55ee3b07ce3e97  onionpir_client.mjs
-3dfbd1f8c3358a73a44c922c04be2cbe1023265ec500ee725b48d4102c56b0e7  onionpir_client.wasm
+f895fe55ddc1622caf9eef7713617b10ef7e480bfb95240c2447325d7bf471b0  onionpir_client.mjs
+67fd23077c71e6f42b64265fbc20906cdb243999d98db8a7011910a9f619cdcd  onionpir_client.wasm
 ```

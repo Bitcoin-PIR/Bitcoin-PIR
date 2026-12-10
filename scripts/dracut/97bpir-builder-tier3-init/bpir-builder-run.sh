@@ -360,6 +360,8 @@ export BUILDER_GIT_COMMIT=${BAKED_BUILDER_GIT_COMMIT:-unknown}
 # the servers' FHE parameter set. The builder writes the raw OnionPIR tables
 # only; a serving host derives the NTT form (BitcoinPIR `onion_prepare`).
 export ONION_ENTRY_SIZE=${ONION_ENTRY_SIZE:-7680}
+[[ "$ONION_ENTRY_SIZE" == "7680" ]] ||
+    fail "native full-build-v2 requires ONION_ENTRY_SIZE=7680, got $ONION_ENTRY_SIZE"
 export PARTITIONS=${PARTITIONS:-4}
 export ISSUED_AT=${ISSUED_AT:-0}
 export PRUNE_INTERMEDIATES=${PRUNE_INTERMEDIATES:-0}

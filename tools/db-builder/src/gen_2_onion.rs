@@ -198,11 +198,9 @@ fn init_chunk_master_seed(anchor: Option<&PathBuf>, schema_v3: bool) {
         .expect("init_chunk_master_seed called twice");
 }
 
-// OnionPIRv2 port (commit 5b): the on-disk packed entry size is now
-// `onionpir::params_info(0).entry_size` (3328 for the default
-// CONFIG_N2048_K1, was 3840 pre-port at PlainMod=15). Read once in
-// main() and flowed through per-call-site. The const definition is
-// gone; usages take a local `packed_entry_size` parameter.
+// The on-disk packed entry size is `onionpir::params_info(0).entry_size`
+// (7680 bytes for `CONFIG_N4096_K1_COMP`). Read once in main() and flowed
+// through per-call-site.
 fn onion_entry_size() -> usize {
     onionpir::params_info(0).entry_size as usize
 }

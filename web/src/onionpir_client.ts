@@ -109,7 +109,7 @@ const RESP_ERROR                = 0xff;
 //
 // Post-port surface (onionpir rev 2402b16, upstream's wasm/bindings.cpp +
 // hand-written .d.ts at web/public/wasm/onionpir_client.d.ts). The checked-in
-// onionpir_client.mjs/.wasm artifacts are rebuilt from rev a4de5ba; see
+// onionpir_client.mjs/.wasm artifacts are rebuilt from rev 3a77e28; see
 // web/public/wasm/BUILD_PROVENANCE.md for the full revision and hashes.
 //
 //   * `OnionPirClient(numEntries)`, `createClientFromSecretKey(numEntries,

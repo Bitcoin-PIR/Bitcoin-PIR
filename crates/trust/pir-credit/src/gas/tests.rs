@@ -73,6 +73,42 @@ fn onion_queries_reproduce_the_2026_09_measurements() {
 }
 
 #[test]
+fn onion_queries_reproduce_the_2026_12_d2_measurements() {
+    let mut databases = BTreeMap::new();
+    databases.insert(
+        0,
+        DatabaseGeometry {
+            cuckoo: None,
+            onion: Some(OnionGeometry {
+                index_ntt_bytes: 11_206_659_668,
+                chunk_ntt_bytes: 13_340_016_640,
+            }),
+            oram: None,
+        },
+    );
+    let t = GasTable::new(Calibration::PIR1_2026_12, databases);
+    within(
+        t.work_gas(0, MeteredOp::OnionIndexQuery).unwrap(),
+        83_863,
+        0.01,
+    );
+    within(
+        t.work_gas(0, MeteredOp::OnionChunkQuery).unwrap(),
+        214_923,
+        0.01,
+    );
+    let three_siblings = 3 * t
+        .work_gas(
+            0,
+            MeteredOp::OnionSiblingQuery {
+                table: TableKind::Index,
+            },
+        )
+        .unwrap();
+    within(three_siblings, 19_107, 0.01);
+}
+
+#[test]
 fn harmony_hints_and_queries_follow_the_cell_and_read_models() {
     let t = production_table();
     within(

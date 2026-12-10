@@ -88,8 +88,7 @@
 
         # Cargo.lock is the source of truth for crate versions; outputHashes
         # provide content hashes for git deps (cargo vendor's git fetch is
-        # non-deterministic without these). Initial values are lib.fakeHash;
-        # first `nix build` will fail with the actual hash to substitute.
+        # non-deterministic without these). Verified by `.github/workflows/nix-flake.yml`.
         cargoLock = {
           lockFile = ./Cargo.lock;
           # Content hashes for the git deps in Cargo.lock. The keys MUST
@@ -132,19 +131,16 @@
           # masks and noise now use an OS-seeded ChaCha20 CSPRNG). The NAR
           # serializer reproduced a25a994's hash before computing this one.
           # 2026-12-10 re-pin: fastprp eaf1ee7 → 1a763c7 and harmonypir
-          # 9728865 → 06e4ba0 (AES-256 PRP modes). Hashes computed the same
-          # way, after the NAR serializer reproduced all four previous
-          # entries; not run through `nix build`.
-          # 2026-12-10 re-pin: onionpir 3709a17 → a4de5ba, crate version
-          # 0.2.0 → 0.3.0 (the CONFIG_N4096_K1_COMP parameter set and the
-          # seeded wire format). Hash computed the same way, after the
-          # serializer reproduced the 3709a17 entry; not run through
-          # `nix build`.
+          # 9728865 → 06e4ba0 (AES-256 PRP modes). Verified by `nix build
+          # .#unified-server` in `.github/workflows/nix-flake.yml`.
+          # 2026-12-10 re-pin: onionpir 3709a17 → 3a77e28, crate version
+          # 0.2.0 → 0.3.0 (`CONFIG_N4096_K1_COMP`, seeded wire format, 4-term
+          # cost-minimizing shape policy, and boundary hardening).
           outputHashes = {
             "fastprp-0.1.0"    = "sha256-AZkFFVk6DxcAZbhMmOZk7yUDwzNOveGx3OtCOiK2BdQ=";
             "harmonypir-0.1.0" = "sha256-SVuKh163er21ABlps/P5W0zg0beNCf4x5FyAm2jzDt4=";
             "libdpf-0.1.0"     = "sha256-Hu4yEsxiNugk0dZe02Fz70DzOGKf9v52fhRgXtV8Vnw=";
-            "onionpir-0.3.0"   = "sha256-kM6VbSgDXV6mze23Ez6nPdNI3M9zJmZl/vpV+TK2Pgk=";
+            "onionpir-0.3.0"   = "sha256-thOhLrdIKRtAsB6FEZ9n5XKLTlL01AnaTtikmTW7PqU=";
           };
         };
 

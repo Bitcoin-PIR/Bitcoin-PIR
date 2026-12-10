@@ -123,6 +123,9 @@ async fn main() {
     let mut db_paths: Vec<(u8, String, PathBuf, PathBuf)> = Vec::new();
 
     if let Some(ref config_path) = args.config_path {
+        if args.onion_derived_dir.is_some() {
+            fatal_cli("--onion-derived-dir cannot be used with --config; set onion_derived_dir per [[database]] entry");
+        }
         let config = ServerConfig::load(config_path);
         println!(
             "[config] Loaded {} databases from {}",

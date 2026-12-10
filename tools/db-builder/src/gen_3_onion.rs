@@ -302,18 +302,10 @@ const CUCKOO_LOAD_FACTOR: f64 = 0.95;
 const CUCKOO_MAX_KICKS: usize = 5000;
 const EMPTY: u32 = u32::MAX;
 
-/// OnionPIRv2 port (commit 5b): SLOTS_PER_BIN and ONIONPIR_ENTRY_SIZE are
-/// no longer compile-time constants. They derive from the linked
-/// onionpir crate at startup:
-///
-///   ONIONPIR_ENTRY_SIZE = `onionpir::params_info(0).entry_size` (3328
-///     for the default `CONFIG_N2048_K1`, was 3840 pre-port at PlainMod=15).
-///   SLOTS_PER_BIN       = `ONIONPIR_ENTRY_SIZE / index_slot_size()`     (221
-///     for CONFIG_N2048_K1 with 15-byte slots, was 256 pre-port).
-///
+/// SLOTS_PER_BIN and ONIONPIR_ENTRY_SIZE derive from the linked onionpir crate
+/// at startup (`CONFIG_N4096_K1_COMP`: 7680-byte bins, 512 15-byte slots/bin).
 /// The pair must satisfy `slots_per_bin * index_slot_size() <= entry_size`
-/// — asserted in `main()`. The cuckoo table layout, serialized bin
-/// shape, and `bins_per_table` sizing all flow from these runtime values.
+/// — asserted in `main()`.
 fn onionpir_entry_size() -> usize {
     onionpir::params_info(0).entry_size as usize
 }

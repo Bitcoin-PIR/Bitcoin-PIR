@@ -59,6 +59,20 @@ impl Calibration {
         oram_ms_per_slot: 2.0,
         tree_tops_ms: 5.0,
     };
+
+    /// Re-fitted on pir1 (Intel Core i7-8700 + Intel HEXL 1.2.6) on 2026-12-10
+    /// against mainnet 976083 with `CONFIG_N4096_K1_COMP` (7680-byte bins,
+    /// `shape=min_cost_16_1175_750_1410_4`):
+    /// - INDEX (`11,206,659,668` B): `83,863` CPU ms (`7.47` s wall) -> `7,500` ms/GB
+    /// - CHUNK (`13,340,016,640` B): `214,923` CPU ms (`18.36` s wall) -> `16,100` ms/GB
+    /// - Sibling rounds (`2 x 3,993` ms INDEX + `1 x 11,120` ms DATA = `19,107` ms
+    ///   across the 3 sibling frames of a lookup) -> `6,400` ms/frame.
+    pub const PIR1_2026_12: Calibration = Calibration {
+        onion_index_ms_per_gb: 7_500.0,
+        onion_chunk_ms_per_gb: 16_100.0,
+        onion_sibling_query_ms: 6_400.0,
+        ..Self::PIR1_2026_09
+    };
 }
 
 /// One PBC cuckoo sub-table family: `groups` groups of `bins_per_group`

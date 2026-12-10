@@ -57,7 +57,7 @@ cmd_hash() {
   catalog=$(cd "$(dirname "$catalog")" && pwd)/$(basename "$catalog")
   cd "$root"
   catalog_dirs "$catalog" "$root" | while read -r d; do
-    find "$d" -type f -print0 | sort -z | while IFS= read -r -d '' f; do
+    find "$d" -name '*.onion-derived' -prune -o -type f -print0 | sort -z | while IFS= read -r -d '' f; do
       printf '%s  %s\n' "$(hash_file "$f")" "$f"
     done
   done
@@ -72,6 +72,7 @@ cmd_upload() {
   # and only its retry finds the object; `verify` is the integrity check.
   local opts=(--s3-chunk-size 128M --s3-upload-cutoff 128M
     --s3-no-check-bucket --s3-no-head
+    --exclude '*.onion-derived/**'
     --transfers "${BPIR_BUNDLE_TRANSFERS:-2}" --checkers 4
     --bwlimit "${BPIR_BUNDLE_BWLIMIT:-off}" --stats 60s --stats-one-line)
   catalog_dirs "$bundle/databases.toml" "$root" | while read -r d; do

@@ -2,7 +2,7 @@
 
 OnionPIR in this repository runs `CONFIG_N4096_K1_COMP` of
 [`OnionPIRv2-fork`](https://github.com/Bitcoin-PIR/OnionPIRv2-fork) at
-`a4de5ba` (crate `onionpir` 0.3.0). This document states the parameters,
+`3a77e28` (crate `onionpir` 0.3.0). This document states the parameters,
 where each choice comes from, how the tables reach a server, what was
 measured, and what a production rollout still needs.
 
@@ -23,7 +23,7 @@ Every claim carries its source:
 | Error standard deviation `σ` | 2.55 | 3.19 |
 | Plaintext modulus `t` | 8209 | 32771 |
 | Data per coefficient, per bin | 13 bits, 3328 bytes | 15 bits, 7680 bytes |
-| Expansion tree height, first dimension | 10, 512 | 8, 128 |
+| Expansion tree height, first dimension | 10, 512 | 8, per-table min-cost (`16 * k` or exact 1-D; e.g. 80 for INDEX, 128 for CHUNK) |
 | Gadget digits: key switch / external product / RGSW conversion | 8 / 5 / 8 | 13 / 7 / 7 |
 | Response modulus | 22 bits | `16760833` (24 bits) |
 | Plaintexts in the tables | `[0, t)` | centred, `(-t/2, t/2]` |
@@ -36,7 +36,7 @@ The parameter set is identified by `onionpir::params_id()` **[code]**
 exactly when the strings are equal:
 
 ```text
-onionpir;wire=2;N=4096;q=1152789568982753281;first_dim=1073692673*1073668097;t=32771;small_q=16760833;sigma_x100=319;tree_height=8;fst_dim_pow2=1;l_ep=7;l_key=7;l_ks=13;center=1
+onionpir;wire=2;N=4096;q=1152789568982753281;first_dim=1073692673*1073668097;t=32771;small_q=16760833;sigma_x100=319;tree_height=8;shape=min_cost_16_1175_750_1410_4;l_ep=7;l_key=7;l_ks=13;center=1
 ```
 
 ## 2. Why these values
@@ -44,8 +44,8 @@ onionpir;wire=2;N=4096;q=1152789568982753281;first_dim=1073692673*1073668097;t=3
 1. **Composite 60-bit modulus.** The first dimension multiplies with
    32 × 32 → 64-bit products and the other dimensions treat `q1 · q2` as one
    modulus, so there is no CRT in the gadget decompositions **[paper §3.4]**.
-   A table coefficient is two `u32`, 8 bytes with no unused bits **[code]**
-   (`cpp/server.cpp`).
+   A table coefficient is stored as two 30-bit limbs in two `u32` (60 of 64
+   bits used) **[code]** (`cpp/server.cpp`).
 2. **`N = 4096` with a 60-bit modulus.** The security estimate rises from
    112.4 to 239.1 bits (§3) **[tool]**, and one plaintext carries 7680 bytes
    in 32,768 bytes of table, an expansion of 4.27 against 4.92 before
@@ -61,8 +61,8 @@ onionpir;wire=2;N=4096;q=1152789568982753281;first_dim=1073692673*1073668097;t=3
 5. **Carry room.** A signed decomposition into `ℓ` digits of `b` bits needs
    `ℓ · b > log2 q`. With a 60-bit composite modulus and `L_EP = 6`
    (6 × 10 = 60), 19 of 20 queries decrypted wrongly **[measured]**. The fork
-   now refuses such a configuration at compile time for composite moduli
-   **[code]** (`cpp/includes/database_constants.h`).
+   now refuses such a configuration at compile time for every single-modulus
+   (`K = 1`) configuration **[code]** (`cpp/includes/database_constants.h`).
 6. **Centred plaintexts.** First-dimension noise is proportional to the size
    of the plaintext coefficients; centring them lowers it by 0.61 bits
    **[measured]**. Only table construction changes: a decryption returns the
@@ -218,7 +218,7 @@ with the earlier parameter set, same machine, same script hashes.
 | Key registration, once per connection and database | 3,145,873 bytes | 3,625,037 bytes |
 | Server CPU time per batch | not measured | 141 core-seconds |
 | Largest decryption noise over the failure threshold | 63% (2,280 decryptions) | 35.6% (2,279 decryptions) |
-| NTT-form tables | 29,634,980,756 bytes | 24,892,222,356 bytes |
+| NTT-form tables | 29,634,980,756 bytes | 24,803,093,396 bytes (`3a77e28` min-cost shape; `24,892,222,356` at `fst_dim=128`) |
 
 All 420 lookups returned what the database holds (300 found, 120 absent)
 with every Merkle proof verified. The first batch of a connection takes
@@ -242,58 +242,76 @@ key generation.
 
 | | |
 | --- | --- |
-| `onion_prepare` on the whole database | 74 and 82 s in two runs; 38 s of it hash the inputs and tables for `DERIVED.toml` |
+| `onion_prepare` on the whole database | 74–82 s on Apple M2 Ultra; 90.9 s on `pir1` (Intel Core i7-8700 + HEXL 1.2.6, 49.8 s of it hashing `DERIVED.toml`) |
 | Its peak memory footprint | 4.6 GB |
-| Shared CHUNK store / INDEX tables / sibling tables | 13,340,016,640 / 11,324,624,468 / 227,581,248 bytes |
+| Shared CHUNK store / INDEX tables / sibling tables | 13,340,016,640 / 11,206,659,668 / 256,417,088 bytes (`3a77e28` min-cost shape) |
 | Three runs, with two implementations of the store writer | the same `DERIVED.toml`, so the same tables |
-| Server start | 67.9 s with table hashes checked, 29.1 s with `--onion-skip-table-hashes` |
-| `tools/db-builder` against the attested builder | the 12 raw OnionPIR files are byte-identical |
+| Server start | 67.9 s with table hashes checked, 29.1 s with `--onion-skip-table-hashes` (38.2 s on `pir1`) |
+| `tools/db-builder` against the attested builder | the 11 raw OnionPIR files are byte-identical (and `onion_super_root` matches across macOS arm64 and Linux x86_64) |
 | A derived directory of another database | the server refuses to start and names the differing raw file |
 
 The attested builder itself took 2,110 s with an output peak of 41.84 GB.
 With 3328-byte bins and the NTT step inside the builder (2026-11) the same
 snapshot took 2,717 s and peaked at 60.34 GB.
 
-## 8. Not verified
+### Production reference machine (`pir1`: Intel Core i7-8700, 6 cores / 12 threads, Intel HEXL 1.2.6)
 
-- Performance on x86: nothing was timed there. Correctness on x86_64 is
-  covered by the fork's CI (OnionPIRv2-fork#10), which runs the library's
-  C++ self-tests and Rust tests with the portable shim and with Intel HEXL
-  1.2.6 at `-march=x86-64-v3`; its runs passed on an AVX2-only CPU (AMD EPYC
-  7763) and on an AVX-512 CPU (AMD EPYC 9V74), where HEXL picks its AVX-512
-  kernels. This repository's CI builds the library without HEXL. The
-  library's own AVX-512 kernels are compiled only with an AVX-512 `-march`
-  and were not run.
-- The Gaussian tail beyond about 5 standard deviations (§4).
-- `flake.nix`: the `onionpir-0.3.0` hash was computed with a NAR serializer
-  that reproduces the previous entry; it has not been through `nix build`.
-- The gas calibration (§9, step 6).
-- Delta databases and DB V3 layouts at 7680 bytes beyond the unit and
-  regtest tests of the builder.
+Measured against an isolated `unified_server` serving mainnet 976083 at 7680
+bytes (`3a77e28` min-cost shapes: INDEX `80 × 57, dims=7`, CHUNK `128 × 128,
+dims=8`, INDEX sibling `19 × 1, dims=1`, DATA sibling `16 × 5, dims=4`), three
+repetitions per metered opcode (`/proc/<pid>/stat` total CPU across all threads)
+**[measured]**:
+
+| Metered request | 2026-09 (`N=2048`, 3328 B) | Now (`N=4096`, 7680 B + HEXL) | Wall time on `pir1` |
+| --- | ---: | ---: | ---: |
+| Key registration (`0x50`) | 200 CPU-ms | 33.3 CPU-ms | 25.2–68.9 ms |
+| INDEX round (`0x51`, 150 queries) | 197,000 CPU-ms | 83,863 CPU-ms | 7.47 s |
+| CHUNK round (`0x52`, 80 shared-store queries) | 403,000 CPU-ms | 214,923 CPU-ms | 18.36 s |
+| INDEX sibling round (`0x53`, 75 queries) | 21,000 CPU-ms | 3,993 CPU-ms | 0.37 s |
+| DATA sibling round (`0x55`, 80 queries) | 21,000 CPU-ms | 11,120 CPU-ms | 0.99 s |
+| Full 60-address batch (460 queries: `0x51 + 0x52 + 2×0x53 + 0x55`) | 664,000 CPU-ms (~55 s wall) | **317,927 CPU-ms** | **27.6 s** |
+
+`Calibration::PIR1_2026_12` in `crates/trust/pir-credit/src/gas.rs` is fitted
+to these measurements (`onion_index_ms_per_gb = 7,500`,
+`onion_chunk_ms_per_gb = 16,100`, `onion_sibling_query_ms = 6,400`). Linking
+Intel HEXL 1.2.6 on `pir1` is 3.1× to 4.3× faster per query than the scalar
+portable shim on the same i7-8700 (`scripts/install_hexl.sh`).
+
+## 8. Verified in CI vs remaining limits
+
+- **x86_64 and AVX-512:** Fork CI (`OnionPIRv2-fork#10`, `#11`) runs C++
+  self-tests and Rust crate tests with both the portable shim and Intel HEXL
+  1.2.6 (`-march=x86-64-v3`), plus `-DONIONPIR_MARCH=x86-64-v4` `mat_mat_32`
+  self-tests on AVX-512 runners; reference timings and gas calibration were
+  measured directly on `pir1` (§7).
+- **`flake.nix`:** `.github/workflows/nix-flake.yml` evaluates and builds
+  `nix build .#unified-server` (including `cargoLock.outputHashes` and the
+  Intel HEXL 1.2.6 derivation) on Linux x86_64 in CI.
+- **Not verified empirically:** the Gaussian noise tail beyond ~5 standard
+  deviations (§4), and multi-GB delta / DB V3 generations at 7680 bytes beyond
+  the builder's unit and regtest suites.
 
 ## 9. Rollout
 
 This change is not deployable on its own: the production database, its
 attested proofs and `web/src/attest-pin.ts` describe 3328-byte bins.
 
-1. Merge the fork change so that `a4de5ba` stays reachable (a merge commit,
-   not a squash), or re-pin the three manifests, `Cargo.lock`, `flake.nix`
-   and the browser artifacts.
-2. Merge the attested-builder change and build the builder UKI from the
+1. Merge `OnionPIRv2-fork#11` (`3a77e28`) with a merge commit (`--merge`) so
+   the pinned revision stays reachable on `OnionPIRv2-fork/main` (`#10` is
+   already merged at `ee41620`).
+2. Merge `attested-builder#13` (`da75f16`) and build the builder UKI from the
    commit pinned in `scripts/build_uki_attested_builder_tier3.sh`. The
    builder scripts are measured, so the image measurement changes.
-3. Rebuild the snapshot and delta generations in the TEE. The builder now
+3. Rebuild the snapshot (and any delta) generation in the TEE. The builder
    writes 7680-byte bins and raw OnionPIR tables only.
 4. Publish the new proofs and re-pin `web/src/attest-pin.ts`
-   (`onionEntrySize: 7_680`, roots, measurement).
-5. On every OnionPIR host: run `onion_prepare` on each `server-db`, then
-   deploy the server. Deploy the web client at the same time: clients and
-   servers of the two wire formats do not interoperate.
-6. Re-fit `onion_index_ms_per_gb`, `onion_chunk_ms_per_gb` and
-   `onion_sibling_query_ms` in `crates/trust/pir-credit/src/gas.rs` on the
-   reference machine. They were fitted to the earlier parameter set; the
-   byte counts they multiply now come from the new tables.
-7. Regenerate `web/test/fixtures/onion_corpus.json`, the wire profile
-   recorded against production. The scheduled live tests
-   (`pir-sdk-integration.yml`) fail on `main` between merging this and
-   upgrading the servers.
+   (`onionEntrySize: 7_680`, roots, measurement, `PIR1_PIN`).
+5. On every OnionPIR host: install Intel HEXL 1.2.6 (`scripts/install_hexl.sh`),
+   run `onion_prepare` on each `server-db`, then deploy `unified_server`.
+   Merge this PR and deploy the web client immediately afterwards: clients and
+   servers of the two wire formats do not interoperate, and scheduled live
+   tests on `main` expect the upgraded server.
+6. Refresh round 0 (`GET_INFO_JSON` `response_bytes`) of
+   `web/test/fixtures/onion_corpus.json` against `wss://weikeng1.bitcoinpir.org`
+   once the production proof bundle is live (all FHE/Merkle rounds in
+   `onion_corpus.json` already reflect the D2 7680 mainnet 976083 wire sizes).

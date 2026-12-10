@@ -208,7 +208,7 @@ impl CreditMeterV1 {
     pub fn new(params: GasParams, databases: BTreeMap<u8, DatabaseGeometry>) -> Self {
         Self {
             params,
-            table: GasTable::new(Calibration::PIR1_2026_09, databases),
+            table: GasTable::new(Calibration::PIR1_2026_12, databases),
             window: Mutex::new(MeterWindow::new(METER_REPORT_INTERVAL, Instant::now())),
             in_flight: AtomicUsize::new(0),
         }

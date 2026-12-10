@@ -23,8 +23,36 @@ pub(crate) enum PirCommand {
         level: u8,
         round_id: u16,
         queries: Vec<Vec<u8>>,
-        reply: oneshot::Sender<Vec<Vec<u8>>>,
+        reply: oneshot::Sender<Result<Vec<Vec<u8>>, String>>,
     },
+}
+
+pub(crate) fn validate_onion_batch_query_count(
+    level: u8,
+    actual: usize,
+    k_index: usize,
+    k_chunk: usize,
+    k_index_sib: usize,
+    k_data_sib: usize,
+) -> Result<&'static str, String> {
+    let (name, expected) = match level {
+        0 => ("index", 2 * k_index),
+        1 => ("chunk", k_chunk),
+        10 if k_index_sib > 0 => ("index-sibling", k_index_sib),
+        11 if k_data_sib > 0 => ("data-sibling", k_data_sib),
+        10 | 11 => {
+            return Err(format!(
+                "Merkle sibling tables not available for level {level}"
+            ))
+        }
+        _ => return Err(format!("unknown OnionPIR level {level}")),
+    };
+    if actual != expected {
+        return Err(format!(
+            "expected {expected} queries for {name}, got {actual}"
+        ));
+    }
+    Ok(name)
 }
 
 // ─── OnionPIR file paths + headers ──────────────────────────────────────────
@@ -502,9 +530,19 @@ pub(crate) fn setup_onionpir_workers(
                 chunk_tables.push(table);
             }
 
-            // Load NTT store
+            // Load NTT store and verify its exact byte length before publishing the worker.
             let ntt_file = std::fs::File::open(&ntt_path).expect("open NTT store");
             let ntt_mmap = unsafe { Mmap::map(&ntt_file) }.expect("mmap NTT store");
+            let expected_ntt_bytes =
+                onionpir::params_info(0).coeff_val_cnt * (ch.num_packed_entries as u64 + 1) * 8;
+            assert_eq!(
+                ntt_mmap.len() as u64,
+                expected_ntt_bytes,
+                "[OnionPIR:{}] shared store is {} bytes, expected {}",
+                db_label,
+                ntt_mmap.len(),
+                expected_ntt_bytes,
+            );
             println!("  NTT store: {:.2} GB", ntt_mmap.len() as f64 / 1e9);
             // Load consolidated INDEX file (onion_index_all.bin). Single mmap;
             // we parse the 32-byte master header here and hand per-group slices
@@ -829,8 +867,29 @@ pub(crate) fn setup_onionpir_workers(
                             //   ≈ 60 s — under Cloudflare's ~100 s WS idle timeout.
                             let worker_label = &worker_label;
                             let queries_ref = &queries;
-                            let (name, results): (&str, Vec<Vec<u8>>) = if level == 0 {
-                                let results: Vec<Vec<u8>> = index_servers
+                            let name = match validate_onion_batch_query_count(
+                                level,
+                                queries_ref.len(),
+                                index_servers.len(),
+                                chunk_servers.len(),
+                                index_sib_servers.len(),
+                                data_sib_servers.len(),
+                            ) {
+                                Ok(name) => name,
+                                Err(reason) => {
+                                    unsafe_debug_log!(
+                                        "  [OnionPIR:{}] rejecting batch level={} r{}: {}",
+                                        worker_label,
+                                        level,
+                                        round_id,
+                                        reason
+                                    );
+                                    let _ = reply.send(Err(reason));
+                                    continue;
+                                }
+                            };
+                            let results: Vec<Vec<u8>> = if level == 0 {
+                                index_servers
                                     .par_iter_mut()
                                     .enumerate()
                                     .flat_map_iter(|(g, server)| {
@@ -843,8 +902,7 @@ pub(crate) fn setup_onionpir_workers(
                                         let r1 = server.answer_query(client_id, q1);
                                         std::iter::once(r0).chain(std::iter::once(r1))
                                     })
-                                    .collect();
-                                ("index", results)
+                                    .collect()
                             } else if level == 1 {
                                 // Every CHUNK group gathers from the one shared NTT
                                 // store, so a single pass over it answers all groups:
@@ -857,7 +915,7 @@ pub(crate) fn setup_onionpir_workers(
                                         server.prepare_query(client_id, &queries_ref[b])
                                     })
                                     .collect();
-                                let results: Vec<Vec<u8>> = match prepared {
+                                match prepared {
                                     Some(prepared)
                                         if onionpir::shared_first_dim(
                                             &mut chunk_servers,
@@ -872,31 +930,22 @@ pub(crate) fn setup_onionpir_workers(
                                             .collect()
                                     }
                                     _ => vec![Vec::new(); chunk_servers.len()],
-                                };
-                                ("chunk", results)
-                            } else if level == 10 || level == 11 {
+                                }
+                            } else {
                                 // Per-group OnionPIR Merkle siblings:
                                 // level 10 = INDEX trees, level 11 = DATA trees.
-                                let (servers, kind): (&mut Vec<PirServer>, &str) = if level == 10 {
-                                    (&mut index_sib_servers, "index-sibling")
+                                let servers: &mut Vec<PirServer> = if level == 10 {
+                                    &mut index_sib_servers
                                 } else {
-                                    (&mut data_sib_servers, "data-sibling")
+                                    &mut data_sib_servers
                                 };
-                                let results: Vec<Vec<u8>> = servers
+                                servers
                                     .par_iter_mut()
                                     .enumerate()
                                     .map(|(b, server)| {
                                         server.answer_query(client_id, &queries_ref[b])
                                     })
-                                    .collect();
-                                (kind, results)
-                            } else {
-                                unsafe_debug_log!(
-                                    "[OnionPIR:{}] unknown level {}",
-                                    worker_label,
-                                    level
-                                );
-                                ("unknown", Vec::new())
+                                    .collect()
                             };
                             // OnionPIRv2 port: report empty/nonempty result split
                             // alongside the existing wall-clock log so a future
@@ -923,7 +972,7 @@ pub(crate) fn setup_onionpir_workers(
                                 worker_label, name, round_id, queries.len(), t.elapsed(),
                                 empty_count, results.len(), nonempty_bytes, first_resp_len, client_id,
                             );
-                            let _ = reply.send(results);
+                            let _ = reply.send(Ok(results));
                         }
                     }
                 }
@@ -932,4 +981,53 @@ pub(crate) fn setup_onionpir_workers(
     }
 
     (onionpir_txs, onionpir_infos, onionpir_merkle_per_db)
+}
+
+#[cfg(test)]
+mod batch_validation_tests {
+    use super::validate_onion_batch_query_count;
+
+    #[test]
+    fn batch_query_counts_reject_short_oversized_and_unknown_levels() {
+        assert_eq!(
+            validate_onion_batch_query_count(0, 150, 75, 80, 75, 80),
+            Ok("index")
+        );
+        assert_eq!(
+            validate_onion_batch_query_count(1, 80, 75, 80, 75, 80),
+            Ok("chunk")
+        );
+        assert_eq!(
+            validate_onion_batch_query_count(10, 75, 75, 80, 75, 80),
+            Ok("index-sibling")
+        );
+        assert_eq!(
+            validate_onion_batch_query_count(11, 80, 75, 80, 75, 80),
+            Ok("data-sibling")
+        );
+
+        for (level, count) in [
+            (0, 0),
+            (0, 75),
+            (0, 149),
+            (0, 151),
+            (1, 0),
+            (1, 79),
+            (10, 0),
+            (11, 75),
+        ] {
+            assert!(
+                validate_onion_batch_query_count(level, count, 75, 80, 75, 80)
+                    .unwrap_err()
+                    .contains("expected"),
+                "level={level} count={count} must be rejected"
+            );
+        }
+        assert!(validate_onion_batch_query_count(10, 75, 75, 80, 0, 0)
+            .unwrap_err()
+            .contains("not available"));
+        assert!(validate_onion_batch_query_count(99, 1, 75, 80, 75, 80)
+            .unwrap_err()
+            .contains("unknown"));
+    }
 }

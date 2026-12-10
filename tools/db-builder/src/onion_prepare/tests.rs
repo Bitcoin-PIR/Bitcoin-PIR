@@ -157,3 +157,76 @@ fn bad_inputs_and_a_used_directory_are_refused() {
         assert!(!root.path().join(name).join(DERIVED_FILENAME).exists());
     }
 }
+
+/// Exercise `prepare_shared_store_tiled` across multiple tiles, multiple
+/// concurrent batches per tile, and a partial trailing tile (`tile=3, batch=2`
+/// over 8 entries), comparing every byte against a single-call reference store.
+#[test]
+fn multi_tile_multi_batch_shared_store_matches_single_call_reference() {
+    let info = onionpir::params_info(1);
+    let (entry_size, n, levels) = (
+        info.entry_size as usize,
+        info.poly_degree as usize,
+        info.coeff_val_cnt as usize,
+    );
+    let root = tempfile::tempdir().unwrap();
+    let packed_path = root.path().join(PACKED_ENTRIES_FILENAME);
+    let out_path = root.path().join(SHARED_NTT_FILENAME);
+
+    let entries = 8usize;
+    let raw = bytes(42, entries * entry_size);
+    std::fs::write(&packed_path, &raw).unwrap();
+
+    let (got_entries, got_bytes) =
+        prepare_shared_store_tiled(&packed_path, &out_path, entry_size, 3, 2).unwrap();
+    assert_eq!(got_entries, entries as u64);
+    assert_eq!(got_bytes, ((entries + 1) * levels * 8) as u64);
+
+    let mut coeffs = Vec::with_capacity(entries * n);
+    for e in 0..entries {
+        coeffs.extend_from_slice(&pack_bytes_into_coefficients(
+            &raw[e * entry_size..(e + 1) * entry_size],
+            entry_size,
+            n,
+        ));
+    }
+    let mut reference = vec![0u64; (entries + 1) * levels];
+    assert!(onionpir::ntt_into_shared_store(
+        &mut reference,
+        (entries + 1) as u64,
+        &coeffs,
+        entries as u64,
+        0,
+    ));
+    let ref_bytes: Vec<u8> = reference.iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert_eq!(std::fs::read(&out_path).unwrap(), ref_bytes);
+    assert_eq!(sample(2, 3), vec![0, 1]);
+}
+
+#[test]
+fn anchored_index_meta_roundtrips_and_rejects_bad_magic() {
+    let (root, db) = raw_database(1);
+    let mut meta = std::fs::read(db.join(INDEX_META_FILENAME)).unwrap();
+    let anchored_magic = INDEX_META_MAGIC ^ ANCHOR_MAGIC_SNAPSHOT_XOR;
+    meta[..8].copy_from_slice(&anchored_magic.to_le_bytes());
+    let anchor = [0x5au8; CHAIN_ANCHOR_BYTES];
+    meta.extend_from_slice(&anchor);
+    std::fs::write(db.join(INDEX_META_FILENAME), &meta).unwrap();
+
+    let derived = root.path().join("derived-anchored");
+    let report = prepare(&db, &derived, true).unwrap();
+    let index_all = std::fs::read(derived.join(INDEX_ALL_FILENAME)).unwrap();
+    assert_eq!(index_all.len() as u64, report.index_all_bytes);
+    assert_eq!(
+        u64_at(&index_all, 0),
+        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_SNAPSHOT_XOR
+    );
+    assert_eq!(&index_all[index_all.len() - CHAIN_ANCHOR_BYTES..], &anchor);
+
+    // Truncating the anchor trailer must be rejected.
+    meta.pop();
+    std::fs::write(db.join(INDEX_META_FILENAME), &meta).unwrap();
+    assert!(prepare(&db, &root.path().join("bad-anchor"), false)
+        .unwrap_err()
+        .contains("anchor length"));
+}

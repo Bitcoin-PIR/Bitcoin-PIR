@@ -127,6 +127,17 @@ fn prepare_shared_store(
     out: &Path,
     entry_size: usize,
 ) -> Result<(u64, u64), String> {
+    prepare_shared_store_tiled(packed, out, entry_size, STORE_TILE, STORE_BATCH)
+}
+
+fn prepare_shared_store_tiled(
+    packed: &Path,
+    out: &Path,
+    entry_size: usize,
+    store_tile: usize,
+    store_batch: usize,
+) -> Result<(u64, u64), String> {
+    assert!(store_tile > 0 && store_batch > 0);
     let info = onionpir::params_info(1);
     let (n, levels) = (info.poly_degree as usize, info.coeff_val_cnt as usize);
     let input = map_read(packed)?;
@@ -151,17 +162,17 @@ fn prepare_shared_store(
         .map_err(|e| format!("cannot create {}: {e}", out.display()))?;
     file.set_len(bytes).map_err(failed)?;
 
-    let mut tile = vec![0u64; levels * STORE_TILE.min(entries)];
-    for first in (0..entries).step_by(STORE_TILE) {
-        let count = STORE_TILE.min(entries - first);
+    let mut tile = vec![0u64; levels * store_tile.min(entries)];
+    for first in (0..entries).step_by(store_tile) {
+        let count = store_tile.min(entries - first);
         // `[level][entry of this tile]`: every element is written below.
         let tile = &mut tile[..levels * count];
         let ptr = StorePtr(tile.as_mut_ptr());
-        let batches: Vec<usize> = (0..count).step_by(STORE_BATCH).collect();
+        let batches: Vec<usize> = (0..count).step_by(store_batch).collect();
         batches
             .par_iter()
             .try_for_each(|&at| -> Result<(), String> {
-                let batch = STORE_BATCH.min(count - at);
+                let batch = store_batch.min(count - at);
                 let mut coeffs = Vec::with_capacity(batch * n);
                 for entry in first + at..first + at + batch {
                     let raw = &input[entry * entry_size..(entry + 1) * entry_size];
@@ -257,12 +268,37 @@ struct IndexMeta {
     anchor: Vec<u8>,
 }
 
+const ANCHOR_MAGIC_SNAPSHOT_XOR: u64 = 0x0000_0001_0000_0000;
+const ANCHOR_MAGIC_DELTA_XOR: u64 = 0x0000_0002_0000_0000;
+const CHAIN_ANCHOR_BYTES: usize = 36;
+const DELTA_ANCHOR_BYTES: usize = 72;
+
 fn read_index_meta(path: &Path) -> Result<IndexMeta, String> {
     let data = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if data.len() < INDEX_META_HEADER_BYTES {
         return Err(format!("{} is truncated", path.display()));
     }
-    let magic_xor = u64_at(&data, 0) ^ INDEX_META_MAGIC;
+    let magic = u64_at(&data, 0);
+    let magic_xor = magic ^ INDEX_META_MAGIC;
+    let expected_anchor_len = match magic_xor {
+        0 => 0,
+        ANCHOR_MAGIC_SNAPSHOT_XOR => CHAIN_ANCHOR_BYTES,
+        ANCHOR_MAGIC_DELTA_XOR => DELTA_ANCHOR_BYTES,
+        _ => {
+            return Err(format!(
+                "{} has unknown magic 0x{magic:016x}",
+                path.display()
+            ))
+        }
+    };
+    let anchor = data[INDEX_META_HEADER_BYTES..].to_vec();
+    if anchor.len() != expected_anchor_len {
+        return Err(format!(
+            "{} has anchor length {}, expected {expected_anchor_len}",
+            path.display(),
+            anchor.len()
+        ));
+    }
     let (k, bins) = (u32_at(&data, 8) as usize, u32_at(&data, 20) as usize);
     if k == 0 || bins == 0 {
         return Err(format!("{} has K = {k}, bins = {bins}", path.display()));
@@ -271,7 +307,7 @@ fn read_index_meta(path: &Path) -> Result<IndexMeta, String> {
         k,
         bins,
         magic_xor,
-        anchor: data[INDEX_META_HEADER_BYTES..].to_vec(),
+        anchor,
     })
 }
 
@@ -400,12 +436,13 @@ fn query_bin(
 
 /// Evenly spread sample of at most `want` values of `0..len`, ends included.
 fn sample(len: usize, want: usize) -> Vec<usize> {
-    let mut picks: Vec<usize> = (0..want.min(len))
+    let slots = want.min(len);
+    let mut picks: Vec<usize> = (0..slots)
         .map(|i| {
-            if want <= 1 {
+            if slots <= 1 {
                 0
             } else {
-                i * (len - 1) / (want - 1).max(1)
+                i * (len - 1) / (slots - 1)
             }
         })
         .collect();
@@ -592,8 +629,17 @@ pub fn prepare(db_dir: &Path, derived_dir: &Path, verify_queries: bool) -> Resul
 
     let started = Instant::now();
     let sidecar = OnionDerived::describe(db_dir, derived_dir, &onionpir::params_id())?;
-    std::fs::write(derived_dir.join(DERIVED_FILENAME), sidecar.to_toml())
-        .map_err(|e| format!("cannot write {DERIVED_FILENAME}: {e}"))?;
+    let tmp_sidecar = derived_dir.join(format!(".{DERIVED_FILENAME}.tmp"));
+    let final_sidecar = derived_dir.join(DERIVED_FILENAME);
+    {
+        let mut f = File::create(&tmp_sidecar)
+            .map_err(|e| format!("cannot create {}: {e}", tmp_sidecar.display()))?;
+        f.write_all(sidecar.to_toml().as_bytes())
+            .and_then(|()| f.sync_all())
+            .map_err(|e| format!("cannot write {}: {e}", tmp_sidecar.display()))?;
+    }
+    std::fs::rename(&tmp_sidecar, &final_sidecar)
+        .map_err(|e| format!("cannot publish {DERIVED_FILENAME}: {e}"))?;
     println!(
         "{DERIVED_FILENAME}: hashed in {:.1} s",
         started.elapsed().as_secs_f64()

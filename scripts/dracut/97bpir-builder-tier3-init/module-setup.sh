@@ -9,7 +9,7 @@
 
 check() {
     local b
-    for b in bash awk sort find tee date sed diff wc tr dirname basename \
+    for b in bash awk sort find tee date sed diff wc tr stat truncate dirname basename \
         mktemp mv chmod rm mkdir cp ln sha256sum df sync blkid grep cut cat \
         sleep mount modprobe ls; do
         if ! command -v "$b" >/dev/null 2>&1; then
@@ -31,7 +31,7 @@ depends() {
 }
 
 install() {
-    inst_multiple bash env awk sort find tee date sed diff wc tr dirname \
+    inst_multiple bash env awk sort find tee date sed diff wc tr stat truncate dirname \
         basename mktemp mv chmod rm mkdir cp ln sha256sum df sync blkid grep \
         cut cat sleep mount modprobe ls sh
 

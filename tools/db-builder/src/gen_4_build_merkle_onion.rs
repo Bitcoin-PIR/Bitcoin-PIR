@@ -6,8 +6,8 @@
 //! the sibling fetch (the batch-size leak, §1) — with one independent
 //! tree per PBC group: 75 INDEX trees + 80 DATA(=CHUNK) trees.
 //!
-//! Each group's tree is arity-`ARITY` (`= onionpir entry_size / 32`, ≈104)
-//! over that group's cuckoo bins. Leaf hashes are read verbatim from
+//! Each group's tree is arity-`ARITY` (`= onionpir entry_size / 32`, 240 at
+//! 7680-byte bins) over that group's cuckoo bins. Leaf hashes are read verbatim from
 //! `onion_{index,data}_bin_hashes.bin` — gen_2/gen_3 already applied
 //! OnionPIR's no-prefix `SHA256(bin)` leaf hash (§2e), so the leaves are
 //! never recomputed here. Internal nodes use `merkle::compute_parent_n`,
