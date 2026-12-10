@@ -23,6 +23,8 @@ import {
   type WasmAnnounceVerification,
   type WasmAttestVerification,
   type WasmDatabaseProof,
+  type WasmStandaloneSecureChannelV1,
+  type WasmStandaloneSecureChannelV2,
 } from './sdk-bridge.js';
 
 /**
@@ -37,10 +39,15 @@ import {
  *     policy verified against the pinned ARK.
  *   - `'mismatch'`: the binding, the VCEK chain or a build pin failed;
  *     `vcekChainError` / `pinError` say which.
+ *
+ * `keyExchange` is the channel the attestation covers: `'x25519-mlkem768'`
+ * when the report also binds the server's ML-KEM-768 key (the hybrid
+ * channel), `'x25519'` for the classical one. Absent without a channel key.
  */
 export interface ServerAttestation {
   state: 'unattested' | 'verified' | 'verified-vcek' | 'plaintext' | 'mismatch';
   sevStatus?: string;
+  keyExchange?: KeyExchange;
   serverStaticPubHex?: string;
   binarySha256Hex?: string;
   gitRev?: string;
@@ -48,9 +55,11 @@ export interface ServerAttestation {
   manifestRootsHex?: string[];
   vcekChain?: 'pass' | 'fail' | 'skipped';
   vcekChainError?: string;
-  pinStatus?: 'no-pin' | 'match' | 'measurement-mismatch' | 'binary-mismatch';
+  pinStatus?: 'no-pin' | 'match' | 'measurement-mismatch' | 'binary-mismatch' | 'channel-mismatch';
   pinError?: string;
 }
+
+export type KeyExchange = 'x25519' | 'x25519-mlkem768';
 
 /**
  * One server's operator-signed identity (REQ_ANNOUNCE). `'verified'` means the
@@ -86,9 +95,11 @@ export function summariseAttestation(
   if (!att) return { state: 'mismatch' };
   const matched = att.sevStatus === 'reportDataMatch';
   const bound = matched || att.sevStatus === 'noSevHost';
+  const plaintext = !hasChannelKey(att);
   const result: ServerAttestation = {
-    state: att.serverStaticPub.every((b) => b === 0) ? 'plaintext' : bound ? 'verified' : 'mismatch',
+    state: plaintext ? 'plaintext' : bound ? 'verified' : 'mismatch',
     sevStatus: att.sevStatus,
+    keyExchange: plaintext ? undefined : att.serverStaticKemEk ? 'x25519-mlkem768' : 'x25519',
     serverStaticPubHex: att.serverStaticPubHex,
     binarySha256Hex: att.binarySha256Hex,
     gitRev: att.gitRev,
@@ -134,7 +145,7 @@ export function summariseAttestation(
 function pinFailure(
   pin: ServerAttestPin,
   att: WasmAttestVerification,
-): { status: 'measurement-mismatch' | 'binary-mismatch'; message: string } | null {
+): { status: 'measurement-mismatch' | 'binary-mismatch' | 'channel-mismatch'; message: string } | null {
   if (pin.measurementHex) {
     if (!att.launchMeasurementHex) {
       return { status: 'measurement-mismatch', message: `MEASUREMENT pin ${short(pin.measurementHex)} but the report has no MEASUREMENT` };
@@ -151,7 +162,54 @@ function pinFailure(
       return { status: 'binary-mismatch', message: `binary ${short(att.binarySha256Hex)} does not match the pin ${short(pin.binarySha256Hex)}` };
     }
   }
+  if (pin.requireHybridChannel && !att.serverStaticKemEk) {
+    return { status: 'channel-mismatch', message: 'the pin requires the hybrid X25519 + ML-KEM-768 channel, but the server offered the classical one only' };
+  }
   return null;
+}
+
+type Log = (msg: string, level: 'info' | 'success' | 'error') => void;
+
+function hasChannelKey(att: WasmAttestVerification): boolean {
+  return att.serverStaticPub.some((b) => b !== 0);
+}
+
+/** Run one attestation request. `null` when the server has no hybrid channel
+ * (a hybrid request resolving to `undefined`) or the request fails (logged
+ * as `what`). */
+async function attempt(
+  what: string,
+  request: () => Promise<WasmAttestVerification | undefined>,
+  log: Log,
+): Promise<WasmAttestVerification | null> {
+  try {
+    return (await request()) ?? null;
+  } catch (error) {
+    log(`${what} failed: ${errorMessage(error)}`, 'error');
+    return null;
+  }
+}
+
+/** The two attestation requests of a single-server client. */
+export interface AttestingClient {
+  attest(): Promise<WasmAttestVerification>;
+  /** `undefined` when the server has no hybrid channel. */
+  attestV3(): Promise<WasmAttestVerification | undefined>;
+}
+
+/** Attest one server: for the hybrid X25519 + ML-KEM-768 channel when it has
+ * one, for the classical channel otherwise. `null` when the attestation
+ * failed; failures are logged as `${label} attestV3` / `${label} attest`.
+ * The caller frees the result. */
+export async function attestPreferringHybrid(
+  client: AttestingClient,
+  label: string,
+  log: Log,
+): Promise<WasmAttestVerification | null> {
+  return (
+    (await attempt(`${label} attestV3`, () => client.attestV3(), log)) ??
+    (await attempt(`${label} attest`, () => client.attest(), log))
+  );
 }
 
 /** Classify a fetched announce bundle against `pinnedOperatorPubkey` and the
@@ -220,7 +278,10 @@ export function arkFingerprint(configured: Uint8Array | null | undefined): Uint8
 /** The WASM client methods a two-server client needs for `attestPair`. */
 export interface AttestingPairClient {
   attest(serverIndex: number): Promise<WasmAttestVerification>;
+  /** `undefined` when the server has no hybrid channel. */
+  attestV3(serverIndex: number): Promise<WasmAttestVerification | undefined>;
   upgradeToSecureChannel(pub0: Uint8Array, pub1: Uint8Array): Promise<void>;
+  upgradeToSecureChannelV2(pub0: Uint8Array, kemEk0: Uint8Array, pub1: Uint8Array, kemEk1: Uint8Array): Promise<void>;
   announce(serverIndex: number): Promise<WasmAnnounceVerification>;
 }
 
@@ -228,11 +289,17 @@ export interface PairChecks {
   attestation: [ServerAttestation, ServerAttestation];
   operatorIdentity: [OperatorIdentity, OperatorIdentity];
   secureChannel: boolean;
+  /** The key exchange of the encrypted channel; absent in cleartext. */
+  keyExchange?: KeyExchange;
 }
 
 /** Attest both servers, upgrade to the encrypted channel when both present a
  * channel key, and check each server's operator identity when its operator
- * key is given. Outcomes are reported in the result. */
+ * key is given. Outcomes are reported in the result.
+ *
+ * The channel is the hybrid X25519 + ML-KEM-768 one when both servers offer
+ * it, and the classical one otherwise: one call upgrades both connections,
+ * so a pair with one classical-only server is classical on both. */
 export async function attestPair(
   client: AttestingPairClient,
   options: {
@@ -243,16 +310,18 @@ export async function attestPair(
     log: (msg: string, level: 'info' | 'success' | 'error') => void;
   },
 ): Promise<PairChecks> {
-  const attest = async (idx: 0 | 1): Promise<WasmAttestVerification | null> => {
-    try {
-      return await client.attest(idx);
-    } catch (error) {
-      options.log(`attest(server${idx}) failed: ${errorMessage(error)}`, 'error');
-      return null;
-    }
-  };
-  // Sequential: both calls borrow the same native client.
-  const atts = [await attest(0), await attest(1)] as const;
+  const attestV3 = (idx: 0 | 1) => attempt(`attestV3(server${idx})`, () => client.attestV3(idx), options.log);
+  const attest = (idx: 0 | 1) => attempt(`attest(server${idx})`, () => client.attest(idx), options.log);
+  // Sequential: every call borrows the same native client.
+  let atts: [WasmAttestVerification | null, WasmAttestVerification | null] = [await attestV3(0), await attestV3(1)];
+  const kemEks = [atts[0]?.serverStaticKemEk, atts[1]?.serverStaticKemEk] as const;
+  const hybrid = kemEks[0] !== undefined && kemEks[1] !== undefined;
+  if (!hybrid) {
+    // A classical attestation replaces the hybrid one of its server.
+    atts[0]?.free();
+    atts[1]?.free();
+    atts = [await attest(0), await attest(1)];
+  }
   try {
     const checks: PairChecks = {
       attestation: [
@@ -263,14 +332,24 @@ export async function attestPair(
       secureChannel: false,
     };
 
-    const hasKey = (att: WasmAttestVerification | null) => !!att && att.serverStaticPub.some((b) => b !== 0);
-    if (atts[0] && atts[1] && hasKey(atts[0]) && hasKey(atts[1])) {
+    if (atts[0] && atts[1] && hasChannelKey(atts[0]) && hasChannelKey(atts[1])) {
       try {
-        await client.upgradeToSecureChannel(atts[0].serverStaticPub, atts[1].serverStaticPub);
+        if (hybrid) {
+          await client.upgradeToSecureChannelV2(
+            atts[0].serverStaticPub,
+            kemEks[0]!,
+            atts[1].serverStaticPub,
+            kemEks[1]!,
+          );
+          options.log('Upgraded to the hybrid encrypted channel (X25519 + ML-KEM-768)', 'success');
+        } else {
+          await client.upgradeToSecureChannel(atts[0].serverStaticPub, atts[1].serverStaticPub);
+          options.log('Upgraded to the encrypted channel (X25519)', 'success');
+        }
         checks.secureChannel = true;
-        options.log('Upgraded to the encrypted channel', 'success');
+        checks.keyExchange = hybrid ? 'x25519-mlkem768' : 'x25519';
       } catch (error) {
-        options.log(`upgradeToSecureChannel failed: ${errorMessage(error)}`, 'error');
+        options.log(`${hybrid ? 'upgradeToSecureChannelV2' : 'upgradeToSecureChannel'} failed: ${errorMessage(error)}`, 'error');
       }
     } else {
       options.log('Channel left in cleartext: a server has no channel key', 'info');
@@ -290,6 +369,71 @@ export async function attestPair(
   } finally {
     atts[0]?.free();
     atts[1]?.free();
+  }
+}
+
+/** A same-socket secure channel of the standalone OnionPIR client. */
+export type StandaloneSecureChannel = WasmStandaloneSecureChannelV1 | WasmStandaloneSecureChannelV2;
+
+export interface StandaloneChannelOutcome {
+  /** The attestation, `null` when it failed. The caller frees it. */
+  att: WasmAttestVerification | null;
+  /** The established channel, `null` when the socket stays in cleartext.
+   * The caller frees it. */
+  channel: StandaloneSecureChannel | null;
+  /** The key exchange of `channel`. */
+  keyExchange?: KeyExchange;
+}
+
+/**
+ * Attest the server behind `sendRaw` and open the same-socket secure channel:
+ * the hybrid X25519 + ML-KEM-768 one, or the classical one when the server
+ * has no hybrid channel. `sendRaw` sends one cleartext frame and resolves to
+ * the response frame. `onAttested` runs after the attestation and before the
+ * handshake. An attestation failure is logged and leaves the socket in
+ * cleartext; a handshake failure throws.
+ */
+export async function openStandaloneSecureChannel(
+  sendRaw: (frame: Uint8Array) => Promise<Uint8Array>,
+  onAttested: (att: WasmAttestVerification | null) => void,
+  log: Log,
+): Promise<StandaloneChannelOutcome> {
+  const sdk = requireSdkWasm();
+  let att: WasmAttestVerification | null = null;
+  let hybrid: WasmStandaloneSecureChannelV2 | null = new sdk.WasmStandaloneSecureChannelV2();
+  let classical: WasmStandaloneSecureChannelV1 | null = null;
+  try {
+    const first = hybrid;
+    att = await attempt('attestV3', async () => first.verifyAttestation(await sendRaw(first.attestRequest())), log);
+    if (!att) {
+      // No hybrid channel on this server: the classical bridge takes over.
+      hybrid.free();
+      hybrid = null;
+      const second = new sdk.WasmStandaloneSecureChannelV1();
+      classical = second;
+      att = await attempt('attest', async () => second.verifyAttestation(await sendRaw(second.attestRequest())), log);
+    }
+    onAttested(att);
+    if (!att || !hasChannelKey(att)) {
+      log('channel left in cleartext: no channel key', 'info');
+      hybrid?.free();
+      classical?.free();
+      return { att, channel: null };
+    }
+
+    const kemEk = att.serverStaticKemEk;
+    if (hybrid && kemEk) {
+      hybrid.completeHandshake(await sendRaw(hybrid.handshakeRequest(att.serverStaticPub, kemEk)));
+      return { att, channel: hybrid, keyExchange: 'x25519-mlkem768' };
+    }
+    if (!classical) throw new Error('hybrid attestation without an ML-KEM-768 key');
+    classical.completeHandshake(await sendRaw(classical.handshakeRequest()), att.serverStaticPub);
+    return { att, channel: classical, keyExchange: 'x25519' };
+  } catch (error) {
+    hybrid?.free();
+    classical?.free();
+    att?.free();
+    throw error;
   }
 }
 

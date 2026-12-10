@@ -42,6 +42,10 @@ interface PirSdkWasm {
   WasmStandaloneSecureChannelV1: {
     new(): WasmStandaloneSecureChannelV1;
   };
+  /** The same bridge for the hybrid X25519 + ML-KEM-768 channel. */
+  WasmStandaloneSecureChannelV2: {
+    new(): WasmStandaloneSecureChannelV2;
+  };
   /**
    * Constructor for [`WasmPolicyRequirements`] used by
    * `WasmAttestVerification.verifyFull`. `new sdk.WasmPolicyRequirements()`
@@ -130,6 +134,11 @@ export interface WasmAttestVerification {
   readonly serverStaticPub: Uint8Array;
   /** Hex-encoded form of `serverStaticPub` for display / cross-check. */
   readonly serverStaticPubHex: string;
+  /** The server's ML-KEM-768 encapsulation key (1184 bytes) when this is a
+   *  hybrid attestation (`attestV3`), whose REPORT_DATA binds it too;
+   *  `undefined` on a classical one. Pass it to `upgradeToSecureChannelV2`
+   *  next to `serverStaticPub`. */
+  readonly serverStaticKemEk: Uint8Array | undefined;
   /** Git rev baked into the running server binary. */
   readonly gitRev: string;
   /** Per-DB manifest roots in db_id order, each as 64-char hex. */
@@ -183,6 +192,22 @@ export interface WasmStandaloneSecureChannelV1 {
   verifyAttestation(responseFrame: Uint8Array): WasmAttestVerification;
   handshakeRequest(): Uint8Array;
   completeHandshake(responseFrame: Uint8Array, serverStaticPub: Uint8Array): void;
+  sealFrame(frame: Uint8Array): Uint8Array;
+  openFrame(frame: Uint8Array): Uint8Array;
+}
+
+/** The hybrid X25519 + ML-KEM-768 counterpart of
+ * `WasmStandaloneSecureChannelV1`: `REQ_ATTEST_V3`, then `REQ_HANDSHAKE_V2`. */
+export interface WasmStandaloneSecureChannelV2 {
+  free(): void;
+  attestRequest(): Uint8Array;
+  /** `undefined` when the server answered with an error frame: it has no
+   *  hybrid channel, and a `WasmStandaloneSecureChannelV1` can run on the
+   *  same socket instead. */
+  verifyAttestation(responseFrame: Uint8Array): WasmAttestVerification | undefined;
+  /** Takes the attestation's `serverStaticPub` and `serverStaticKemEk`. */
+  handshakeRequest(serverStaticPub: Uint8Array, serverStaticKemEk: Uint8Array): Uint8Array;
+  completeHandshake(responseFrame: Uint8Array): void;
   sealFrame(frame: Uint8Array): Uint8Array;
   openFrame(frame: Uint8Array): Uint8Array;
 }
@@ -300,6 +325,12 @@ export interface WasmDpfClient {
    *  returned `serverStaticPub` (32 bytes) as input to
    *  `upgradeToSecureChannel`. */
   attest(serverIndex: number): Promise<WasmAttestVerification>;
+  /** Hybrid counterpart of `attest` (`REQ_ATTEST_V3`): the report also
+   *  binds the server's ML-KEM-768 key, returned as `serverStaticKemEk`.
+   *  Resolves to `undefined` when the server has no hybrid channel; `attest`
+   *  still works on the same connection. An attestation of either kind
+   *  replaces the previous one for that server. */
+  attestV3(serverIndex: number): Promise<WasmAttestVerification | undefined>;
   /** Send REQ_ANNOUNCE to one of the connected servers (`serverIndex`
    *  ∈ {0, 1}) and return the parsed operator-signed identity bundle.
    *  Rejects with "announce not configured" when the server was started
@@ -329,6 +360,15 @@ export interface WasmDpfClient {
    *  otherwise). On handshake failure both connections are dropped —
    *  call `connect` again to retry. */
   upgradeToSecureChannel(pub0: Uint8Array, pub1: Uint8Array): Promise<void>;
+  /** Wrap both connections with the hybrid X25519 + ML-KEM-768 channel.
+   *  Each server's two keys come from its `attestV3` result, which must
+   *  exist for both servers. */
+  upgradeToSecureChannelV2(
+    pub0: Uint8Array,
+    kemEk0: Uint8Array,
+    pub1: Uint8Array,
+    kemEk1: Uint8Array,
+  ): Promise<void>;
   /** Populate the native-side catalog so subsequent `queryBatchVerified` calls
    * can resolve `db_id`
    * against an in-memory catalog. Returns the freshly fetched catalog. */
@@ -369,6 +409,9 @@ export interface WasmHarmonyClient {
   /** Same as `WasmDpfClient.attest`. `serverIndex` 0 = hint server,
    *  1 = query server. */
   attest(serverIndex: number): Promise<WasmAttestVerification>;
+  /** Same as `WasmDpfClient.attestV3`. `serverIndex` 0 = hint server,
+   *  1 = query server. */
+  attestV3(serverIndex: number): Promise<WasmAttestVerification | undefined>;
   /** Same as `WasmDpfClient.announce`. `serverIndex` 0 = hint server,
    *  1 = query server. Rejects with "announce not configured" when the
    *  server was started without `--identity-*` flags. */
@@ -380,6 +423,13 @@ export interface WasmHarmonyClient {
   /** Same as `WasmDpfClient.upgradeToSecureChannel`, with the arguments
    *  `(hintServerStaticPub, queryServerStaticPub)`. */
   upgradeToSecureChannel(hintServerStaticPub: Uint8Array, queryServerStaticPub: Uint8Array): Promise<void>;
+  /** Same as `WasmDpfClient.upgradeToSecureChannelV2`, hint server first. */
+  upgradeToSecureChannelV2(
+    hintServerStaticPub: Uint8Array,
+    hintServerStaticKemEk: Uint8Array,
+    queryServerStaticPub: Uint8Array,
+    queryServerStaticKemEk: Uint8Array,
+  ): Promise<void>;
   /** Fetch + cache the database catalog over the WASM client's
    *  internal connection. */
   fetchCatalog(): Promise<WasmDatabaseCatalog>;
@@ -454,12 +504,16 @@ export interface WasmOramClient {
   connect(): Promise<void>;
   disconnect(): Promise<void>;
   attest(): Promise<WasmAttestVerification>;
+  /** Hybrid counterpart of `attest`; see `WasmDpfClient.attestV3`. */
+  attestV3(): Promise<WasmAttestVerification | undefined>;
   announce(): Promise<WasmAnnounceVerification>;
   /** Pay the server's metered frames from `provider` when it requires credits; see `WasmDpfClient.enableCredits`. */
   enableCredits(provider: (credits: number) => unknown): Promise<string>;
   /** Present an operator-issued API key; see `WasmDpfClient.presentApiKey`. */
   presentApiKey(key: string): Promise<void>;
   upgradeToSecureChannel(serverStaticPub: Uint8Array): Promise<void>;
+  /** Hybrid upgrade with the two keys of the `attestV3` result. */
+  upgradeToSecureChannelV2(serverStaticPub: Uint8Array, serverStaticKemEk: Uint8Array): Promise<void>;
   fetchCatalog(): Promise<WasmDatabaseCatalog>;
   verifyDatabaseProof(
     dbId: number,

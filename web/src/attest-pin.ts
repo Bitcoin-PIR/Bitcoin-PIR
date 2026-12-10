@@ -127,6 +127,14 @@ export interface ServerAttestPin {
    * otherwise; a TEE host's MEASUREMENT pin changes with every build anyway.
    */
   transitionBinarySha256Hex?: string;
+  /**
+   * Set once the pinned build offers the hybrid X25519 + ML-KEM-768 channel
+   * (`REQ_ATTEST_V3`). A classical-only answer from this server is then a
+   * pin mismatch. Without it the client takes the classical channel from a
+   * server that offers no hybrid one, which is also what an intermediary
+   * hiding the hybrid channel looks like.
+   */
+  requireHybridChannel?: boolean;
   /** Human-readable description shown in the badge tooltip. */
   description?: string;
 }
