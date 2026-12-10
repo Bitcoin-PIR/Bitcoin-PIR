@@ -80,10 +80,10 @@ OUT=${OUT:-/tmp/bpir-attested-builder-tier3.efi}
 CUSTOM_INITRD=${CUSTOM_INITRD:-/tmp/bpir-attested-builder-tier3-initrd.img}
 ATTESTED_BUILDER_REPO=${ATTESTED_BUILDER_REPO:-/home/pir/bitcoin-pir/attested-builder}
 ATTESTED_BUILDER_BIN=${ATTESTED_BUILDER_BIN:-$ATTESTED_BUILDER_REPO/target/release/pir-attested-builder}
-ATTESTED_BUILDER_ONIONFFI_BIN=${ATTESTED_BUILDER_ONIONFFI_BIN:-$ATTESTED_BUILDER_REPO/target/release/onionffi}
 SKIP_BUILDER_CARGO_BUILD=${SKIP_BUILDER_CARGO_BUILD:-0}
-# Native snapshot/delta v2 producer with bounded-memory snapshot construction.
-ATTESTED_BUILDER_REQUIRED_GIT_COMMIT=${ATTESTED_BUILDER_REQUIRED_GIT_COMMIT:-5e9fade73c01b40989204205b494dfc6dfef6efb}
+# Native snapshot/delta v2 producer that writes the raw OnionPIR tables with
+# 7680-byte bins and leaves the NTT form to the serving host (`onion_prepare`).
+ATTESTED_BUILDER_REQUIRED_GIT_COMMIT=${ATTESTED_BUILDER_REQUIRED_GIT_COMMIT:-b737b408313964a3f8c775528f95ea591a4448b8}
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 DRACUT_MODULE_DIR="$SCRIPT_DIR/dracut"
@@ -110,17 +110,11 @@ if ! is_truthy "$SKIP_BUILDER_CARGO_BUILD"; then
         cd "$ATTESTED_BUILDER_REPO"
         run_as_path_owner "$ATTESTED_BUILDER_REPO" \
             cargo build -q --release -p pir-attested-builder
-        run_as_path_owner "$ATTESTED_BUILDER_REPO" \
-            cargo build -q --release -p onionffi --features ffi
     )
 fi
 
 [ -x "$ATTESTED_BUILDER_BIN" ] || {
     echo "error: $ATTESTED_BUILDER_BIN not executable" >&2
-    exit 1
-}
-[ -x "$ATTESTED_BUILDER_ONIONFFI_BIN" ] || {
-    echo "error: $ATTESTED_BUILDER_ONIONFFI_BIN not executable" >&2
     exit 1
 }
 
@@ -190,7 +184,6 @@ done
 
 export ATTESTED_BUILDER_REPO
 export ATTESTED_BUILDER_BIN
-export ATTESTED_BUILDER_ONIONFFI_BIN
 export ATTESTED_BUILDER_GIT_COMMIT
 export ATTESTED_BUILDER_REQUIRED_GIT_COMMIT
 export ATTESTED_BUILDER_BIN_SHA256
@@ -200,7 +193,6 @@ echo "kernel version:             $KVER"
 echo "attested-builder repo:      $ATTESTED_BUILDER_REPO"
 echo "attested-builder commit:    $ATTESTED_BUILDER_GIT_COMMIT"
 echo "attested-builder binary:    $ATTESTED_BUILDER_BIN"
-echo "attested-builder onionffi:  $ATTESTED_BUILDER_ONIONFFI_BIN"
 echo "attested-builder sha256:    $ATTESTED_BUILDER_BIN_SHA256"
 echo "SEV modules:                $REQUIRED_SEV_MODS"
 echo
@@ -223,7 +215,6 @@ INITRD_LISTING=$(/usr/bin/lsinitrd "$CUSTOM_INITRD" 2>/dev/null)
 MISSING_ITEMS=""
 for item in \
     "usr/local/bin/pir-attested-builder" \
-    "usr/local/bin/onionffi" \
     "usr/local/bin/bpir-builder-run" \
     "usr/local/lib/attested-builder/scripts/build-snapshot-database.sh" \
     "usr/local/lib/attested-builder/scripts/build-delta-database.sh" \
