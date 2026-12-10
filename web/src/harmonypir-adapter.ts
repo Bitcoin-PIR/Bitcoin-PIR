@@ -19,8 +19,10 @@ import {
   bytesToHex,
   hexToBytes,
   scriptHash as computeScriptHash,
+  scriptHashV3 as computeScriptHashV3,
 } from './hash.js';
 import {
+  catalogSchemaVersion,
   databaseCatalogFromWasmJson,
   type DatabaseCatalog,
   type DatabaseCatalogEntry,
@@ -209,6 +211,8 @@ export class HarmonyPirClientAdapter {
     const client = this.requireClient();
     if (dbId !== undefined) this.setDbId(dbId);
 
+    const db = this.getCatalogEntry(this.dbId);
+    const schemaVersion = db ? catalogSchemaVersion(db) : 2;
     const inputs: { index: number; address: string; scriptHash: Uint8Array }[] = [];
     addresses.forEach((input, index) => {
       const spkHex = /^[0-9a-fA-F]+$/.test(input) && input.length % 2 === 0
@@ -218,7 +222,12 @@ export class HarmonyPirClientAdapter {
         this.log(`Invalid input ${index}: ${input}`);
         return;
       }
-      inputs.push({ index, address: input, scriptHash: computeScriptHash(hexToBytes(spkHex)) });
+      const spk = hexToBytes(spkHex);
+      inputs.push({
+        index,
+        address: input,
+        scriptHash: schemaVersion === 3 ? computeScriptHashV3(spk) : computeScriptHash(spk),
+      });
     });
     if (inputs.length === 0) return new Map();
 
@@ -228,9 +237,12 @@ export class HarmonyPirClientAdapter {
     }
 
     progress?.('index', `submitting ${inputs.length} queries`);
-    const packed = new Uint8Array(inputs.length * 20);
-    inputs.forEach((input, i) => packed.set(input.scriptHash, i * 20));
-    const handles = await client.queryBatchVerified(packed, this.dbId);
+    const keyLength = schemaVersion === 3 ? 32 : 20;
+    const packed = new Uint8Array(inputs.length * keyLength);
+    inputs.forEach((input, i) => packed.set(input.scriptHash, i * keyLength));
+    const handles = db
+      ? await client.queryBatchVerified(packed, this.dbId, schemaVersion)
+      : await client.queryBatchVerified(packed, this.dbId);
     progress?.('decode', `translating ${handles.length} results`);
 
     const out = new Map<number, HarmonyQueryResult>();

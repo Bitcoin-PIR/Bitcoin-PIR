@@ -190,6 +190,9 @@ impl Front {
                     dpf_n_index: params::compute_dpf_n(db.index.bins_per_table),
                     dpf_n_chunk: params::compute_dpf_n(db.chunk.bins_per_table),
                     has_bucket_merkle: db.has_bucket_merkle(),
+                    schema_version: db.index.schema_version,
+                    script_hash_len: if db.index.schema_version == 3 { 32 } else { 20 },
+                    tag_size: if db.index.schema_version == 3 { 16 } else { 8 },
                     index_master_seed: db.index.master_seed,
                     chunk_master_seed: db.chunk.master_seed,
                     anchor: db.index.anchor,
@@ -348,6 +351,21 @@ pub fn build_server_state(
     ServerState,
     Option<(ed25519_dalek::SigningKey, pir_identity::IdentityCert)>,
 ) {
+    build_server_state_with_kem(args, databases, channel_pubkey, Vec::new(), oram_only)
+}
+
+/// Variant of [`build_server_state`] that also records the server's boot-fresh
+/// ML-KEM-768 encapsulation key for `REQ_ATTEST_V3`.
+pub fn build_server_state_with_kem(
+    args: &CliArgs,
+    databases: Vec<MappedDatabase>,
+    channel_pubkey: [u8; 32],
+    server_static_kem_ek: Vec<u8>,
+    oram_only: bool,
+) -> (
+    ServerState,
+    Option<(ed25519_dalek::SigningKey, pir_identity::IdentityCert)>,
+) {
     // ── Report the boot-fresh channel keypair ───────────────────────────
     // The announcement commits to this public key. The secret never
     // touches disk and remains owned by this process.
@@ -492,6 +510,7 @@ pub fn build_server_state(
     let state = ServerState {
         databases,
         server_static_pub: channel_pubkey,
+        server_static_kem_ek,
         ark_pem,
         ask_pem,
         vcek_pem,
@@ -543,13 +562,16 @@ where
             | REQ_GET_INFO
             | 0x03
             | REQ_GET_DB_CATALOG
+            | REQ_GET_DB_CATALOG_V2
             | REQ_GET_DB_PROOF
             | REQ_GET_DB_PROOF_V2
             | REQ_CREDIT_PRESENT
             | REQ_API_KEY
             | REQ_ATTEST
+            | REQ_ATTEST_V3
             | REQ_ANNOUNCE
             | REQ_HANDSHAKE
+            | REQ_HANDSHAKE_V2
     ) {
         return Some(frame);
     }
@@ -576,6 +598,9 @@ where
         }
         REQ_GET_DB_CATALOG => {
             let _ = send_resp(sink, channel_session.as_mut(), Response::DbCatalog(front.build_catalog()).encode()).await;
+        }
+        REQ_GET_DB_CATALOG_V2 => {
+            let _ = send_resp(sink, channel_session.as_mut(), Response::DbCatalogV2(front.build_catalog()).encode()).await;
         }
         REQ_GET_DB_PROOF => {
             if body.len() != 1 {
@@ -730,6 +755,62 @@ where
                 let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
             }
         }
+        REQ_ATTEST_V3 => {
+            if let Ok(Request::AttestV3 { nonce }) = Request::decode(payload) {
+                let resp = if front.state.server_static_kem_ek.len()
+                    != pir_runtime_core::channel::MLKEM768_EK_LEN
+                {
+                    Response::Error("hybrid attestation is not configured on this server".into())
+                } else {
+                    let s = Arc::clone(server);
+                    tokio::task::spawn_blocking(move || {
+                        use pir_runtime_core::attest;
+                        let state = &s.front().state;
+                        let manifest_roots =
+                            attested_manifest_roots(&state.databases, s.front().oram_only);
+                        let binary_sha256 = attest::self_exe_sha256();
+                        let server_static_pub = state.server_static_pub;
+                        let kem_ek: [u8; pir_runtime_core::channel::MLKEM768_EK_LEN] = state
+                            .server_static_kem_ek
+                            .as_slice()
+                            .try_into()
+                            .expect("checked length above");
+                        let git_rev = attest::GIT_REV;
+                        let report_data = attest::build_report_data_v3(
+                            nonce,
+                            &manifest_roots,
+                            binary_sha256,
+                            server_static_pub,
+                            &kem_ek,
+                            git_rev,
+                        );
+                        let sev_snp_report = attest::fetch_report(report_data)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
+                        Response::AttestV3(pir_runtime_core::protocol::AttestV3Result {
+                            sev_snp_report,
+                            manifest_roots,
+                            binary_sha256,
+                            server_static_pub,
+                            server_static_kem_ek: Box::new(kem_ek),
+                            git_rev: git_rev.to_string(),
+                            ark_pem: state.ark_pem.clone(),
+                            ask_pem: state.ask_pem.clone(),
+                            vcek_pem: state.vcek_pem.clone(),
+                        })
+                    })
+                    .await
+                    .unwrap()
+                };
+                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+            } else {
+                let err = Response::Error(
+                    "malformed REQ_ATTEST_V3 (expected nonce:32)".into(),
+                );
+                let _ = send_resp(sink, channel_session.as_mut(), err.encode()).await;
+            }
+        }
         REQ_ANNOUNCE => {
             // Operator-signed identity bundle, built at startup
             // into `ServerState.announcement_bundle` when the
@@ -738,12 +819,10 @@ where
             let resp = build_announce_response(&front.state.announcement_bundle);
             let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
         }
-        REQ_HANDSHAKE => {
+        REQ_HANDSHAKE | REQ_HANDSHAKE_V2 => {
             // Encrypted-channel handshake. The reply MUST go out
             // in cleartext — the client doesn't have the session
-            // key until it processes RESP_HANDSHAKE. So we mint
-            // the Session AFTER the send, and the next inbound
-            // frame the client sends will be encrypted.
+            // key until it processes RESP_HANDSHAKE / RESP_HANDSHAKE_V2.
             if channel_session.is_some() {
                 let err = Response::Error(
                     "secure channel is already established on this connection".into(),
@@ -756,31 +835,62 @@ where
                 .await;
                 return None;
             }
-            if let Ok(Request::Handshake { client_eph_pub, nonce }) = Request::decode(payload) {
-                let server_hs = front.channel_keypair.new_handshake();
-                let server_eph_pub = server_hs.server_eph_pub();
-                let new_session = server_hs.complete_handshake(&client_eph_pub, &nonce);
-                let resp = Response::Handshake(
-                    pir_runtime_core::protocol::HandshakeResult { server_eph_pub },
-                );
-                // Cleartext send (force `None` so send_resp doesn't seal).
-                if let Err(error) = send_resp(sink, None, resp.encode()).await {
-                    unsafe_debug_log!(
-                        "[{}] handshake response send failed: {}",
-                        peer,
-                        error
+            match Request::decode(payload) {
+                Ok(Request::Handshake { client_eph_pub, nonce }) => {
+                    let server_hs = front.channel_keypair.new_handshake();
+                    let server_eph_pub = server_hs.server_eph_pub();
+                    let new_session = server_hs.complete_handshake(&client_eph_pub, &nonce);
+                    let resp = Response::Handshake(
+                        pir_runtime_core::protocol::HandshakeResult { server_eph_pub },
                     );
-                    return None;
+                    if let Err(error) = send_resp(sink, None, resp.encode()).await {
+                        unsafe_debug_log!("[{}] handshake response send failed: {}", peer, error);
+                        return None;
+                    }
+                    *channel_session = Some(new_session);
                 }
-                // Now switch the connection into encrypted mode for
-                // all subsequent client→server and server→client
-                // frames.
-                *channel_session = Some(new_session);
-            } else {
-                let err = Response::Error(
-                    "malformed REQ_HANDSHAKE (expected client_eph_pub:32 + nonce:32)".into(),
-                );
-                let _ = send_resp(sink, channel_session.as_mut(), err.encode()).await;
+                Ok(Request::HandshakeV2 {
+                    client_eph_pub,
+                    client_eph_kem_ek,
+                    ct_static,
+                    nonce,
+                }) => {
+                    let server_hs = front.channel_keypair.new_handshake_v2();
+                    match server_hs.complete_handshake(
+                        &client_eph_pub,
+                        &client_eph_kem_ek,
+                        &ct_static,
+                        &nonce,
+                    ) {
+                        Ok((server_eph_pub, ct_eph, new_session)) => {
+                            let resp = Response::HandshakeV2(
+                                pir_runtime_core::protocol::HandshakeV2Result {
+                                    server_eph_pub,
+                                    ct_eph: Box::new(ct_eph),
+                                },
+                            );
+                            if let Err(error) = send_resp(sink, None, resp.encode()).await {
+                                unsafe_debug_log!(
+                                    "[{}] handshake v2 response send failed: {}",
+                                    peer,
+                                    error
+                                );
+                                return None;
+                            }
+                            *channel_session = Some(new_session);
+                        }
+                        Err(err) => {
+                            let resp = Response::Error(format!("handshake v2 failed: {err}"));
+                            let _ = send_resp(sink, None, resp.encode()).await;
+                        }
+                    }
+                }
+                _ => {
+                    let err = Response::Error(
+                        "malformed handshake request".into(),
+                    );
+                    let _ = send_resp(sink, channel_session.as_mut(), err.encode()).await;
+                }
             }
         }
         _ => unreachable!("checked above"),

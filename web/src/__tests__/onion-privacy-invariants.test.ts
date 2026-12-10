@@ -272,8 +272,8 @@ async function runSingleScenario(mode: ScenarioMode) {
       const op = copy[4];
       if (op === 0x03) {
         this.reply(encodeFrame(0x03, new TextEncoder().encode(scenario.infoJson)));
-      } else if (op === 0x02) {
-        this.reply(encodeFrame(0x02, new Uint8Array([0])));
+      } else if (op === 0x02 || op === 0x16) {
+        this.reply(encodeFrame(op, new Uint8Array([0])));
       } else if (op === 0x50) {
         this.reply(encodeFrame(0x50, new Uint8Array(0)));
       } else if (op === 0x51) {

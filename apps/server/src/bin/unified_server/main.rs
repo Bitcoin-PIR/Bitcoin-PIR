@@ -93,6 +93,7 @@ async fn main() {
     // disk; the attestation report binds its public half.
     let channel_keypair = pir_runtime_core::channel::ChannelKeypair::generate();
     let channel_pubkey = channel_keypair.public_bytes();
+    let channel_kem_ek = channel_keypair.kem_encapsulation_key_bytes().to_vec();
 
     println!("=== Unified PIR Server ({}) ===", role_name);
     println!("  Bind:     {}:{}", args.bind_address, args.port);
@@ -213,7 +214,7 @@ async fn main() {
     }
 
     let (onionpir_txs, onionpir_infos, onionpir_merkle_per_db) =
-        crate::onion::setup_onionpir_workers(&args, &db_paths);
+        crate::onion::setup_onionpir_workers(&args, &db_paths, &all_databases);
 
     // ── Build server state ──────────────────────────────────────────────
     // (OnionPIR per-bin Merkle info was built per-DB inside the loading
@@ -224,8 +225,13 @@ async fn main() {
     println!();
 
     // ── Channel key, VCEK chain, announcement bundle ────────────────────
-    let (state, credit_identity) =
-        front::build_server_state(&args, all_databases, channel_pubkey, false);
+    let (state, credit_identity) = front::build_server_state_with_kem(
+        &args,
+        all_databases,
+        channel_pubkey,
+        channel_kem_ek,
+        false,
+    );
 
     // ── Initialize the HarmonyPIR V2 hint pool for database 0 (if enabled) ──
     let mut hint_pools = BTreeMap::new();
@@ -240,6 +246,8 @@ async fn main() {
         let backend_name = match pool_config.prp_backend {
             harmonypir::remote::PRP_HMR12 => "HMR12",
             harmonypir::remote::PRP_FASTPRP => "FastPRP",
+            harmonypir::remote::PRP_HMR12_256 => "HMR12-AES256",
+            harmonypir::remote::PRP_FASTPRP_256 => "FastPRP-AES256",
             _ => "unknown",
         };
         println!(

@@ -17,10 +17,12 @@ import {
   oramOnlyManifestRootHex,
   oramSourceProofManifestPathForDbId,
   paramsHashV2ForAttestedBuildEvidence,
+  paramsHashV3ForAttestedBuildEvidence,
   parseAttestedBuildEvidence,
   parseDirectOramManifestBinding,
   reportDataForBuildEvidence,
   verifyOramSourceProof,
+  type AttestedBuildEvidence,
   type OramSourceLiveRuntime,
   type OramSourceProofManifest,
 } from '../oram-source-proof.js';
@@ -87,6 +89,35 @@ describe('ORAM-only manifest root', () => {
     expect(attestedRootBindsManifest(oramOnlyManifestRootHex('33'.repeat(32)), root)).toBe(false);
     expect(attestedRootBindsManifest('0'.repeat(64), root)).toBe(false);
     expect(attestedRootBindsManifest('', '')).toBe(false);
+  });
+});
+
+describe('DB V3 build params hash', () => {
+  // Shared with `pir-db-attest` and `vendor/rootbundle/tests/golden_vectors.rs`.
+  // DPF and Onion bin counts differ so the two pairs cannot be swapped unnoticed.
+  const evidence = (onionEntrySize: number) => ({
+    version: 3,
+    indexBinsPerTable: 565_684,
+    chunkBinsPerTable: 1_064_454,
+    onionEntrySize,
+    onionLayoutV2: {
+      totalPackedEntries: 964_962,
+      indexBinsPerTable: 10_452,
+      chunkBinsPerTable: 38_572,
+    },
+  }) as AttestedBuildEvidence;
+
+  it('matches the Rust golden and binds every Onion dimension', () => {
+    const base = evidence(3_328);
+    const hash = paramsHashV3ForAttestedBuildEvidence(base);
+    expect(hash).toBe('2ec5767f55baec207f21db23f8e76f5fbcc92989168b177af9aa1f7a9e17669f');
+    expect(paramsHashV3ForAttestedBuildEvidence(evidence(7_680))).toBe(
+      '5e50352b5779faa906655c77560247cab8fb33b914f92c7db41db0cf94f1e759',
+    );
+    for (const key of ['totalPackedEntries', 'indexBinsPerTable', 'chunkBinsPerTable'] as const) {
+      const onionLayoutV2 = { ...base.onionLayoutV2!, [key]: base.onionLayoutV2![key] + 1 };
+      expect(paramsHashV3ForAttestedBuildEvidence({ ...base, onionLayoutV2 })).not.toBe(hash);
+    }
   });
 });
 
@@ -240,6 +271,39 @@ describe('ORAM source input binding', () => {
     ).toBe(true);
   });
 
+  it('rejects a DB V3 Direct ORAM table under BuildEvidence V2', async () => {
+    const manifest = await readCurrentManifest();
+    const ref = manifest.attestedBuilder.artifacts.serverDbManifest;
+    const original = new TextDecoder().decode(await publicArtifactLoader(ref.path));
+    // The published records, described as 37-byte DB V3 INDEX records.
+    const v3Table = original
+      .replace('[direct_oram]\nversion = 1', '[direct_oram]\nversion = 2\nscript_hash_len = 32')
+      .replace('index_bytes = 1369300700', 'index_bytes = 2026565036');
+    expect(parseDirectOramManifestBinding(v3Table).script_hash_len).toBe('32');
+    const substituted = new TextEncoder().encode(v3Table);
+    ref.sha256 = bytesToHex(sha256(substituted));
+    ref.size = substituted.length;
+    const outer = new TextEncoder().encode(JSON.stringify(manifest));
+
+    const status = await verifyOramSourceProof({
+      artifactLoader: async (path) => {
+        if (path === DEFAULT_ORAM_SOURCE_PROOF_MANIFEST_PATH) return outer;
+        if (path === ref.path) return substituted;
+        return publicArtifactLoader(path);
+      },
+      expectedDbPin: DB0_PIN,
+      liveDatabaseProof: LIVE_DB0_PROOF,
+      liveRuntime: LIVE_DB0_RUNTIME,
+    });
+
+    expect(status.state).toBe('unverified');
+    expect(
+      status.mismatches.some((m) =>
+        m.includes('BuildEvidence v2 requires [direct_oram] script_hash_len 20, got 32'),
+      ),
+    ).toBe(true);
+  });
+
   it('rejects changed SNP REPORT_DATA', async () => {
     const manifest = await readCurrentManifest();
     const ref = manifest.attestedBuilder.artifacts.sevSnpReport;
@@ -338,6 +402,20 @@ describe('ORAM source input binding', () => {
     );
   });
 
+  it('parses V3 evidence with its own slot and report-data domains', async () => {
+    const manifest = await readCurrentManifest();
+    const evidence = await publicArtifactLoader(
+      manifest.attestedBuilder.artifacts.buildEvidence.path,
+    );
+    const v3 = evidence.slice();
+    new DataView(v3.buffer).setUint16(0, 3, true);
+    const parsed = parseAttestedBuildEvidence(v3);
+    expect(parsed.version).toBe(3);
+    expect(parsed.onionLayoutV2).toBeDefined();
+    expect(paramsHashV3ForAttestedBuildEvidence(parsed)).not.toBe(parsed.paramsHashHex);
+    expect(reportDataForBuildEvidence(v3)).not.toEqual(reportDataForBuildEvidence(evidence));
+  });
+
   it('matches the Rust V2 reattestation parser golden while rejecting it for production', async () => {
     const evidence = await readBase64Fixture('build-evidence-v2-reattest.base64');
     const reportData = await readBase64Fixture(
@@ -385,5 +463,16 @@ index_seed = 9223372036854775807
         valid.replace('index_seed = 9223372036854775807', 'index_seed = 18446744073709551615'),
       ),
     ).toThrow('exceeds its integer range');
+
+    const v3 = valid
+      .replace('version = 1', 'version = 2\nscript_hash_len = 32')
+      .replace('index_bytes = 25', 'index_bytes = 37');
+    expect(parseDirectOramManifestBinding(v3).script_hash_len).toBe('32');
+    expect(() =>
+      parseDirectOramManifestBinding(v3.replace('index_bytes = 37', 'index_bytes = 25')),
+    ).toThrow('INDEX bytes/records mismatch');
+    expect(() =>
+      parseDirectOramManifestBinding(v3.replace('script_hash_len = 32', 'script_hash_len = 20')),
+    ).toThrow('does not match script_hash_len 20');
   });
 });

@@ -99,14 +99,22 @@ impl WasmOramClient {
         &mut self,
         script_hashes: &Uint8Array,
         db_id: u8,
+        schema_version: Option<u8>,
     ) -> Result<JsValue, JsError> {
         let packed = script_hashes.to_vec();
-        let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
-        let results = self
-            .inner
-            .query_batch(&script_hashes, db_id)
-            .await
-            .map_err(err_to_js)?;
+        let results = if let Some(version) = schema_version {
+            let keys = unpack_script_keys(&packed, version).map_err(|e| JsError::new(&e))?;
+            self.inner
+                .query_keys(&keys, db_id)
+                .await
+                .map_err(err_to_js)?
+        } else {
+            let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
+            self.inner
+                .query_batch(&script_hashes, db_id)
+                .await
+                .map_err(err_to_js)?
+        };
         Ok(to_js_object(&query_results_to_json(&results)))
     }
 
@@ -122,14 +130,22 @@ impl WasmOramClient {
         script_hashes: &Uint8Array,
         db_id: u8,
         padded_slots: usize,
+        schema_version: Option<u8>,
     ) -> Result<JsValue, JsError> {
         let packed = script_hashes.to_vec();
-        let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
-        let results = self
-            .inner
-            .query_batch_padded(&script_hashes, padded_slots, db_id)
-            .await
-            .map_err(err_to_js)?;
+        let results = if let Some(version) = schema_version {
+            let keys = unpack_script_keys(&packed, version).map_err(|e| JsError::new(&e))?;
+            self.inner
+                .query_keys_padded(&keys, padded_slots, db_id)
+                .await
+                .map_err(err_to_js)?
+        } else {
+            let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
+            self.inner
+                .query_batch_padded(&script_hashes, padded_slots, db_id)
+                .await
+                .map_err(err_to_js)?
+        };
         Ok(to_js_object(&query_results_to_json(&results)))
     }
 
@@ -251,6 +267,18 @@ pub fn prp_hmr12() -> u8 {
 #[wasm_bindgen(js_name = PRP_FASTPRP)]
 pub fn prp_fastprp() -> u8 {
     PRP_FASTPRP
+}
+
+/// Post-quantum AES-256 PRP backend constant for `HMR12`.
+#[wasm_bindgen(js_name = PRP_HMR12_256)]
+pub fn prp_hmr12_256() -> u8 {
+    PRP_HMR12_256
+}
+
+/// Post-quantum AES-256 PRP backend constant for `FastPRP`.
+#[wasm_bindgen(js_name = PRP_FASTPRP_256)]
+pub fn prp_fastprp_256() -> u8 {
+    PRP_FASTPRP_256
 }
 
 // PRP_ALF (= 2) was removed 2026-05-12 — see crates/sdk/client/src/harmony/mod.rs.

@@ -225,6 +225,10 @@ impl UnifiedServerData {
     /// Build a JSON server info string covering all protocols.
     pub(crate) fn server_info_json(&self) -> String {
         let mut json = self.front.info_json_head();
+        // `info_json_head` already carries the main DB's `index_slot_size`.
+        if self.main_db().index.schema_version >= 3 {
+            json.push_str(r#","schema_version":3,"script_hash_len":32,"tag_size":16"#);
+        }
 
         if let Some(Some(ref opi)) = self.onionpir_infos.first() {
             json.push_str(&format!(
@@ -232,8 +236,7 @@ impl UnifiedServerData {
                 opi.total_packed_entries, opi.index_bins_per_table, opi.chunk_bins_per_table,
                 opi.tag_seed, opi.index_master_seed, opi.chunk_master_seed,
                 opi.index_k, opi.chunk_k,
-                opi.index_slots_per_bin, opi.index_slot_size,
-                3840, // PACKED_ENTRY_SIZE = 3.75KB fixed bin size for OnionPIR chunks
+                opi.index_slots_per_bin, opi.index_slot_size, opi.chunk_slot_size,
             ));
         }
 
@@ -267,6 +270,10 @@ impl UnifiedServerData {
                     i, db.has_bucket_merkle(), has_onionpir, has_onionpir_merkle
                 ));
 
+                if db.index.schema_version >= 3 {
+                    json.push_str(r#","schema_version":3,"script_hash_len":32,"tag_size":16,"index_slot_size":21"#);
+                }
+
                 // Per-DB OnionPIR parameters (so the web client can switch BFV
                 // params when querying a delta with different bins_per_table).
                 if let Some(Some(ref opi)) = self.onionpir_infos.get(i) {
@@ -274,8 +281,7 @@ impl UnifiedServerData {
                         r#","onionpir":{{"total_packed_entries":{},"index_bins_per_table":{},"chunk_bins_per_table":{},"tag_seed":"0x{:016x}","index_k":{},"chunk_k":{},"index_slots_per_bin":{},"index_slot_size":{},"chunk_slots_per_bin":1,"chunk_slot_size":{}}}"#,
                         opi.total_packed_entries, opi.index_bins_per_table, opi.chunk_bins_per_table,
                         opi.tag_seed, opi.index_k, opi.chunk_k,
-                        opi.index_slots_per_bin, opi.index_slot_size,
-                        3840, // PACKED_ENTRY_SIZE
+                        opi.index_slots_per_bin, opi.index_slot_size, opi.chunk_slot_size,
                     ));
                 }
 

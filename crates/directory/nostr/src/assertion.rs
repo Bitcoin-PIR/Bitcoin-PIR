@@ -111,22 +111,22 @@ impl fmt::Display for DirectoryAssertionErrorV1 {
 
 impl std::error::Error for DirectoryAssertionErrorV1 {}
 
-fn put_bytes_u16(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn put_bytes_u16(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
     out.extend_from_slice(bytes);
 }
 
-struct Decoder<'a> {
+pub(crate) struct Decoder<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Decoder<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, pos: 0 }
     }
 
-    fn finish(self) -> Result<(), DirectoryAssertionErrorV1> {
+    pub(crate) fn finish(self) -> Result<(), DirectoryAssertionErrorV1> {
         if self.pos == self.bytes.len() {
             Ok(())
         } else {
@@ -136,23 +136,23 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    fn u8(&mut self, field: &'static str) -> Result<u8, DirectoryAssertionErrorV1> {
+    pub(crate) fn u8(&mut self, field: &'static str) -> Result<u8, DirectoryAssertionErrorV1> {
         Ok(self.take(1, field)?[0])
     }
 
-    fn u16(&mut self, field: &'static str) -> Result<u16, DirectoryAssertionErrorV1> {
+    pub(crate) fn u16(&mut self, field: &'static str) -> Result<u16, DirectoryAssertionErrorV1> {
         let bytes = self.take(2, field)?;
         Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
     }
 
-    fn u64(&mut self, field: &'static str) -> Result<u64, DirectoryAssertionErrorV1> {
+    pub(crate) fn u64(&mut self, field: &'static str) -> Result<u64, DirectoryAssertionErrorV1> {
         let bytes = self.take(8, field)?;
         Ok(u64::from_le_bytes(
             bytes.try_into().expect("checked eight-byte slice"),
         ))
     }
 
-    fn fixed<const N: usize>(
+    pub(crate) fn fixed<const N: usize>(
         &mut self,
         field: &'static str,
     ) -> Result<[u8; N], DirectoryAssertionErrorV1> {
@@ -160,7 +160,7 @@ impl<'a> Decoder<'a> {
         Ok(bytes.try_into().expect("checked fixed-size slice"))
     }
 
-    fn string_u16(
+    pub(crate) fn string_u16(
         &mut self,
         field: &'static str,
         max: usize,
@@ -173,7 +173,7 @@ impl<'a> Decoder<'a> {
         String::from_utf8(bytes).map_err(|_| DirectoryAssertionErrorV1::InvalidUtf8(field))
     }
 
-    fn take(
+    pub(crate) fn take(
         &mut self,
         len: usize,
         field: &'static str,
@@ -233,14 +233,16 @@ impl DirectoryEndpointV1 {
         }
     }
 
-    fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), DirectoryAssertionErrorV1> {
+    pub(crate) fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), DirectoryAssertionErrorV1> {
         self.validate()?;
         out.push(self.transport as u8);
         put_bytes_u16(out, self.url.as_bytes());
         Ok(())
     }
 
-    fn decode_from(decoder: &mut Decoder<'_>) -> Result<Self, DirectoryAssertionErrorV1> {
+    pub(crate) fn decode_from(
+        decoder: &mut Decoder<'_>,
+    ) -> Result<Self, DirectoryAssertionErrorV1> {
         let value = Self {
             transport: DirectoryTransportV1::decode(decoder.u8("DirectoryEndpointV1.transport")?)?,
             url: decoder.string_u16("DirectoryEndpointV1.url", MAX_DIRECTORY_ENDPOINT_LEN_V1)?,

@@ -28,7 +28,8 @@
 
 use js_sys::Uint8Array;
 use pir_sdk::{
-    BucketRef, DatabaseCatalog, DatabaseInfo, DatabaseKind, QueryResult, SyncPlan, UtxoEntry,
+    BucketRef, DatabaseCatalog, DatabaseInfo, DatabaseKind, DbSchema, QueryResult, SyncPlan,
+    UtxoEntry,
 };
 use wasm_bindgen::prelude::*;
 
@@ -55,7 +56,9 @@ pub use directory::{directory_catalog_requests_v1, verify_directory_catalog_v1};
 /// Same-socket attestation and encrypted-frame bridge for the standalone
 /// browser OnionPIR/SEAL implementation.
 pub mod standalone_channel;
-pub use standalone_channel::WasmStandaloneSecureChannelV1;
+pub use standalone_channel::{
+    WasmAttestV3Verification, WasmStandaloneSecureChannelV1, WasmStandaloneSecureChannelV2,
+};
 
 /// Async PIR clients (`WasmDpfClient` / `WasmHarmonyClient` / `WasmOramClient`) wrapping the
 /// native `pir-sdk-client` structs. On wasm32 they use
@@ -349,6 +352,7 @@ impl WasmDatabaseCatalog {
             } else {
                 DatabaseKind::Delta { base_height }
             };
+            let schema = parse_db_schema(db_val).map_err(|e| JsError::new(&e))?;
 
             databases.push(DatabaseInfo {
                 db_id,
@@ -398,6 +402,7 @@ impl WasmDatabaseCatalog {
                     .and_then(|v| v.as_str())
                     .map(parse_hex_bytes)
                     .unwrap_or_default(),
+                schema,
             });
         }
 
@@ -437,6 +442,10 @@ fn database_info_to_json(db: &DatabaseInfo) -> serde_json::Value {
         "dpfNIndex": db.dpf_n_index,
         "dpfNChunk": db.dpf_n_chunk,
         "hasBucketMerkle": db.has_bucket_merkle,
+        "schemaVersion": db.schema_version(),
+        "scriptHashLength": db.script_hash_len(),
+        "tagSize": db.tag_size(),
+        "indexSlotSize": db.index_slot_size(),
         "indexMasterSeed": format!("0x{:016x}", db.index_master_seed),
         "chunkMasterSeed": format!("0x{:016x}", db.chunk_master_seed),
         // Chain anchor surfaced for the UI: the block hash + height the
@@ -448,6 +457,37 @@ fn database_info_to_json(db: &DatabaseInfo) -> serde_json::Value {
         "anchorKind": db.anchor_kind,
         "anchorHex": hex_encode(&db.anchor_bytes),
     })
+}
+
+/// DB schema of one catalog JSON entry. An absent `schemaVersion` is DB V2,
+/// as servers that predate DB V3 send. A present one must be the number 2 or
+/// 3, and any width sent with it must be that schema's.
+fn parse_db_schema(db: &serde_json::Value) -> Result<DbSchema, String> {
+    let schema = match db.get("schemaVersion").or_else(|| db.get("schema_version")) {
+        None => DbSchema::V2,
+        Some(value) => match value.as_u64() {
+            Some(2) => DbSchema::V2,
+            Some(3) => DbSchema::V3,
+            _ => return Err(format!("invalid schema version {value}")),
+        },
+    };
+    let widths = match schema {
+        DbSchema::V2 => [20, 8, 13],
+        DbSchema::V3 => [32, 16, 21],
+    };
+    for (field, expected) in ["scriptHashLength", "tagSize", "indexSlotSize"]
+        .into_iter()
+        .zip(widths)
+    {
+        if let Some(value) = db.get(field) {
+            if value.as_u64() != Some(expected) {
+                return Err(format!(
+                    "{field} {value} does not match DB schema {schema:?}"
+                ));
+            }
+        }
+    }
+    Ok(schema)
 }
 
 fn parse_tag_seed(v: Option<&serde_json::Value>) -> u64 {
@@ -537,6 +577,8 @@ impl WasmSyncPlan {
 /// # Arguments
 /// * `catalog` - Database catalog from server
 /// * `last_synced_height` - Last synced height (0 or undefined for fresh sync)
+/// * `schema_version` - DB schema of the script keys: 2 (HASH160, the
+///   default) or 3 (SHA-256). A plan never crosses schemas.
 ///
 /// # Returns
 /// A WasmSyncPlan with steps to execute.
@@ -544,8 +586,14 @@ impl WasmSyncPlan {
 pub fn compute_sync_plan(
     catalog: &WasmDatabaseCatalog,
     last_synced_height: Option<u32>,
+    schema_version: Option<u8>,
 ) -> Result<WasmSyncPlan, JsError> {
-    let plan = pir_sdk::compute_sync_plan(&catalog.inner, last_synced_height)
+    let schema = match schema_version.unwrap_or(2) {
+        2 => DbSchema::V2,
+        3 => DbSchema::V3,
+        other => return Err(JsError::new(&format!("unsupported DB schema {other}"))),
+    };
+    let plan = pir_sdk::compute_sync_plan_for_schema(&catalog.inner, schema, last_synced_height)
         .map_err(|e| JsError::new(&format!("sync plan error: {}", e)))?;
     Ok(WasmSyncPlan { inner: plan })
 }

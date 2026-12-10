@@ -15,6 +15,25 @@ fn anchor2() -> ChainAnchor {
 }
 
 #[test]
+fn db_v3_seed_domain_is_separated_and_stable() {
+    let a = anchor1();
+    let seed = derive_seed_32_v3(domain::INDEX_CUCKOO_MASTER, &a);
+    assert_eq!(
+        seed,
+        [
+            0xaa, 0xb3, 0xa5, 0x99, 0xad, 0xf3, 0x57, 0xe7, 0xb3, 0xe0, 0x5d, 0x3f, 0x0e, 0x58,
+            0x9f, 0x4b, 0x13, 0x6d, 0x2c, 0xb9, 0x02, 0x51, 0x82, 0xe6, 0xae, 0xa6, 0x26, 0x57,
+            0xa0, 0x14, 0x28, 0x34,
+        ]
+    );
+    assert_ne!(seed, derive_seed_32(domain::INDEX_CUCKOO_MASTER, &a));
+    assert_eq!(
+        SnapshotSeeds::derive_v3(&a).index_master,
+        0xe757f3ad99a5b3aa
+    );
+}
+
+#[test]
 fn derive_is_deterministic() {
     let a = anchor1();
     assert_eq!(

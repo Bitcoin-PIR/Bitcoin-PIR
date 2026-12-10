@@ -9,11 +9,22 @@ pub(crate) const RESP_HARMONY_HINTS: u8 = 0x41;
 pub(crate) const REQ_HARMONY_HINTS_V2: u8 = 0x44;
 /// V2: key preamble response variant.
 pub(crate) const RESP_HARMONY_HINTS_KEY: u8 = 0x44;
+/// V3: server generates an AES-256 PRP key. Request and preamble variant.
+pub(crate) const REQ_HARMONY_HINTS_V3: u8 = 0x47;
+pub(crate) const RESP_HARMONY_HINTS_KEY_V3: u8 = 0x47;
+pub(crate) const REQ_HARMONY_HINTS_V3_HALF: u8 = 0x48;
+/// On-demand 256-bit hint request (client sends 32-byte key).
+pub(crate) const REQ_HARMONY_HINTS_256: u8 = 0x49;
 pub(crate) const V2_HINT_POOL_UNAVAILABLE: &str = "V2 hint pool temporarily empty/unavailable";
+pub(crate) const V3_HINT_POOL_UNAVAILABLE: &str = "V3 hint pool temporarily empty/unavailable";
 #[cfg(not(test))]
 pub(crate) const V2_HALF_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 #[cfg(test)]
 pub(crate) const V2_HALF_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
+
+pub(crate) const fn prp_backend_is_256(backend: u8) -> bool {
+    matches!(backend, PRP_HMR12_256 | PRP_FASTPRP_256)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum V2HintFetchOutcome {
@@ -21,9 +32,22 @@ pub(crate) enum V2HintFetchOutcome {
     PoolUnavailable,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum V2KeyPreambleOutcome {
     Key { prp_backend: u8, prp_key: [u8; 16] },
+    PoolUnavailable,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum V3KeyPreambleOutcome {
+    Key { prp_backend: u8, prp_key: [u8; 32] },
+    PoolUnavailable,
+}
+
+pub(crate) enum PoolKeyPreambleOutcome {
+    Key { prp_backend: u8, prp_key: Vec<u8> },
     PoolUnavailable,
 }
 
@@ -45,11 +69,56 @@ pub(crate) fn v2_record_body<'a>(frame: &'a [u8], label: &str) -> PirResult<&'a 
     Ok(&frame[4..])
 }
 
+#[cfg(test)]
 pub(crate) fn parse_v2_key_preamble(
     frame: &[u8],
     expected_total_groups: u8,
     label: &str,
 ) -> PirResult<V2KeyPreambleOutcome> {
+    match parse_pool_key_preamble(frame, false, expected_total_groups, label)? {
+        PoolKeyPreambleOutcome::PoolUnavailable => Ok(V2KeyPreambleOutcome::PoolUnavailable),
+        PoolKeyPreambleOutcome::Key {
+            prp_backend,
+            prp_key,
+        } => {
+            let mut key = [0u8; 16];
+            key.copy_from_slice(&prp_key);
+            Ok(V2KeyPreambleOutcome::Key {
+                prp_backend,
+                prp_key: key,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_v3_key_preamble(
+    frame: &[u8],
+    expected_total_groups: u8,
+    label: &str,
+) -> PirResult<V3KeyPreambleOutcome> {
+    match parse_pool_key_preamble(frame, true, expected_total_groups, label)? {
+        PoolKeyPreambleOutcome::PoolUnavailable => Ok(V3KeyPreambleOutcome::PoolUnavailable),
+        PoolKeyPreambleOutcome::Key {
+            prp_backend,
+            prp_key,
+        } => {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&prp_key);
+            Ok(V3KeyPreambleOutcome::Key {
+                prp_backend,
+                prp_key: key,
+            })
+        }
+    }
+}
+
+pub(crate) fn parse_pool_key_preamble(
+    frame: &[u8],
+    is_v3: bool,
+    expected_total_groups: u8,
+    label: &str,
+) -> PirResult<PoolKeyPreambleOutcome> {
     let body = v2_record_body(frame, label)?;
     let first = body
         .first()
@@ -58,47 +127,99 @@ pub(crate) fn parse_v2_key_preamble(
     if first == RESP_ERROR {
         let reason =
             decode_error_response_message(body, label)?.expect("RESP_ERROR discriminator checked");
-        return if is_v2_hint_pool_unavailable_message(reason) {
-            Ok(V2KeyPreambleOutcome::PoolUnavailable)
+        return if is_pool_unavailable_message(reason, is_v3) {
+            Ok(PoolKeyPreambleOutcome::PoolUnavailable)
         } else {
             Err(PirError::ServerError(format!("{label}: {reason}")))
         };
     }
-    match first {
-        RESP_HARMONY_HINTS_KEY => {
-            // Exact layout: variant, backend, all-levels sentinel, total
-            // groups, and the 16-byte server-generated PRP key.
-            if body.len() != 20 {
-                return Err(PirError::Protocol(format!(
-                    "{}: key preamble has {} bytes, expected 20",
-                    label,
-                    body.len()
-                )));
-            }
-            if body[2] != 0xFF {
-                return Err(PirError::Protocol(format!(
-                    "{}: key preamble level is 0x{:02x}, expected 0xff",
-                    label, body[2]
-                )));
-            }
-            if body[3] != expected_total_groups {
-                return Err(PirError::Protocol(format!(
-                    "{}: key preamble declares {} groups, expected {}",
-                    label, body[3], expected_total_groups
-                )));
-            }
-            let mut prp_key = [0u8; 16];
-            prp_key.copy_from_slice(&body[4..20]);
-            Ok(V2KeyPreambleOutcome::Key {
-                prp_backend: body[1],
-                prp_key,
-            })
-        }
-        other => Err(PirError::Protocol(format!(
+    let (expected_opcode, expected_key_len) = if is_v3 {
+        (RESP_HARMONY_HINTS_KEY_V3, 32usize)
+    } else {
+        (RESP_HARMONY_HINTS_KEY, 16usize)
+    };
+    let expected_body_len = 4 + expected_key_len;
+    if first != expected_opcode {
+        return Err(PirError::Protocol(format!(
             "{}: expected key preamble (0x{:02x}), got 0x{:02x}",
-            label, RESP_HARMONY_HINTS_KEY, other,
-        ))),
+            label, expected_opcode, first,
+        )));
     }
+    if body.len() != expected_body_len {
+        return Err(PirError::Protocol(format!(
+            "{}: key preamble has {} bytes, expected {}",
+            label,
+            body.len(),
+            expected_body_len,
+        )));
+    }
+    let prp_backend = body[1];
+    if prp_backend_is_256(prp_backend) != is_v3 {
+        return Err(PirError::Protocol(format!(
+            "{}: key preamble backend {} disagrees with {} key length",
+            label, prp_backend, expected_key_len,
+        )));
+    }
+    if body[2] != 0xFF {
+        return Err(PirError::Protocol(format!(
+            "{}: key preamble level is 0x{:02x}, expected 0xff",
+            label, body[2]
+        )));
+    }
+    if body[3] != expected_total_groups {
+        return Err(PirError::Protocol(format!(
+            "{}: key preamble declares {} groups, expected {}",
+            label, body[3], expected_total_groups
+        )));
+    }
+    Ok(PoolKeyPreambleOutcome::Key {
+        prp_backend,
+        prp_key: body[4..4 + expected_key_len].to_vec(),
+    })
+}
+
+pub(crate) fn is_pool_unavailable_message(message: &str, is_v3: bool) -> bool {
+    if is_v3 {
+        message == V3_HINT_POOL_UNAVAILABLE
+    } else {
+        message == V2_HINT_POOL_UNAVAILABLE
+    }
+}
+
+pub(crate) fn encode_on_demand_hint_request(
+    master_prp_key: &[u8],
+    prp_backend: u8,
+    level: u8,
+    num_groups: u8,
+    db_id: u8,
+) -> PirResult<Vec<u8>> {
+    let is_256 = prp_backend_is_256(prp_backend);
+    let expected_len = if is_256 { 32 } else { 16 };
+    if master_prp_key.len() < expected_len {
+        return Err(PirError::InvalidState(format!(
+            "PRP backend {} requires at least {}-byte key, got {}",
+            prp_backend,
+            expected_len,
+            master_prp_key.len()
+        )));
+    }
+    let mut payload = Vec::with_capacity(expected_len + 1 + 1 + 1 + num_groups as usize + 1);
+    payload.extend_from_slice(&master_prp_key[..expected_len]);
+    payload.push(prp_backend);
+    payload.push(level);
+    payload.push(num_groups);
+    for g in 0..num_groups {
+        payload.push(g);
+    }
+    if db_id != 0 {
+        payload.push(db_id);
+    }
+    let opcode = if is_256 {
+        REQ_HARMONY_HINTS_256
+    } else {
+        REQ_HARMONY_HINTS
+    };
+    Ok(encode_request(opcode, &payload))
 }
 
 pub(crate) fn validate_v2_terminal(frame: &[u8], label: &str) -> PirResult<()> {
@@ -119,8 +240,9 @@ pub(crate) fn should_use_v2_hint_pool(use_v2_protocol: bool, db_id: u8) -> bool 
     use_v2_protocol && db_id == 0
 }
 
+#[cfg(test)]
 pub(crate) fn is_v2_hint_pool_unavailable_message(message: &str) -> bool {
-    message == V2_HINT_POOL_UNAVAILABLE
+    is_pool_unavailable_message(message, false)
 }
 
 /// V2 half-stream hint request — pairs with `REQ_HARMONY_HINTS_V2` but
@@ -406,25 +528,32 @@ pub(crate) fn bytes_to_u32_vec(data: &[u8]) -> PirResult<Vec<u32>> {
 // ─── PIR helpers ────────────────────────────────────────────────────────────
 
 /// Scan the XOR-recovered INDEX bin for an entry matching `expected_tag`.
-/// Returns `(start_chunk_id, num_chunks)` if found.
-pub(crate) fn find_entry_in_index_result(result: &[u8], expected_tag: u64) -> Option<(u32, u8)> {
+/// Returns `(start_chunk_id, num_chunks)` if found. A tag and a slot size of
+/// different schemas is an error, not "not found".
+pub(crate) fn find_entry_in_index_result(
+    result: &[u8],
+    expected_tag: &[u8],
+    slot_size: usize,
+) -> PirResult<Option<(u32, u8)>> {
+    if !matches!(expected_tag.len(), 8 | 16) || slot_size != expected_tag.len() + 5 {
+        return Err(PirError::InvalidState(format!(
+            "INDEX slot size {slot_size} does not match a {}-byte tag",
+            expected_tag.len()
+        )));
+    }
     for slot in 0..INDEX_SLOTS_PER_BIN {
-        let base = slot * INDEX_SLOT_SIZE;
-        if base + INDEX_SLOT_SIZE > result.len() {
+        let base = slot * slot_size;
+        if base + slot_size > result.len() {
             break;
         }
-        let slot_tag = u64::from_le_bytes(result[base..base + TAG_SIZE].try_into().unwrap());
-        if slot_tag == expected_tag {
-            let start_chunk_id = u32::from_le_bytes(
-                result[base + TAG_SIZE..base + TAG_SIZE + 4]
-                    .try_into()
-                    .unwrap(),
-            );
-            let num_chunks = result[base + TAG_SIZE + 4];
-            return Some((start_chunk_id, num_chunks));
+        if result[base..base + expected_tag.len()] == *expected_tag {
+            let start_at = base + expected_tag.len();
+            let start_chunk_id =
+                u32::from_le_bytes(result[start_at..start_at + 4].try_into().unwrap());
+            return Ok(Some((start_chunk_id, result[start_at + 4])));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Scan a CHUNK bin for the slot whose chunk_id matches `chunk_id`.

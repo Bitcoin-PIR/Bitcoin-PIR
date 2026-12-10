@@ -18,7 +18,11 @@ pub const REPORT_DATA_V2_DOMAIN: &[u8] =
     b"BitcoinPIR/attested-builder/build-evidence/report-data/v2\0";
 pub const EVIDENCE_VERSION_V1: u16 = 1;
 pub const EVIDENCE_VERSION_V2: u16 = 2;
+pub const EVIDENCE_VERSION_V3: u16 = 3;
 pub const PARAMS_HASH_V2_DOMAIN: &[u8] = b"BPIR_BUILD_PARAMS_V2\0";
+pub mod v3;
+pub use v3::BuildParamsV3;
+pub use v3::{EVIDENCE_V3_DOMAIN, PARAMS_HASH_V3_DOMAIN, REPORT_DATA_V3_DOMAIN};
 pub const MAX_STRING_LEN: usize = 4096;
 pub const MAX_MEASUREMENT_LEN: usize = 4096;
 pub const SEV_SNP_REPORT_DATA_OFFSET: usize = 0x50;
@@ -89,6 +93,26 @@ impl OnionQueryLayoutV2 {
         }
     }
 
+    pub fn v3(
+        total_packed_entries: u32,
+        index_bins_per_table: u32,
+        chunk_bins_per_table: u32,
+        entry_size: u32,
+    ) -> Self {
+        Self {
+            total_packed_entries,
+            index_bins_per_table,
+            chunk_bins_per_table,
+            entry_size,
+            index_slots_per_bin: (entry_size / 23) as u16,
+            index_slot_size: 23,
+            index_k: 75,
+            chunk_k: 80,
+            merkle_arity: (entry_size / 32) as u16,
+            merkle_hash_bytes: 32,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.total_packed_entries == 0
             || self.index_bins_per_table == 0
@@ -100,7 +124,7 @@ impl OnionQueryLayoutV2 {
         if self.index_k != 75 || self.chunk_k != 80 {
             return Err(DbAttestError::Malformed("unexpected Onion K"));
         }
-        if self.index_slot_size != 15
+        if !matches!(self.index_slot_size, 15 | 23)
             || self.index_slots_per_bin as u32 * self.index_slot_size as u32 > self.entry_size
             || self.index_slots_per_bin as u32 != self.entry_size / self.index_slot_size as u32
         {
@@ -242,7 +266,10 @@ impl BuildEvidence {
         }
 
         let mut out = Vec::with_capacity(512 + self.tee_image_measurement.len());
-        if self.version != EVIDENCE_VERSION_V1 && self.version != EVIDENCE_VERSION_V2 {
+        if !matches!(
+            self.version,
+            EVIDENCE_VERSION_V1 | EVIDENCE_VERSION_V2 | EVIDENCE_VERSION_V3
+        ) {
             return Err(DbAttestError::Message(format!(
                 "unsupported evidence version: {}",
                 self.version
@@ -280,11 +307,21 @@ impl BuildEvidence {
         put_arr(&mut out, &self.database_manifest_sha256);
         put_arr(&mut out, &self.all_artifacts_manifest_sha256);
         put_arr(&mut out, &self.server_db_manifest_sha256);
-        if self.version == EVIDENCE_VERSION_V2 {
+        if self.version >= EVIDENCE_VERSION_V2 {
             let layout = self
                 .onion_layout_v2
                 .ok_or(DbAttestError::Malformed("v2 evidence missing Onion layout"))?;
             layout.validate()?;
+            let expected_slot = if self.version == EVIDENCE_VERSION_V3 {
+                23
+            } else {
+                15
+            };
+            if layout.index_slot_size != expected_slot {
+                return Err(DbAttestError::Malformed(
+                    "evidence version does not match Onion INDEX slot size",
+                ));
+            }
             if self.evidence_mode == EvidenceMode::ReattestExisting
                 && (self.predecessor_evidence_sha256.is_none()
                     || self.predecessor_report_sha256.is_none())
@@ -321,7 +358,10 @@ impl BuildEvidence {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let cur = &mut &bytes[..];
         let version = take_u16(cur, "version")?;
-        if version != EVIDENCE_VERSION_V1 && version != EVIDENCE_VERSION_V2 {
+        if !matches!(
+            version,
+            EVIDENCE_VERSION_V1 | EVIDENCE_VERSION_V2 | EVIDENCE_VERSION_V3
+        ) {
             return Err(DbAttestError::Message(format!(
                 "unsupported evidence version: {version}"
             )));
@@ -364,7 +404,7 @@ impl BuildEvidence {
             predecessor_evidence_sha256,
             predecessor_report_sha256,
             onion_layout_v2,
-        ) = if version == EVIDENCE_VERSION_V2 {
+        ) = if version >= EVIDENCE_VERSION_V2 {
             let evidence_mode = match take_u8(cur, "evidence_mode")? {
                 0 => EvidenceMode::FullBuild,
                 1 => EvidenceMode::ReattestExisting,
@@ -395,12 +435,14 @@ impl BuildEvidence {
                     "reattest_existing evidence requires predecessor evidence and report digests",
                 ));
             }
-            let layout = OnionQueryLayoutV2::current(
-                take_u32(cur, "onion_total_packed_entries")?,
-                take_u32(cur, "onion_index_bins_per_table")?,
-                take_u32(cur, "onion_chunk_bins_per_table")?,
-                onion_entry_size,
-            );
+            let total_packed = take_u32(cur, "onion_total_packed_entries")?;
+            let index_bins = take_u32(cur, "onion_index_bins_per_table")?;
+            let chunk_bins = take_u32(cur, "onion_chunk_bins_per_table")?;
+            let layout = if version == EVIDENCE_VERSION_V3 {
+                OnionQueryLayoutV2::v3(total_packed, index_bins, chunk_bins, onion_entry_size)
+            } else {
+                OnionQueryLayoutV2::current(total_packed, index_bins, chunk_bins, onion_entry_size)
+            };
             layout.validate()?;
             (evidence_mode, predecessor, predecessor_report, Some(layout))
         } else {
@@ -579,6 +621,7 @@ pub fn evidence_digest(version: u16, evidence_bytes: &[u8]) -> Result<[u8; 32]> 
     h.update(match version {
         EVIDENCE_VERSION_V1 => EVIDENCE_V1_DOMAIN,
         EVIDENCE_VERSION_V2 => EVIDENCE_V2_DOMAIN,
+        EVIDENCE_VERSION_V3 => EVIDENCE_V3_DOMAIN,
         _ => {
             return Err(DbAttestError::Message(format!(
                 "unsupported evidence version: {version}"
@@ -595,6 +638,7 @@ pub fn report_data_for_evidence_bytes(version: u16, evidence_bytes: &[u8]) -> Re
     high.update(match version {
         EVIDENCE_VERSION_V1 => REPORT_DATA_V1_DOMAIN,
         EVIDENCE_VERSION_V2 => REPORT_DATA_V2_DOMAIN,
+        EVIDENCE_VERSION_V3 => REPORT_DATA_V3_DOMAIN,
         _ => {
             return Err(DbAttestError::Message(format!(
                 "unsupported evidence version: {version}"

@@ -21,6 +21,7 @@ fn proof_test_db(index_bins: u32, chunk_bins: u32, height: u32) -> DatabaseInfo 
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: pir_sdk::DbSchema::V2,
     }
 }
 
@@ -46,7 +47,13 @@ fn onion_info_response(index_bins: u32, chunk_bins: u32) -> Vec<u8> {
 }
 
 fn standard_catalog_response(db: &DatabaseInfo) -> Vec<u8> {
-    let mut payload = vec![RESP_DB_CATALOG, 1, db.db_id, 0, db.name.len() as u8];
+    let mut payload = vec![
+        crate::protocol::RESP_DB_CATALOG_V2,
+        1,
+        db.db_id,
+        0,
+        db.name.len() as u8,
+    ];
     payload.extend_from_slice(db.name.as_bytes());
     payload.extend_from_slice(&db.base_height().to_le_bytes());
     payload.extend_from_slice(&db.height.to_le_bytes());
@@ -285,6 +292,35 @@ async fn proof_verification_uses_standard_catalog_not_onion_query_geometry() {
     assert_eq!(selected_for_proof.index_bins, proof_db.index_bins);
     assert_eq!(selected_for_proof.chunk_bins, proof_db.chunk_bins);
     assert_ne!(selected_for_proof.index_bins, query_db.index_bins);
+}
+
+/// The Onion info JSON can deliver cuckoo seeds of its own. A typed proof is
+/// only installed when the seeds queries will use are the proof catalog's.
+#[test]
+fn typed_roots_require_the_proof_catalog_cuckoo_seeds() {
+    let proof_db = proof_test_db(10_273, 20_547, 948_454);
+    let tampered: [fn(&mut DatabaseInfo); 2] = [
+        |db| db.index_master_seed ^= 1,
+        |db| db.chunk_master_seed ^= 1,
+    ];
+    for tamper in tampered {
+        let mut client = OnionClient::new("wss://mock-onion");
+        seed_test_session_bindings(&mut client, &proof_db);
+        client.clear_verified_database_roots();
+        let mut query_db = proof_db.clone();
+        tamper(&mut query_db);
+        client.catalog = Some(DatabaseCatalog {
+            databases: vec![query_db],
+        });
+        let err = client
+            .install_verified_database_roots(proof_test_roots(proof_db.height))
+            .unwrap_err();
+        assert!(
+            matches!(err, PirError::VerificationFailed(ref m) if m.contains("geometry disagrees")),
+            "{err}"
+        );
+        assert!(client.verified_database_roots(0).is_none());
+    }
 }
 
 #[test]
@@ -628,7 +664,9 @@ fn test_scan_index_bin_hit() {
     entry[8..12].copy_from_slice(&7u32.to_le_bytes());
     entry[12..14].copy_from_slice(&100u16.to_le_bytes());
     entry[14] = 3;
-    let ir = scan_index_bin(&entry, 0x42, 1, 15).expect("should find");
+    let ir = scan_index_bin(&entry, 0x42, 1, 15)
+        .unwrap()
+        .expect("should find");
     assert_eq!(ir.entry_id, 7);
     assert_eq!(ir.byte_offset, 100);
     assert_eq!(ir.num_entries, 3);
@@ -642,7 +680,9 @@ fn test_scan_index_bin_whale_flag() {
     let mut entry = vec![0u8; 15];
     entry[0..8].copy_from_slice(&0x42u64.to_le_bytes());
     entry[14] = 0x40;
-    let ir = scan_index_bin(&entry, 0x42, 1, 15).expect("should find");
+    let ir = scan_index_bin(&entry, 0x42, 1, 15)
+        .unwrap()
+        .expect("should find");
     assert_eq!(ir.entry_id, 0);
     assert_eq!(ir.num_entries, 0);
 }
@@ -651,7 +691,27 @@ fn test_scan_index_bin_whale_flag() {
 #[test]
 fn test_scan_index_bin_miss() {
     let entry = vec![0u8; 15];
-    assert!(scan_index_bin(&entry, 0x42, 1, 15).is_none());
+    assert!(scan_index_bin(&entry, 0x42, 1, 15).unwrap().is_none());
+}
+
+#[cfg(feature = "onion")]
+#[test]
+fn test_scan_index_bin_v3_layout() {
+    let tag = [0x42u8; 16];
+    let mut entry = vec![0u8; 23];
+    entry[..16].copy_from_slice(&tag);
+    entry[16..20].copy_from_slice(&9u32.to_le_bytes());
+    entry[20..22].copy_from_slice(&5000u16.to_le_bytes());
+    entry[22] = 2;
+    let ir = scan_index_bin_with_layout(&entry, &tag, 1, 23)
+        .unwrap()
+        .expect("V3 hit");
+    assert_eq!(ir.entry_id, 9);
+    assert_eq!(ir.byte_offset, 5000);
+    assert_eq!(ir.num_entries, 2);
+    // A tag and a slot size of different schemas is an error, not a miss.
+    assert!(scan_index_bin_with_layout(&entry, &tag, 1, 15).is_err());
+    assert!(scan_index_bin_with_layout(&entry, &tag[..8], 1, 23).is_err());
 }
 
 /// The pre-chain-anchor CHUNK master seed.

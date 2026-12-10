@@ -29,7 +29,7 @@ fn found(raw: Vec<u8>) -> OramLookupItem {
     }
 }
 
-fn catalog(kind: DatabaseKind) -> DatabaseCatalog {
+pub(super) fn catalog(kind: DatabaseKind) -> DatabaseCatalog {
     DatabaseCatalog {
         databases: vec![DatabaseInfo {
             db_id: 1,
@@ -48,6 +48,7 @@ fn catalog(kind: DatabaseKind) -> DatabaseCatalog {
             chunk_master_seed: 2,
             anchor_kind: 0,
             anchor_bytes: Vec::new(),
+            schema: pir_sdk::DbSchema::V2,
         }],
     }
 }

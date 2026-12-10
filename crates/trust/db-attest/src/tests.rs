@@ -104,3 +104,179 @@ fn params_v2_matches_producer_golden_vector() {
         "da2d3ad06596a646c8a9c516a904d1d79d8fbb8df0591a8a8f3135283d88592c"
     );
 }
+
+#[test]
+fn db_v3_params_evidence_and_domains() {
+    let params = BuildParamsV3::current(
+        450_000,
+        900_000,
+        OnionQueryLayoutV2::v3(1_234_567, 10_452, 38_572, 7_680),
+    );
+    params.validate().unwrap();
+    assert_eq!(params.encode().len(), 100);
+    assert_eq!(params.onion.index_slots_per_bin, 333);
+    assert_eq!(params.onion.index_slot_size, 23);
+    assert_eq!(params.onion_index_record_bytes, 39);
+    let producer =
+        rootbundle::BuildParamsV3::current(450_000, 900_000, 7_680, 1_234_567, 10_452, 38_572);
+    assert_eq!(producer.encode(), params.encode());
+    assert_eq!(producer.params_hash(), params.params_hash());
+    let core_anchor = pir_core::seeds::ChainAnchor {
+        block_hash: [0xab; 32],
+        block_height: 850_000,
+    };
+    let rb_anchor = rootbundle::ChainAnchor {
+        block_hash: [0xab; 32],
+        height: 850_000,
+    };
+    assert_eq!(
+        rootbundle::derive_snapshot_seed_u64_v3("index/cuckoo/master", &rb_anchor),
+        pir_core::seeds::derive_seed_u64_v3("index/cuckoo/master", &core_anchor)
+    );
+    let core_delta = pir_core::seeds::DeltaAnchor {
+        from: core_anchor,
+        to: pir_core::seeds::ChainAnchor {
+            block_hash: [0xcd; 32],
+            block_height: 850_100,
+        },
+    };
+    let rb_delta = rootbundle::DeltaAnchor {
+        from: rb_anchor,
+        to: rootbundle::ChainAnchor {
+            block_hash: [0xcd; 32],
+            height: 850_100,
+        },
+    };
+    assert_eq!(
+        rootbundle::derive_delta_seed_u64_v3("chunk/cuckoo/master", &rb_delta),
+        pir_core::seeds::derive_seed_u64_v3("chunk/cuckoo/master", &core_delta)
+    );
+    assert_ne!(
+        params.params_hash(),
+        BuildParamsV2 {
+            index_bins_per_table: 450_000,
+            chunk_bins_per_table: 900_000,
+            onion: OnionQueryLayoutV2::current(1_234_567, 450_000, 900_000, 7_680),
+        }
+        .params_hash()
+    );
+
+    let mut evidence = sample_evidence();
+    evidence.version = EVIDENCE_VERSION_V3;
+    evidence.params_hash = params.params_hash();
+    evidence.onion_entry_size = 7_680;
+    evidence.onion_layout_v2 = Some(params.onion);
+    let encoded = evidence.encode().unwrap();
+    assert_eq!(BuildEvidence::decode(&encoded).unwrap(), evidence);
+    let expected_digest: [u8; 32] =
+        Sha256::digest([EVIDENCE_V3_DOMAIN, encoded.as_slice()].concat()).into();
+    assert_eq!(evidence_digest(3, &encoded).unwrap(), expected_digest);
+    assert_ne!(
+        evidence_digest(2, &encoded).unwrap(),
+        evidence_digest(3, &encoded).unwrap()
+    );
+
+    evidence.onion_layout_v2 = Some(OnionQueryLayoutV2::current(
+        1_234_567, 450_000, 900_000, 7_680,
+    ));
+    assert!(evidence.encode().is_err());
+}
+
+/// Shared with `vendor/rootbundle/tests/golden_vectors.rs` and
+/// `web/src/__tests__/oram-source-proof.test.ts`. DPF and Onion bin counts
+/// differ so the two pairs cannot be swapped unnoticed.
+#[test]
+fn db_v3_params_hash_matches_the_shared_golden_and_binds_every_dimension() {
+    for (entry_size, expected) in [
+        (
+            3_328,
+            "2ec5767f55baec207f21db23f8e76f5fbcc92989168b177af9aa1f7a9e17669f",
+        ),
+        (
+            7_680,
+            "5e50352b5779faa906655c77560247cab8fb33b914f92c7db41db0cf94f1e759",
+        ),
+    ] {
+        let params = BuildParamsV3::current(
+            565_684,
+            1_064_454,
+            OnionQueryLayoutV2::v3(964_962, 10_452, 38_572, entry_size),
+        );
+        params.validate().unwrap();
+        assert_eq!(hex::encode(params.params_hash()), expected);
+        assert_eq!(
+            rootbundle::BuildParamsV3::current(
+                565_684, 1_064_454, entry_size, 964_962, 10_452, 38_572
+            )
+            .params_hash(),
+            params.params_hash()
+        );
+
+        let mut changed = [params; 5];
+        changed[0].index_bins_per_table += 1;
+        changed[1].chunk_bins_per_table += 1;
+        changed[2].onion.total_packed_entries += 1;
+        changed[3].onion.index_bins_per_table += 1;
+        changed[4].onion.chunk_bins_per_table += 1;
+        for other in changed {
+            assert_ne!(other.params_hash(), params.params_hash());
+        }
+    }
+}
+
+/// The Onion trailer keeps the V2 slot order: CHUNK groups, bucket Merkle
+/// arity, Merkle hash size, CHUNK Merkle item pad. Only the record and slot
+/// sizes in front of them are DB V3 values.
+#[test]
+fn db_v3_params_keep_the_v2_onion_trailer_slots() {
+    let v2 = BuildParamsV2 {
+        index_bins_per_table: 565_684,
+        chunk_bins_per_table: 1_064_454,
+        onion: OnionQueryLayoutV2::current(964_962, 10_452, 38_572, 3_328),
+    }
+    .encode();
+    let v3 = BuildParamsV3::current(
+        565_684,
+        1_064_454,
+        OnionQueryLayoutV2::v3(964_962, 10_452, 38_572, 3_328),
+    )
+    .encode();
+    // V3 has two more u16 header fields, so its trailer starts 4 bytes later.
+    assert_eq!(v3[80..88], v2[76..84]);
+    assert_eq!(v3[82..84], 8u16.to_le_bytes());
+}
+
+#[test]
+fn onion_layout_supports_n4096_pq_entry_sizes_and_rejects_bad_merkle_arity() {
+    let baseline = BuildParamsV2 {
+        index_bins_per_table: 565_684,
+        chunk_bins_per_table: 1_064_454,
+        onion: OnionQueryLayoutV2::current(1_234_567, 612_345, 1_345_678, 3_328),
+    };
+
+    for (entry_size, expected_slots, expected_arity) in [
+        (4_608u32, 307u16, 144u16), // N=4096, K=1, PlainMod=10
+        (6_656u32, 443u16, 208u16), // N=4096, K=2, PlainMod=14
+        (7_680u32, 512u16, 240u16), // N=4096, K=2, PlainMod=16
+    ] {
+        let layout = OnionQueryLayoutV2::current(1_234_567, 450_000, 900_000, entry_size);
+        layout.validate().expect("valid N=4096 PQ layout");
+        assert_eq!(layout.index_slots_per_bin, expected_slots);
+        assert_eq!(layout.merkle_arity, expected_arity);
+
+        let params = BuildParamsV2 {
+            index_bins_per_table: 565_684,
+            chunk_bins_per_table: 1_064_454,
+            onion: layout.clone(),
+        };
+        assert_eq!(params.encode().len(), 96);
+        assert_ne!(params.params_hash(), baseline.params_hash());
+
+        let mut bad_arity = layout.clone();
+        bad_arity.merkle_arity = expected_arity - 1;
+        assert!(matches!(
+            bad_arity.validate(),
+            Err(DbAttestError::Malformed("invalid Onion Merkle geometry"))
+        ));
+    }
+}

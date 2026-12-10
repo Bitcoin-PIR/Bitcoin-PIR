@@ -2,7 +2,7 @@
 name = "pir-channel"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.78"
+rust-version = "1.85"
 authors = ["Bitcoin PIR contributors"]
 description = "End-to-end encrypted channel primitives for Bitcoin PIR: X25519 ECDH handshake derivation + ChaCha20-Poly1305 AEAD frame wrapping. Used by both pir-runtime-core (server) and pir-sdk-client (client) so cloudflared (or any other transport-layer intermediary) sees only ciphertext PIR frames."
 license = "MIT OR Apache-2.0"
@@ -26,6 +26,14 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 # secrets.
 hkdf = { version = "0.12", default-features = false }
 sha2 = { version = "0.10", default-features = false }
+# Post-quantum ML-KEM-768 (FIPS 203) in pure Rust (`no_std`, no unsafe code).
+ml-kem = { version = "0.3.3", default-features = false, features = ["alloc", "zeroize", "hazmat"] }
+zeroize = { version = "1", default-features = false, features = ["derive"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"], optional = true }
+getrandom = { version = "0.2", optional = true }
+
+[features]
+rustls-pq = ["dep:rustls", "dep:getrandom"]
 
 [dev-dependencies]
 # Tests need an RNG to mint ephemeral keys. The library itself is

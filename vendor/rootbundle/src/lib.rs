@@ -16,9 +16,13 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
+
+pub mod hybrid;
+pub mod v3;
 use std::fs;
 use std::io;
 use std::path::Path;
+pub use v3::BuildParamsV3;
 
 /// Domain-separation prefix for bundle signatures. Versioned: any change
 /// to the payload layout must bump both this tag and `PAYLOAD_VERSION`.
@@ -26,6 +30,7 @@ pub const SIGNING_DOMAIN: &[u8] = b"BitcoinPIR/attested-builder/root-bundle/v1\0
 pub const PARAMS_HASH_DOMAIN: &[u8] = b"BitcoinPIR/attested-builder/build-params/v1\0";
 pub const PARAMS_HASH_V2_DOMAIN: &[u8] = b"BPIR_BUILD_PARAMS_V2\0";
 pub const SEED_TAG_PREFIX_V1: &[u8] = b"BitcoinPIR/seed/v1/";
+pub const SEED_TAG_PREFIX_V2: &[u8] = b"BitcoinPIR/seed/v2/";
 
 /// Payload layout version (field of the payload itself).
 pub const PAYLOAD_VERSION: u16 = 1;
@@ -198,6 +203,32 @@ pub fn derive_delta_seed_u64(domain: &str, anchor: &DeltaAnchor) -> u64 {
     u64::from_le_bytes(bytes[..8].try_into().unwrap())
 }
 
+pub fn derive_snapshot_seed_u64_v3(domain: &str, anchor: &ChainAnchor) -> u64 {
+    u64::from_le_bytes(
+        tagged_seed_hash_with_prefix(domain, SEED_TAG_PREFIX_V2, |h| {
+            h.update(b"snapshot/");
+            h.update(anchor.height.to_le_bytes());
+            h.update(anchor.block_hash);
+        })[..8]
+            .try_into()
+            .unwrap(),
+    )
+}
+
+pub fn derive_delta_seed_u64_v3(domain: &str, anchor: &DeltaAnchor) -> u64 {
+    u64::from_le_bytes(
+        tagged_seed_hash_with_prefix(domain, SEED_TAG_PREFIX_V2, |h| {
+            h.update(b"delta/");
+            h.update(anchor.from.height.to_le_bytes());
+            h.update(anchor.from.block_hash);
+            h.update(anchor.to.height.to_le_bytes());
+            h.update(anchor.to.block_hash);
+        })[..8]
+            .try_into()
+            .unwrap(),
+    )
+}
+
 fn tagged_snapshot_seed_hash(domain: &str, anchor: &ChainAnchor) -> [u8; 32] {
     tagged_seed_hash(domain, |h| {
         h.update(b"snapshot/");
@@ -217,8 +248,16 @@ fn tagged_delta_seed_hash(domain: &str, anchor: &DeltaAnchor) -> [u8; 32] {
 }
 
 fn tagged_seed_hash(domain: &str, absorb: impl FnOnce(&mut Sha256)) -> [u8; 32] {
+    tagged_seed_hash_with_prefix(domain, SEED_TAG_PREFIX_V1, absorb)
+}
+
+fn tagged_seed_hash_with_prefix(
+    domain: &str,
+    prefix: &[u8],
+    absorb: impl FnOnce(&mut Sha256),
+) -> [u8; 32] {
     let mut tag_hasher = Sha256::new();
-    tag_hasher.update(SEED_TAG_PREFIX_V1);
+    tag_hasher.update(prefix);
     tag_hasher.update(domain.as_bytes());
     let tag_hash = tag_hasher.finalize();
 

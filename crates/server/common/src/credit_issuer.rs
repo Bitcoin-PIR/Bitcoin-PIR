@@ -520,13 +520,7 @@ fn decode_chunked(mut rest: &[u8]) -> Result<Vec<u8>, String> {
 
 fn tls_config() -> Arc<rustls::ClientConfig> {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("rustls default protocol versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Arc::new(config)
+    Arc::new(pir_channel::tls_pq::tls13_client_config(roots))
 }
 
 #[cfg(test)]

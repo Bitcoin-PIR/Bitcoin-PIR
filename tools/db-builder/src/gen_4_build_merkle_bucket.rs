@@ -15,7 +15,7 @@
 //!
 //! Usage: gen_4_build_merkle_bucket [--data-dir <dir>]
 
-mod merkle_bucket_builder;
+use build::merkle_bucket_builder;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

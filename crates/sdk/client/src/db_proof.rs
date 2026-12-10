@@ -1,15 +1,13 @@
 //! Client-side fetch and verification for attested-builder DB proof bundles.
 
-use crate::protocol::{
-    decode_catalog, encode_request, REQ_GET_DB_CATALOG, RESP_DB_CATALOG, RESP_ERROR,
-};
+use crate::protocol::{encode_request, request_catalog, RESP_ERROR};
 use crate::transport::PirTransport;
 use pir_db_attest::{
-    build_kind_label, display_hash_hex, hex32, BuildKind, BuildParamsV2,
+    build_kind_label, display_hash_hex, hex32, BuildKind, BuildParamsV2, BuildParamsV3,
     ChainAnchor as AttestedChainAnchor, OnionQueryLayoutV2, ProofBundle, ProofDirectory,
-    EVIDENCE_VERSION_V2,
+    EVIDENCE_VERSION_V1, EVIDENCE_VERSION_V2, EVIDENCE_VERSION_V3,
 };
-use pir_sdk::{DatabaseCatalog, DatabaseInfo, DatabaseKind, PirError, PirResult};
+use pir_sdk::{DatabaseCatalog, DatabaseInfo, DatabaseKind, DbSchema, PirError, PirResult};
 use sha2::{Digest, Sha256};
 
 pub const REQ_GET_DB_PROOF: u8 = 0x0a;
@@ -129,21 +127,7 @@ pub async fn fetch_database_proof_v2(
 pub async fn fetch_database_catalog(
     transport: &mut dyn PirTransport,
 ) -> PirResult<DatabaseCatalog> {
-    let request = encode_request(REQ_GET_DB_CATALOG, &[]);
-    let response = transport.roundtrip(&request).await?;
-    if response.is_empty() {
-        return Err(PirError::Decode("database catalog response empty".into()));
-    }
-    if response[0] == RESP_ERROR {
-        return Err(PirError::ServerError(decode_error_message(&response)));
-    }
-    if response[0] != RESP_DB_CATALOG {
-        return Err(PirError::UnexpectedResponse {
-            expected: "RESP_DB_CATALOG (0x02)",
-            actual: format!("0x{:02x}", response[0]),
-        });
-    }
-    decode_catalog(&response[1..])
+    request_catalog(transport, &mut Vec::new()).await
 }
 
 pub fn verify_database_proof(
@@ -270,26 +254,65 @@ fn verify_against_catalog_and_policy(
     if let Some(expected) = policy.expected_params_hash {
         expect_arr("params_hash", &expected, &evidence.params_hash)?;
     }
-    let onion_layout_v2 = if evidence.version == EVIDENCE_VERSION_V2 {
-        let layout = evidence.onion_layout_v2.ok_or_else(|| {
-            PirError::VerificationFailed("v2 evidence missing typed Onion layout".into())
-        })?;
-        layout
-            .validate()
-            .map_err(|e| PirError::VerificationFailed(format!("invalid v2 Onion layout: {e}")))?;
-        let params = BuildParamsV2 {
-            index_bins_per_table: evidence.index_bins_per_table,
-            chunk_bins_per_table: evidence.chunk_bins_per_table,
-            onion: layout,
-        };
-        expect_arr(
-            "params_hash_v2",
-            &params.params_hash(),
-            &evidence.params_hash,
-        )?;
-        Some(layout)
-    } else {
-        None
+    let onion_layout_v2 = match evidence.version {
+        EVIDENCE_VERSION_V1 => {
+            if db_info.schema != DbSchema::V2 {
+                return Err(PirError::VerificationFailed(
+                    "V1 evidence cannot prove a V3 database".into(),
+                ));
+            }
+            None
+        }
+        EVIDENCE_VERSION_V2 | EVIDENCE_VERSION_V3 => {
+            let layout = evidence.onion_layout_v2.ok_or_else(|| {
+                PirError::VerificationFailed("typed evidence missing Onion layout".into())
+            })?;
+            layout
+                .validate()
+                .map_err(|e| PirError::VerificationFailed(format!("invalid Onion layout: {e}")))?;
+            if evidence.version == EVIDENCE_VERSION_V2 {
+                if db_info.schema != DbSchema::V2 {
+                    return Err(PirError::VerificationFailed(
+                        "V2 evidence cannot prove a V3 database".into(),
+                    ));
+                }
+                let params = BuildParamsV2 {
+                    index_bins_per_table: evidence.index_bins_per_table,
+                    chunk_bins_per_table: evidence.chunk_bins_per_table,
+                    onion: layout,
+                };
+                expect_arr(
+                    "params_hash_v2",
+                    &params.params_hash(),
+                    &evidence.params_hash,
+                )?;
+            } else {
+                if db_info.schema != DbSchema::V3 {
+                    return Err(PirError::VerificationFailed(
+                        "V3 evidence cannot prove a V2 database".into(),
+                    ));
+                }
+                let params = BuildParamsV3::current(
+                    evidence.index_bins_per_table,
+                    evidence.chunk_bins_per_table,
+                    layout,
+                );
+                params.validate().map_err(|e| {
+                    PirError::VerificationFailed(format!("invalid V3 build params: {e}"))
+                })?;
+                expect_arr(
+                    "params_hash_v3",
+                    &params.params_hash(),
+                    &evidence.params_hash,
+                )?;
+            }
+            Some(layout)
+        }
+        version => {
+            return Err(PirError::VerificationFailed(format!(
+                "unsupported evidence version {version}"
+            )));
+        }
     };
     if !policy.allowed_builder_binary_sha256.is_empty()
         && !policy
@@ -487,14 +510,25 @@ fn verify_catalog_query_parameters(db_info: &DatabaseInfo) -> PirResult<()> {
         db_info.dpf_n_chunk as usize,
     )?;
 
+    // DB V3 seeds live in their own domain (`seed/v2`); the two are never
+    // interchangeable, so the catalog schema selects the derivation.
+    let v3 = db_info.schema == DbSchema::V3;
     let (expected_tag_seed, expected_index_seed, expected_chunk_seed) = match db_info.chain_anchor()
     {
         Some(HeaderAnchor::Snapshot(anchor)) => {
-            let seeds = SnapshotSeeds::derive(&anchor);
+            let seeds = if v3 {
+                SnapshotSeeds::derive_v3(&anchor)
+            } else {
+                SnapshotSeeds::derive(&anchor)
+            };
             (seeds.index_tag, seeds.index_master, seeds.chunk_master)
         }
         Some(HeaderAnchor::Delta(anchor)) => {
-            let seeds = DeltaSeeds::derive(&anchor);
+            let seeds = if v3 {
+                DeltaSeeds::derive_v3(&anchor)
+            } else {
+                DeltaSeeds::derive(&anchor)
+            };
             (seeds.index_tag, seeds.index_master, seeds.chunk_master)
         }
         None => {

@@ -67,7 +67,7 @@ libdpf = { git = "https://github.com/weikengchen/libdpf.git", rev = "8ceb5903ae3
 
 # Transport-independent HarmonyPIR remote client. Pin the exact upstream
 # commit until the matching `harmonypir` release is published.
-harmonypir = { git = "https://github.com/Bitcoin-PIR/harmonypir.git", rev = "97288656b9b8cc393de7a8bc4d30d769404c2f39", default-features = false }
+harmonypir = { git = "https://github.com/Bitcoin-PIR/harmonypir.git", rev = "06e4ba034b3c5f5ca617d28bf970bee947374bb6", default-features = false }
 
 # OnionPIR v2 FFI bindings — C++ BV-keyswitch FHE (SEAL-free). Pulled in only
 # under the `onion` feature because it requires a native toolchain (cmake +
@@ -132,12 +132,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros",
 # across Linux/macOS/Windows and in consumer apps that don't want a
 # native-tls dependency.
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
-# Explicit rustls dep to pin the `ring` crypto provider (rustls 0.23+
-# requires exactly one of `ring` / `aws-lc-rs`; `ring` is pure-Rust and
-# avoids the C toolchain dependency `aws-lc-rs` brings). The provider is
-# installed at `WsConnection::connect()` time via
-# `install_default_crypto_provider()`.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "0.26"
+pir-channel = { version = "0.1.0", path = "../../protocol/channel", features = ["rustls-pq"] }
+# Explicit rustls dep with `ring` + pure-Rust `X25519MLKEM768` via `pir-channel/rustls-pq`.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
 # Service-directory discovery (`directory` module): the codec verifies the
 # relay views; `serde_json` reads the NIP-01 message envelopes. Native-only
 # because the browser fetches the catalog in TypeScript and verifies it

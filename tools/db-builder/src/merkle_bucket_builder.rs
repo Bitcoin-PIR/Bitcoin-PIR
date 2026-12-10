@@ -14,6 +14,7 @@
 //! Group g's data starts at offset header + g × (num_rows × 256).
 
 use memmap2::Mmap;
+use pir_core::cuckoo::CuckooHeader;
 use pir_core::merkle::{self, Hash256, ZERO_HASH};
 use pir_core::params::*;
 use rayon::prelude::*;
@@ -40,13 +41,19 @@ pub fn build_bucket_merkle(data_dir: &str) {
     println!("Arity: {}", ARITY);
     println!();
 
-    // Load INDEX cuckoo table. Accept legacy + v2 (chain-anchored) magic —
-    // the per-bucket Merkle only needs bins_per_table; the anchor/seed live
-    // in the cuckoo header but aren't used here.
+    // Load INDEX cuckoo table. Accept legacy + chain-anchored magic. The
+    // header magic selects the DB schema and with it the INDEX slot width:
+    // DB V3 bins are 84 B (4 × 21), DB V2 bins 52 B (4 × 13).
     let index_path = Path::new(data_dir).join("batch_pir_cuckoo.bin");
     let index_mmap = mmap_file(&index_path);
     let index_header = pir_core::cuckoo::read_cuckoo_header_with_anchor(&index_mmap, &INDEX_PARAMS)
         .expect("INDEX cuckoo header parse");
+    let index_params = if index_header.schema_version == 3 {
+        INDEX_PARAMS_V3
+    } else {
+        INDEX_PARAMS
+    };
+    assert_table_len(&index_path, &index_mmap, &index_header, &index_params);
     let index_bins = index_header.bins_per_table;
     // Anchor-aware offset to the per-group tables (legacy header + anchor
     // length). Building leaves at the legacy params.header_size on a v2
@@ -54,7 +61,7 @@ pub fn build_bucket_merkle(data_dir: &str) {
     // disagree with the anchor-correct served bins and client Merkle
     // verification fails. Mirrors MappedSubTable::data_offset.
     let index_data_offset = index_header.header_size;
-    let index_bin_size = INDEX_PARAMS.bin_size();
+    let index_bin_size = index_params.bin_size();
     println!(
         "[INDEX] bins_per_table={}, bin_size={}B, K={}",
         index_bins, index_bin_size, INDEX_PARAMS.k
@@ -65,6 +72,11 @@ pub fn build_bucket_merkle(data_dir: &str) {
     let chunk_mmap = mmap_file(&chunk_path);
     let chunk_header = pir_core::cuckoo::read_cuckoo_header_with_anchor(&chunk_mmap, &CHUNK_PARAMS)
         .expect("CHUNK cuckoo header parse");
+    assert_eq!(
+        index_header.schema_version, chunk_header.schema_version,
+        "INDEX and CHUNK cuckoo tables are from different DB schemas"
+    );
+    assert_table_len(&chunk_path, &chunk_mmap, &chunk_header, &CHUNK_PARAMS);
     let chunk_bins = chunk_header.bins_per_table;
     let chunk_data_offset = chunk_header.header_size;
     let chunk_bin_size = CHUNK_PARAMS.bin_size();
@@ -461,6 +473,26 @@ fn write_one_tree_top(w: &mut impl Write, tree: &PerGroupTree, cache_from_level:
 }
 
 // ─── Utility ──────────────────────────────────────────────────────────────
+
+/// Refuse a chain-anchored table whose size disagrees with its header and
+/// the schema's bin width, instead of hashing misaligned bins. Mirrors
+/// `MappedSubTable::load`.
+fn assert_table_len(path: &Path, mmap: &[u8], header: &CuckooHeader, params: &TableParams) {
+    if header.anchor.is_none() {
+        return;
+    }
+    let expected = header.header_size + params.k * params.table_byte_size(header.bins_per_table);
+    assert_eq!(
+        mmap.len(),
+        expected,
+        "cuckoo table {} size {} != expected {} for DB schema V{} ({}-byte bins)",
+        path.display(),
+        mmap.len(),
+        expected,
+        header.schema_version,
+        params.bin_size(),
+    );
+}
 
 fn mmap_file(path: &Path) -> Mmap {
     let f = File::open(path).unwrap_or_else(|e| panic!("open {}: {}", path.display(), e));

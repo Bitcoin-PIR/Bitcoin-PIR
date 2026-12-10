@@ -131,9 +131,13 @@
           # 2026-12-01 re-pin: onionpir a25a994 → 3709a17 (client keys,
           # masks and noise now use an OS-seeded ChaCha20 CSPRNG). The NAR
           # serializer reproduced a25a994's hash before computing this one.
+          # 2026-12-10 re-pin: fastprp eaf1ee7 → 1a763c7 and harmonypir
+          # 9728865 → 06e4ba0 (AES-256 PRP modes). Hashes computed the same
+          # way, after the NAR serializer reproduced all four previous
+          # entries; not run through `nix build`.
           outputHashes = {
-            "fastprp-0.1.0"    = "sha256-GVTeA1yBdpOj0GHcKTqQZz+1+AvV+tBkvUewTnNSlAo=";
-            "harmonypir-0.1.0" = "sha256-f3IMAESCQf1iSBBgiztCImjL/QdkZjbxCiaKxyKI57Y=";
+            "fastprp-0.1.0"    = "sha256-AZkFFVk6DxcAZbhMmOZk7yUDwzNOveGx3OtCOiK2BdQ=";
+            "harmonypir-0.1.0" = "sha256-SVuKh163er21ABlps/P5W0zg0beNCf4x5FyAm2jzDt4=";
             "libdpf-0.1.0"     = "sha256-Hu4yEsxiNugk0dZe02Fz70DzOGKf9v52fhRgXtV8Vnw=";
             "onionpir-0.2.0"   = "sha256-EyiKudJoIr7Q0mAsOsrrLc2IxWQBtfLr2dtiodZ5/E4=";
           };

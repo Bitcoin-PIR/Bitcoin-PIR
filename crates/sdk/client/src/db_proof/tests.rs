@@ -1,6 +1,8 @@
 use super::*;
+use crate::protocol::{REQ_GET_DB_CATALOG_V2, RESP_DB_CATALOG_V2};
 use crate::transport::PirTransport;
 use async_trait::async_trait;
+use pir_core::cuckoo::HeaderAnchor;
 use pir_core::seeds::{ChainAnchor as CoreChainAnchor, DeltaAnchor, DeltaSeeds, SnapshotSeeds};
 use pir_db_attest::{ChainAnchor, RootBundlePayload};
 use pir_sdk::PirResult;
@@ -140,6 +142,7 @@ fn sample_bundle() -> (DatabaseProofBundle, DatabaseInfo) {
         chunk_master_seed: seeds.chunk_master,
         anchor_kind: 2,
         anchor_bytes: catalog_anchor.to_bytes().to_vec(),
+        schema: pir_sdk::DbSchema::V2,
     };
     (bundle, db_info)
 }
@@ -173,6 +176,94 @@ fn sample_bundle_v2() -> (DatabaseProofBundle, DatabaseInfo) {
     (bundle, db_info)
 }
 
+/// Re-encode `evidence` into `bundle` and re-bind the SEV-SNP REPORT_DATA.
+fn rebind_evidence(bundle: &mut DatabaseProofBundle, evidence: &pir_db_attest::BuildEvidence) {
+    bundle.build_evidence = evidence.encode().unwrap();
+    let report_data =
+        pir_db_attest::report_data_for_evidence_bytes(evidence.version, &bundle.build_evidence)
+            .unwrap();
+    bundle.sev_snp_report[pir_db_attest::SEV_SNP_REPORT_DATA_OFFSET
+        ..pir_db_attest::SEV_SNP_REPORT_DATA_OFFSET + pir_db_attest::SEV_SNP_REPORT_DATA_LEN]
+        .copy_from_slice(&report_data);
+}
+
+/// `(tag, index master, chunk master)` for `anchor` in the DB V2 (`seed/v1`)
+/// or DB V3 (`seed/v2`) domain.
+fn anchor_seeds(anchor: HeaderAnchor, v3: bool) -> (u64, u64, u64) {
+    match anchor {
+        HeaderAnchor::Snapshot(a) => {
+            let s = if v3 {
+                SnapshotSeeds::derive_v3(&a)
+            } else {
+                SnapshotSeeds::derive(&a)
+            };
+            (s.index_tag, s.index_master, s.chunk_master)
+        }
+        HeaderAnchor::Delta(a) => {
+            let s = if v3 {
+                DeltaSeeds::derive_v3(&a)
+            } else {
+                DeltaSeeds::derive(&a)
+            };
+            (s.index_tag, s.index_master, s.chunk_master)
+        }
+    }
+}
+
+fn with_seeds(db_info: &DatabaseInfo, v3: bool) -> DatabaseInfo {
+    let (tag_seed, index_master_seed, chunk_master_seed) =
+        anchor_seeds(db_info.chain_anchor().unwrap(), v3);
+    DatabaseInfo {
+        tag_seed,
+        index_master_seed,
+        chunk_master_seed,
+        ..db_info.clone()
+    }
+}
+
+/// A DB V3 proof for the delta of `sample_bundle`, or for a snapshot at its
+/// tip. The Onion bin counts differ from the DPF ones, as in any real build.
+fn sample_bundle_v3(snapshot: bool) -> (DatabaseProofBundle, DatabaseInfo) {
+    let (mut bundle, mut db_info) = sample_bundle();
+    let mut evidence = pir_db_attest::BuildEvidence::decode(&bundle.build_evidence).unwrap();
+    let mut payload = RootBundlePayload::decode(&bundle.root_bundle_payload).unwrap();
+    if snapshot {
+        let origin = ChainAnchor {
+            block_hash: [0u8; 32],
+            height: 0,
+        };
+        evidence.build_kind = BuildKind::Snapshot;
+        evidence.from_anchor = origin;
+        payload.build_kind = BuildKind::Snapshot;
+        payload.from_anchor = origin;
+        db_info.kind = DatabaseKind::Full;
+        db_info.anchor_kind = 1;
+        db_info.anchor_bytes = CoreChainAnchor {
+            block_hash: [4u8; 32],
+            block_height: 948_454,
+        }
+        .to_bytes()
+        .to_vec();
+    }
+    db_info.schema = DbSchema::V3;
+    let db_info = with_seeds(&db_info, true);
+
+    let layout = OnionQueryLayoutV2::v3(116_030, 965, 4_792, 3_328);
+    let params = BuildParamsV3::current(
+        evidence.index_bins_per_table,
+        evidence.chunk_bins_per_table,
+        layout,
+    );
+    payload.params_hash = params.params_hash();
+    bundle.root_bundle_payload = payload.encode().unwrap();
+    evidence.version = EVIDENCE_VERSION_V3;
+    evidence.onion_layout_v2 = Some(layout);
+    evidence.params_hash = params.params_hash();
+    evidence.root_bundle_payload_sha256 = sha256(&bundle.root_bundle_payload);
+    rebind_evidence(&mut bundle, &evidence);
+    (bundle, db_info)
+}
+
 fn encode_proof_response_version(
     bundle: &DatabaseProofBundle,
     version: u16,
@@ -197,7 +288,7 @@ fn encode_proof_response(bundle: &DatabaseProofBundle) -> Vec<u8> {
 }
 
 fn encode_catalog_response(db: &DatabaseInfo) -> Vec<u8> {
-    let mut response = vec![RESP_DB_CATALOG];
+    let mut response = vec![RESP_DB_CATALOG_V2];
     response.push(1); // num_dbs
     response.push(db.db_id);
     response.push(match db.kind {
@@ -353,7 +444,7 @@ async fn fetch_catalog_and_v2_proof_over_transport() {
     assert_eq!(verified.bucket_super_root, [7u8; 32]);
 
     assert_eq!(transport.requests.len(), 2);
-    assert_eq!(transport.requests[0][4], REQ_GET_DB_CATALOG);
+    assert_eq!(transport.requests[0][4], REQ_GET_DB_CATALOG_V2);
     assert_eq!(transport.requests[1][4], REQ_GET_DB_PROOF_V2);
     assert_eq!(transport.requests[1][5], 1);
 
@@ -511,4 +602,81 @@ fn verify_database_proof_rejects_catalog_anchor_hash_mismatch() {
     let err =
         verify_database_proof(&db_info, &bundle, &DatabaseProofPolicy::mainnet()).unwrap_err();
     assert!(err.to_string().contains("catalog_anchor mismatch"));
+}
+
+#[test]
+fn v3_proof_verifies_for_snapshot_and_delta() {
+    for snapshot in [true, false] {
+        let (bundle, db_info) = sample_bundle_v3(snapshot);
+        let verified =
+            verify_database_proof_v2(&db_info, &bundle, &DatabaseProofPolicy::mainnet()).unwrap();
+        let layout = verified.onion_layout_v2.unwrap();
+        assert_eq!(layout.index_slot_size, 23);
+        assert_eq!(layout.index_slots_per_bin, 144);
+        assert_eq!(
+            (layout.index_bins_per_table, layout.chunk_bins_per_table),
+            (965, 4_792)
+        );
+    }
+}
+
+/// `seed/v1` and `seed/v2` are separate domains: a catalog entry must carry
+/// the seeds of its own schema, for both anchor kinds.
+#[test]
+fn proof_rejects_catalog_seeds_from_the_other_schema_domain() {
+    let policy = DatabaseProofPolicy::mainnet();
+    for snapshot in [true, false] {
+        let (bundle, db_info) = sample_bundle_v3(snapshot);
+        let err =
+            verify_database_proof_v2(&with_seeds(&db_info, false), &bundle, &policy).unwrap_err();
+        assert!(err.to_string().contains("tag_seed mismatch"), "{err}");
+    }
+    let (bundle, db_info) = sample_bundle_v2();
+    let err = verify_database_proof_v2(&with_seeds(&db_info, true), &bundle, &policy).unwrap_err();
+    assert!(err.to_string().contains("tag_seed mismatch"), "{err}");
+}
+
+#[test]
+fn evidence_version_must_match_the_catalog_schema() {
+    let policy = DatabaseProofPolicy::mainnet();
+    // V3 evidence against the same database listed as V2 (with V2 seeds).
+    let (bundle, db_info) = sample_bundle_v3(false);
+    let mut as_v2 = with_seeds(&db_info, false);
+    as_v2.schema = DbSchema::V2;
+    let err = verify_database_proof_v2(&as_v2, &bundle, &policy).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("V3 evidence cannot prove a V2 database"),
+        "{err}"
+    );
+    // V2 evidence against the same database listed as V3 (with V3 seeds).
+    let (bundle, db_info) = sample_bundle_v2();
+    let mut as_v3 = with_seeds(&db_info, true);
+    as_v3.schema = DbSchema::V3;
+    let err = verify_database_proof_v2(&as_v3, &bundle, &policy).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("V2 evidence cannot prove a V3 database"),
+        "{err}"
+    );
+}
+
+/// The V3 params hash commits to the typed Onion layout, not to the DPF bin
+/// counts a second time: each Onion dimension is individually bound.
+#[test]
+fn v3_verifier_rejects_layout_not_committed_by_params_hash() {
+    let bump: [fn(&mut OnionQueryLayoutV2); 3] = [
+        |layout| layout.total_packed_entries += 1,
+        |layout| layout.index_bins_per_table += 1,
+        |layout| layout.chunk_bins_per_table += 1,
+    ];
+    for bump in bump {
+        let (mut bundle, db_info) = sample_bundle_v3(false);
+        let mut evidence = pir_db_attest::BuildEvidence::decode(&bundle.build_evidence).unwrap();
+        bump(evidence.onion_layout_v2.as_mut().unwrap());
+        rebind_evidence(&mut bundle, &evidence);
+        let err = verify_database_proof_v2(&db_info, &bundle, &DatabaseProofPolicy::mainnet())
+            .unwrap_err();
+        assert!(err.to_string().contains("params_hash_v3 mismatch"), "{err}");
+    }
 }

@@ -76,23 +76,34 @@ pub fn compute_dpf_n(bins_per_table: usize) -> u8 {
 
 // ─── Known configurations ───────────────────────────────────────────────────
 
-/// Size of a script hash (HASH160 output).
+/// Size of a DB V2 script hash (HASH160 output).
 pub const SCRIPT_HASH_SIZE: usize = 20;
+/// Size of a DB V3 script hash (SHA-256 output).
+pub const SCRIPT_HASH_V3_SIZE: usize = 32;
 
-/// Size of the fingerprint tag in INDEX slots.
+/// Size of a DB V2 fingerprint tag in INDEX slots.
 pub const TAG_SIZE: usize = 8;
+/// Size of a DB V3 keyed SHA-256 fingerprint tag in INDEX slots.
+pub const TAG_V3_SIZE: usize = 16;
 
 /// Size of one chunk of UTXO data.
 pub const CHUNK_SIZE: usize = 40;
 
-/// INDEX-level slot size: 8B tag + 4B start_chunk_id + 1B num_chunks.
+/// DB V2 INDEX slot: 8B tag + 4B start_chunk_id + 1B num_chunks.
 pub const INDEX_SLOT_SIZE: usize = TAG_SIZE + 4 + 1; // 13
+/// DB V3 INDEX slot: 16B tag + 4B start_chunk_id + 1B num_chunks.
+pub const INDEX_SLOT_V3_SIZE: usize = TAG_V3_SIZE + 4 + 1; // 21
 
 /// CHUNK-level slot size: 4B chunk_id + 40B data.
 pub const CHUNK_SLOT_SIZE: usize = 4 + CHUNK_SIZE; // 44
 
-/// Size of each record in the intermediate index file: 20B script_hash + 4B start_chunk_id + 1B num_chunks.
+/// DB V2 intermediate INDEX record: script hash + start chunk + chunk count.
 pub const INDEX_RECORD_SIZE: usize = SCRIPT_HASH_SIZE + 4 + 1; // 25
+/// DB V3 intermediate INDEX record.
+pub const INDEX_RECORD_V3_SIZE: usize = SCRIPT_HASH_V3_SIZE + 4 + 1; // 37
+/// OnionPIR INDEX slot (both schemas include a 2-byte entry offset).
+pub const ONION_INDEX_RECORD_V3_SIZE: usize = INDEX_RECORD_V3_SIZE + 2; // 39
+pub const ONION_INDEX_SLOT_V3_SIZE: usize = INDEX_SLOT_V3_SIZE + 2; // 23
 
 /// Standard INDEX-level parameters for the main UTXO database.
 ///
@@ -112,6 +123,12 @@ pub const INDEX_PARAMS: TableParams = TableParams {
     magic: 0xBA7C_C000_C000_0004,
     header_size: 40,
     has_tag_seed: true,
+};
+
+/// DB V3 INDEX-level parameters. All geometry except slot width is unchanged.
+pub const INDEX_PARAMS_V3: TableParams = TableParams {
+    slot_size: INDEX_SLOT_V3_SIZE,
+    ..INDEX_PARAMS
 };
 
 /// Standard CHUNK-level parameters for the main UTXO database.

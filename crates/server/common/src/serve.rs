@@ -30,6 +30,7 @@ pub fn is_query_bearing_variant(variant: u8) -> bool {
             | REQ_BUCKET_MERKLE_TREE_TOPS
             | REQ_HARMONY_BATCH_QUERY
             | REQ_ORAM_LOOKUP
+            | REQ_ORAM_LOOKUP_V2
             | REQ_REGISTER_KEYS
             | REQ_ONIONPIR_INDEX_QUERY
             | REQ_ONIONPIR_CHUNK_QUERY
@@ -358,7 +359,12 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                 // needed for clients to discover the server's capabilities.
                 if !front.serve_hints {
                     match variant {
-                        REQ_HARMONY_HINTS | REQ_HARMONY_HINTS_V2 | REQ_HARMONY_HINTS_V2_HALF => {
+                        REQ_HARMONY_HINTS
+                        | REQ_HARMONY_HINTS_V2
+                        | REQ_HARMONY_HINTS_V2_HALF
+                        | REQ_HARMONY_HINTS_V3
+                        | REQ_HARMONY_HINTS_V3_HALF
+                        | REQ_HARMONY_HINTS_256 => {
                             let resp = Response::Error(
                                 "server not configured to serve hints — start with --serve-hints (see deploy/systemd/*.service)".into(),
                             );
@@ -381,6 +387,7 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                 if front.oram_only
                     && is_query_bearing_variant(variant)
                     && variant != REQ_ORAM_LOOKUP
+                    && variant != REQ_ORAM_LOOKUP_V2
                 {
                     let resp = Response::Error("this server serves Direct ORAM only".into());
                     let _ = send_resp(&mut sink, channel_session.as_mut(), resp.encode()).await;

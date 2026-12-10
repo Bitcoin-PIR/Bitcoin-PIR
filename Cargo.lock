@@ -503,6 +503,7 @@ dependencies = [
  "hex",
  "k256",
  "pir-attest-verify",
+ "pir-channel",
  "pir-core",
  "pir-credit",
  "pir-db-attest",
@@ -705,6 +706,7 @@ dependencies = [
  "onionpir",
  "pir-core",
  "rayon",
+ "tempfile",
  "txoutset",
 ]
 
@@ -1861,7 +1863,7 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 [[package]]
 name = "fastprp"
 version = "0.1.0"
-source = "git+https://github.com/Bitcoin-PIR/fastprp.git?rev=eaf1ee787c051c1250329cbe645c157e085af6e2#eaf1ee787c051c1250329cbe645c157e085af6e2"
+source = "git+https://github.com/Bitcoin-PIR/fastprp.git?rev=1a763c7d5c17f01377c879a3faaae15835a86bc5#1a763c7d5c17f01377c879a3faaae15835a86bc5"
 dependencies = [
  "aes",
 ]
@@ -1918,6 +1920,17 @@ name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
+
+[[package]]
+name = "fips204"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a823e139c2d539b1b735d31cdce8b0b356671585eac3d54dec79d1d15052093b"
+dependencies = [
+ "rand_core 0.6.4",
+ "sha3 0.10.9",
+ "zeroize",
+]
 
 [[package]]
 name = "fixedbitset"
@@ -2477,7 +2490,7 @@ dependencies = [
 [[package]]
 name = "harmonypir"
 version = "0.1.0"
-source = "git+https://github.com/Bitcoin-PIR/harmonypir.git?rev=97288656b9b8cc393de7a8bc4d30d769404c2f39#97288656b9b8cc393de7a8bc4d30d769404c2f39"
+source = "git+https://github.com/Bitcoin-PIR/harmonypir.git?rev=06e4ba034b3c5f5ca617d28bf970bee947374bb6#06e4ba034b3c5f5ca617d28bf970bee947374bb6"
 dependencies = [
  "aes",
  "bincode",
@@ -2652,7 +2665,9 @@ version = "0.4.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3944cf8cf766b40e2a1a333ee5e9b563f854d5fa49d6a8ca2764e97c6eddb214"
 dependencies = [
+ "ctutils",
  "typenum",
+ "zeroize",
 ]
 
 [[package]]
@@ -3317,6 +3332,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "keccak"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
+dependencies = [
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "keccak"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+]
+
+[[package]]
+name = "kem"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd"
+dependencies = [
+ "crypto-common 0.2.2",
+ "rand_core 0.10.1",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3589,6 +3633,34 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ml-kem"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db23cb70644d33429056b818d723b97a1c4f830086d8240a6650c6e87331f7f1"
+dependencies = [
+ "hybrid-array",
+ "kem",
+ "module-lattice",
+ "pkcs8 0.11.0",
+ "rand_core 0.10.1",
+ "sha3 0.12.0",
+ "shake",
+ "zeroize",
+]
+
+[[package]]
+name = "module-lattice"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd2d44726fa99101900dbaee1ee3821fecffe3eac435ac75ffa18be3a538e8aa"
+dependencies = [
+ "ctutils",
+ "hybrid-array",
+ "num-traits",
+ "zeroize",
 ]
 
 [[package]]
@@ -4553,10 +4625,14 @@ name = "pir-channel"
 version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
+ "getrandom 0.2.17",
  "hkdf",
+ "ml-kem",
  "rand_core 0.6.4",
+ "rustls",
  "sha2 0.10.9",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -4579,6 +4655,7 @@ name = "pir-db-attest"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "pir-core",
  "rootbundle",
  "sha2 0.10.9",
  "thiserror 1.0.69",
@@ -4590,12 +4667,14 @@ version = "0.1.0"
 dependencies = [
  "bitcoin",
  "ed25519-dalek 2.2.0",
+ "fips204",
  "futures",
  "getrandom 0.2.17",
  "k256",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "zeroize",
 ]
 
 [[package]]
@@ -4603,6 +4682,8 @@ name = "pir-identity"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek 2.2.0",
+ "fips204",
+ "zeroize",
 ]
 
 [[package]]
@@ -4624,6 +4705,7 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -4680,6 +4762,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webpki-roots 0.26.11",
  "x25519-dalek",
  "zeroize",
 ]
@@ -4720,6 +4803,7 @@ dependencies = [
  "hex",
  "libc",
  "libdpf",
+ "pir-channel",
  "pir-core",
  "pir-credit",
  "pir-identity",
@@ -5311,8 +5395,10 @@ name = "rootbundle"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek 2.2.0",
+ "fips204",
  "hex",
  "sha2 0.10.9",
+ "zeroize",
 ]
 
 [[package]]
@@ -5960,6 +6046,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha3"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
+dependencies = [
+ "digest 0.10.7",
+ "keccak 0.1.6",
+ "zeroize",
+]
+
+[[package]]
+name = "sha3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
+dependencies = [
+ "digest 0.11.3",
+ "keccak 0.2.2",
+ "sponge-cursor",
+]
+
+[[package]]
+name = "shake"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
+dependencies = [
+ "digest 0.11.3",
+ "keccak 0.2.2",
+ "sponge-cursor",
+]
+
+[[package]]
 name = "sharded-slab"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6170,6 +6289,12 @@ dependencies = [
  "base64ct",
  "der 0.8.3",
 ]
+
+[[package]]
+name = "sponge-cursor"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "stable_deref_trait"

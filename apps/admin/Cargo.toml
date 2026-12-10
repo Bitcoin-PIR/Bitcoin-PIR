@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 pir-core = { path = "../../crates/protocol/core" }
+pir-channel = { path = "../../crates/protocol/channel", features = ["rustls-pq"] }
 pir-sdk-client = { path = "../../crates/sdk/client" }
 pir-identity = { path = "../../crates/trust/identity" }
 pir-attest-verify = { path = "../../crates/trust/attest-verify" }
@@ -25,7 +26,7 @@ clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "time"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 ed25519-dalek = "2"

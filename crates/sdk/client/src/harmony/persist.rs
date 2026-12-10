@@ -33,8 +33,7 @@ impl HarmonyClient {
             .get(db_id)
             .ok_or(PirError::DatabaseNotFound(db_id))?;
 
-        let key =
-            hint_cache::CacheKey::from_db_info(self.master_prp_key, self.prp_backend, db_info);
+        let key = self.cache_key_for(db_info);
         let mut bundle = hint_cache::HintBundle::new();
 
         for (&gid, group) in &self.index_groups {
@@ -83,9 +82,7 @@ impl HarmonyClient {
     /// [`ensure_sibling_groups_ready`](Self::ensure_sibling_groups_ready)
     /// will fetch them from the server.
     pub fn load_hints_bytes(&mut self, bytes: &[u8], db_info: &DatabaseInfo) -> PirResult<()> {
-        let expected_fp =
-            hint_cache::CacheKey::from_db_info(self.master_prp_key, self.prp_backend, db_info)
-                .fingerprint();
+        let expected_fp = self.cache_key_for(db_info).fingerprint();
         let decoded = hint_cache::decode_hints(bytes, Some(&expected_fp))?;
         self.load_bundle_into_groups(&decoded.bundle, db_info)?;
         Ok(())
@@ -128,27 +125,21 @@ impl HarmonyClient {
         self.loaded_db_id = None;
         self.sibling_hints_loaded = None;
 
+        let active_key = self.active_master_prp_key().to_vec();
+
         for (&gid, bytes) in &bundle.main_index {
-            let group =
-                HarmonyGroup::deserialize_legacy_state(bytes, &self.master_prp_key, gid as u32)
-                    .map_err(|e| {
-                        PirError::BackendState(format!(
-                            "deserialize main INDEX group {}: {:?}",
-                            gid, e
-                        ))
-                    })?;
+            let group = HarmonyGroup::deserialize_legacy_state(bytes, &active_key, gid as u32)
+                .map_err(|e| {
+                    PirError::BackendState(format!("deserialize main INDEX group {}: {:?}", gid, e))
+                })?;
             self.index_groups.insert(gid, group);
         }
         for (&gid, bytes) in &bundle.main_chunk {
             let group_id = (k_index + gid as usize) as u32;
-            let group =
-                HarmonyGroup::deserialize_legacy_state(bytes, &self.master_prp_key, group_id)
-                    .map_err(|e| {
-                        PirError::BackendState(format!(
-                            "deserialize main CHUNK group {}: {:?}",
-                            gid, e
-                        ))
-                    })?;
+            let group = HarmonyGroup::deserialize_legacy_state(bytes, &active_key, group_id)
+                .map_err(|e| {
+                    PirError::BackendState(format!("deserialize main CHUNK group {}: {:?}", gid, e))
+                })?;
             self.chunk_groups.insert(gid, group);
         }
 
@@ -163,14 +154,10 @@ impl HarmonyClient {
             let sl = level as usize;
             let g = gid as usize;
             let group_id = ((k_index + k_chunk) + sl * k_index + g) as u32;
-            let group =
-                HarmonyGroup::deserialize_legacy_state(bytes, &self.master_prp_key, group_id)
-                    .map_err(|e| {
-                        PirError::BackendState(format!(
-                            "deserialize INDEX sib L{} g{}: {:?}",
-                            sl, g, e
-                        ))
-                    })?;
+            let group = HarmonyGroup::deserialize_legacy_state(bytes, &active_key, group_id)
+                .map_err(|e| {
+                    PirError::BackendState(format!("deserialize INDEX sib L{} g{}: {:?}", sl, g, e))
+                })?;
             self.index_sib_groups.insert((sl, gid), group);
         }
         for (&(level, gid), bytes) in &bundle.chunk_sib {
@@ -178,14 +165,10 @@ impl HarmonyClient {
             let g = gid as usize;
             let group_id =
                 ((k_index + k_chunk) + index_sib_levels * k_index + sl * k_chunk + g) as u32;
-            let group =
-                HarmonyGroup::deserialize_legacy_state(bytes, &self.master_prp_key, group_id)
-                    .map_err(|e| {
-                        PirError::BackendState(format!(
-                            "deserialize CHUNK sib L{} g{}: {:?}",
-                            sl, g, e
-                        ))
-                    })?;
+            let group = HarmonyGroup::deserialize_legacy_state(bytes, &active_key, group_id)
+                .map_err(|e| {
+                    PirError::BackendState(format!("deserialize CHUNK sib L{} g{}: {:?}", sl, g, e))
+                })?;
             self.chunk_sib_groups.insert((sl, gid), group);
         }
 

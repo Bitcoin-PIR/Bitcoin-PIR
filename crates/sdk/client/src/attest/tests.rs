@@ -388,3 +388,65 @@ async fn bound_nonce_matches_against_honest_server() {
         .unwrap();
     assert_eq!(v.sev_status, SevStatus::ReportDataMatch);
 }
+
+#[tokio::test]
+async fn attest_v3_roundtrip_and_tamper_detection() {
+    let x_seed = [0x12u8; 32];
+    let kem_seed = [0x34u8; 64];
+    let random_32 = [0x56u8; 32];
+    let nonce = bound_nonce_v2_for(x_seed, kem_seed, random_32);
+
+    let manifest_roots = vec![[0x78u8; 32]];
+    let binary_sha256 = [0x9au8; 32];
+    let server_static_pub = [0xbcu8; 32];
+    let server_static_kem_ek = Box::new([0xdeu8; MLKEM768_EK_LEN]);
+    let git_rev = "v3-pq".to_string();
+
+    let preimage = build_report_data_v3(
+        nonce,
+        &manifest_roots,
+        binary_sha256,
+        server_static_pub,
+        &server_static_kem_ek,
+        &git_rev,
+    );
+    let mut sev_blob = vec![0u8; 1184];
+    sev_blob[SEV_SNP_REPORT_DATA_OFFSET..SEV_SNP_REPORT_DATA_OFFSET + 64]
+        .copy_from_slice(&preimage);
+
+    let mut payload = vec![RESP_ATTEST_V3];
+    payload.extend_from_slice(&(sev_blob.len() as u32).to_le_bytes());
+    payload.extend_from_slice(&sev_blob);
+    payload.push(manifest_roots.len() as u8);
+    payload.extend_from_slice(&manifest_roots[0]);
+    payload.extend_from_slice(&binary_sha256);
+    payload.extend_from_slice(&server_static_pub);
+    payload.extend_from_slice(&*server_static_kem_ek);
+    payload.extend_from_slice(&(git_rev.len() as u16).to_le_bytes());
+    payload.extend_from_slice(git_rev.as_bytes());
+    for _ in 0..3 {
+        payload.extend_from_slice(&0u32.to_le_bytes());
+    }
+
+    let mut mock = MockTransport {
+        reply: payload.clone(),
+        last_request: Mutex::new(Vec::new()),
+    };
+    let v = attest_v3_with_eph_binding(&mut mock, x_seed, kem_seed, random_32)
+        .await
+        .unwrap();
+    assert_eq!(v.sev_status, SevStatus::ReportDataMatch);
+    assert_eq!(*v.response.server_static_kem_ek, *server_static_kem_ek);
+
+    // Flipping a byte in server_static_kem_ek breaks REPORT_DATA binding.
+    let kem_offset = 1 + 4 + sev_blob.len() + 1 + 32 + 32 + 32;
+    payload[kem_offset] ^= 0xff;
+    let mut bad_mock = MockTransport {
+        reply: payload,
+        last_request: Mutex::new(Vec::new()),
+    };
+    let bad = attest_v3_with_eph_binding(&mut bad_mock, x_seed, kem_seed, random_32)
+        .await
+        .unwrap();
+    assert_eq!(bad.sev_status, SevStatus::ReportDataMismatch);
+}

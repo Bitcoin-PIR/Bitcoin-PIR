@@ -17,10 +17,14 @@
 //!
 //! With `--data-dir <D>`, reads `<D>/onion_packed_entries.bin` and writes
 //! all outputs under `<D>/`. Use this for delta DB builds.
+//!
+//! `--schema-v3` builds for DB V3: the CHUNK cuckoo seed comes from the
+//! `seed/v2` domain and the header carries the V3 magic. Requires an anchor.
 
+use build::onion_schema;
 use memmap2::Mmap;
 use onionpir::{self, Client as PirClient, Server as PirServer};
-use pir_core::cuckoo::{HeaderAnchor, ANCHOR_MAGIC_DELTA_XOR, ANCHOR_MAGIC_SNAPSHOT_XOR};
+use pir_core::cuckoo::HeaderAnchor;
 use pir_core::seeds::{CHAIN_ANCHOR_BYTES, DELTA_ANCHOR_BYTES};
 use std::env;
 use std::fs::File;
@@ -45,6 +49,8 @@ struct ResolvedPaths {
     /// If `--anchor <path>` is passed, that wins; otherwise we look for
     /// `<data_dir>/chain_anchor.bin` or `<data_dir>/delta_anchor.bin`.
     anchor_file: Option<PathBuf>,
+    /// `--schema-v3`: DB V3 seed domain and header magic.
+    schema_v3: bool,
 }
 
 /// Resolve input/output paths from `--data-dir <D>` and optional `--anchor <path>`.
@@ -52,6 +58,7 @@ fn resolve_paths() -> ResolvedPaths {
     let args: Vec<String> = env::args().collect();
     let mut data_dir: Option<String> = None;
     let mut anchor_file: Option<PathBuf> = None;
+    let mut schema_v3 = false;
     let mut i = 1;
     while i < args.len() {
         if args[i] == "--data-dir" {
@@ -64,6 +71,8 @@ fn resolve_paths() -> ResolvedPaths {
                 anchor_file = Some(PathBuf::from(v));
                 i += 1;
             }
+        } else if args[i] == "--schema-v3" {
+            schema_v3 = true;
         }
         i += 1;
     }
@@ -85,6 +94,7 @@ fn resolve_paths() -> ResolvedPaths {
             cuckoo_file: format!("{}/onion_chunk_cuckoo.bin", d),
             bin_hashes_file: format!("{}/onion_data_bin_hashes.bin", d),
             anchor_file,
+            schema_v3,
         },
         None => ResolvedPaths {
             packed_file: DEFAULT_PACKED_FILE.to_string(),
@@ -92,6 +102,7 @@ fn resolve_paths() -> ResolvedPaths {
             cuckoo_file: DEFAULT_CUCKOO_FILE.to_string(),
             bin_hashes_file: DEFAULT_BIN_HASHES_FILE.to_string(),
             anchor_file,
+            schema_v3,
         },
     }
 }
@@ -126,7 +137,7 @@ fn chunk_anchor() -> Option<&'static HeaderAnchor> {
 
 /// Initialise CHUNK_MASTER_SEED_CELL + CHUNK_ANCHOR_CELL from the anchor
 /// file or fall back to legacy (no anchor, legacy magic).
-fn init_chunk_master_seed(anchor: Option<&PathBuf>) {
+fn init_chunk_master_seed(anchor: Option<&PathBuf>, schema_v3: bool) {
     let (seed, header_anchor) = match anchor {
         Some(path) => {
             let bytes = std::fs::read(path).unwrap_or_else(|e| {
@@ -139,27 +150,27 @@ fn init_chunk_master_seed(anchor: Option<&PathBuf>) {
                         eprintln!("error: bad ChainAnchor {}: {}", path.display(), e);
                         std::process::exit(1);
                     });
-                    let s = pir_core::seeds::SnapshotSeeds::derive(&a);
                     println!(
                         "Anchor: {} (snapshot, height={})",
                         path.display(),
                         a.block_height
                     );
-                    (s.chunk_master, Some(HeaderAnchor::Snapshot(a)))
+                    let a = HeaderAnchor::Snapshot(a);
+                    (onion_schema::chunk_master_seed(&a, schema_v3), Some(a))
                 }
                 DELTA_ANCHOR_BYTES => {
                     let a = pir_core::seeds::DeltaAnchor::from_bytes(&bytes).unwrap_or_else(|e| {
                         eprintln!("error: bad DeltaAnchor {}: {}", path.display(), e);
                         std::process::exit(1);
                     });
-                    let s = pir_core::seeds::DeltaSeeds::derive(&a);
                     println!(
                         "Anchor: {} (delta, {}→{})",
                         path.display(),
                         a.from.block_height,
                         a.to.block_height
                     );
-                    (s.chunk_master, Some(HeaderAnchor::Delta(a)))
+                    let a = HeaderAnchor::Delta(a);
+                    (onion_schema::chunk_master_seed(&a, schema_v3), Some(a))
                 }
                 n => {
                     eprintln!(
@@ -174,6 +185,10 @@ fn init_chunk_master_seed(anchor: Option<&PathBuf>) {
             }
         }
         None => {
+            if schema_v3 {
+                eprintln!("error: --schema-v3 requires an anchor to select V3 magic and seeds");
+                std::process::exit(2);
+            }
             eprintln!("WARNING: no --anchor supplied; using LEGACY hardcoded CHUNK_MASTER_SEED.");
             eprintln!("         Output is NOT reproducible against peers without coordination.");
             (LEGACY_CHUNK_MASTER_SEED, None)
@@ -185,17 +200,6 @@ fn init_chunk_master_seed(anchor: Option<&PathBuf>) {
     CHUNK_ANCHOR_CELL
         .set(header_anchor)
         .expect("init_chunk_master_seed called twice");
-}
-
-/// Compute the on-disk magic for the OnionPIR chunk cuckoo file, given
-/// the loaded anchor. Uses the same XOR scheme as pir-core::cuckoo so
-/// the discriminator is shared across all v2 file formats.
-fn onion_chunk_magic_with_anchor(legacy_magic: u64, anchor: Option<&HeaderAnchor>) -> u64 {
-    match anchor {
-        None => legacy_magic,
-        Some(HeaderAnchor::Snapshot(_)) => legacy_magic ^ ANCHOR_MAGIC_SNAPSHOT_XOR,
-        Some(HeaderAnchor::Delta(_)) => legacy_magic ^ ANCHOR_MAGIC_DELTA_XOR,
-    }
 }
 
 // OnionPIRv2 port (commit 5b): the on-disk packed entry size is now
@@ -370,7 +374,7 @@ fn main() {
 
     // Initialise chain-derived seeds BEFORE any cuckoo work. Falls back
     // to LEGACY_CHUNK_MASTER_SEED with a warning if no anchor is found.
-    init_chunk_master_seed(paths.anchor_file.as_ref());
+    init_chunk_master_seed(paths.anchor_file.as_ref(), paths.schema_v3);
 
     println!("Paths:");
     println!("  Input packed:    {}", packed_file_path);
@@ -387,6 +391,12 @@ fn main() {
     // packing size). The pre-port hardcoded `PACKED_ENTRY_SIZE = 3840`
     // is gone.
     let packed_entry_size = onion_entry_size();
+    // The packed entries carry no script keys; the Onion INDEX records
+    // written next to them by the same stage do, and are marked.
+    build::schema_marker::require_or_exit(
+        std::path::Path::new(&packed_file_path).with_file_name("onion_index.bin"),
+        paths.schema_v3,
+    );
     println!("[1] Memory-mapping packed entries: {}", packed_file_path);
     let packed_file = File::open(&packed_file_path).expect("open packed entries file");
     let packed_mmap = unsafe { Mmap::map(&packed_file) }.expect("mmap packed entries");
@@ -634,7 +644,7 @@ fn main() {
         // Without --anchor, emits byte-identical legacy format.
         const ONION_CHUNK_MAGIC: u64 = 0xBA7C_0010_0000_0001;
         let anchor = chunk_anchor();
-        let magic = onion_chunk_magic_with_anchor(ONION_CHUNK_MAGIC, anchor);
+        let magic = onion_schema::anchored_magic(ONION_CHUNK_MAGIC, anchor, paths.schema_v3);
         writer.write_all(&magic.to_le_bytes()).unwrap();
         writer.write_all(&(K_CHUNK as u32).to_le_bytes()).unwrap();
         writer

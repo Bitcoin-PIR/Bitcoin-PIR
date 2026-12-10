@@ -29,7 +29,8 @@ pub mod types;
 
 // Re-export main types at crate root
 pub use client::{
-    ConnectionState, NoProgress, PirClient, PrintProgress, StateListener, SyncProgress,
+    ConnectionState, DualSchemaPirClient, NoProgress, PirClient, PrintProgress, StateListener,
+    SyncProgress,
 };
 pub use error::{ErrorKind, PirError, PirResult};
 pub use leakage::{
@@ -40,8 +41,9 @@ pub use metrics::{
     AtomicMetrics, AtomicMetricsSnapshot, Duration, Instant, NoopMetrics, PirMetrics,
 };
 pub use sync::{
-    compute_sync_plan, decode_delta_data, merge_delta, merge_delta_batch, require_fresh_sync,
-    require_sync_base, DeltaData, SyncPlan, SyncStep, MAX_DELTA_CHAIN_LENGTH,
+    compute_sync_plan, compute_sync_plan_for_schema, decode_delta_data, merge_delta,
+    merge_delta_batch, require_fresh_sync, require_sync_base, DeltaData, SyncPlan, SyncStep,
+    MAX_DELTA_CHAIN_LENGTH,
 };
 pub use types::*;
 

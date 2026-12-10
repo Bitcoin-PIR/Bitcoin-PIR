@@ -5,7 +5,7 @@
  * All backends extract their parameters from the same JSON structure.
  */
 
-import { REQ_GET_INFO_JSON, REQ_GET_DB_CATALOG } from './constants.js';
+import { REQ_GET_INFO_JSON, REQ_GET_DB_CATALOG, REQ_GET_DB_CATALOG_V2 } from './constants.js';
 import type { ManagedWebSocket } from './ws.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -323,6 +323,26 @@ export interface DatabaseCatalogEntry {
   anchorKind: number;
   /** Hex of the raw anchor bytes (36/72), or "" for legacy DBs. */
   anchorHex: string;
+  /** Defaults to V2 when an old server omits schema metadata. */
+  schemaVersion?: 2 | 3;
+  scriptHashLength?: 20 | 32;
+  tagSize?: 8 | 16;
+  indexSlotSize?: 13 | 21;
+}
+
+export function catalogSchemaVersion(db: DatabaseCatalogEntry): 2 | 3 {
+  const schemaVersion = db.schemaVersion ?? 2;
+  const scriptHashLength = db.scriptHashLength ?? (schemaVersion === 3 ? 32 : 20);
+  const tagSize = db.tagSize ?? (schemaVersion === 3 ? 16 : 8);
+  const indexSlotSize = db.indexSlotSize ?? tagSize + 5;
+  if (
+    (schemaVersion !== 2 && schemaVersion !== 3) ||
+    (schemaVersion === 2 && (scriptHashLength !== 20 || tagSize !== 8 || indexSlotSize !== 13)) ||
+    (schemaVersion === 3 && (scriptHashLength !== 32 || tagSize !== 16 || indexSlotSize !== 21))
+  ) {
+    throw new Error(`Invalid DB schema tuple for db_id ${db.dbId}`);
+  }
+  return schemaVersion;
 }
 
 export interface DatabaseCatalog {
@@ -353,7 +373,7 @@ export function databaseCatalogFromWasmJson(raw: any): DatabaseCatalog {
     return result;
   };
 
-  return {
+  const catalog: DatabaseCatalog = {
     databases: raw.databases.map((db: any, index: number): DatabaseCatalogEntry => {
       if (!db || typeof db !== 'object') {
         throw new Error(`WASM database catalog entry ${index} is invalid`);
@@ -388,13 +408,26 @@ export function databaseCatalogFromWasmJson(raw: any): DatabaseCatalog {
         ),
         anchorKind: asNumber(db.anchorKind ?? 0, `databases[${index}].anchorKind`),
         anchorHex: typeof db.anchorHex === 'string' ? db.anchorHex : '',
+        schemaVersion: asNumber(db.schemaVersion ?? 2, `databases[${index}].schemaVersion`) as 2 | 3,
+        scriptHashLength: asNumber(
+          db.scriptHashLength ?? 20,
+          `databases[${index}].scriptHashLength`,
+        ) as 20 | 32,
+        tagSize: asNumber(db.tagSize ?? 8, `databases[${index}].tagSize`) as 8 | 16,
+        indexSlotSize: asNumber(
+          db.indexSlotSize ?? 13,
+          `databases[${index}].indexSlotSize`,
+        ) as 13 | 21,
       };
     }),
   };
+  catalog.databases.forEach(catalogSchemaVersion);
+  return catalog;
 }
 
-/** Pre-built request: [4B len=1 LE][1B variant=REQ_GET_DB_CATALOG] */
+/** Pre-built requests: [4B len=1 LE][1B variant] */
 const CATALOG_REQUEST = new Uint8Array([1, 0, 0, 0, REQ_GET_DB_CATALOG]);
+const CATALOG_V2_REQUEST = new Uint8Array([1, 0, 0, 0, REQ_GET_DB_CATALOG_V2]);
 
 /**
  * Decode a database catalog response.
@@ -440,6 +473,7 @@ export function decodeDatabaseCatalog(data: Uint8Array): DatabaseCatalog {
       // Patched from the trailing ext section below; defaults for a
       // legacy server that doesn't emit it.
       indexMasterSeed: 0n, chunkMasterSeed: 0n, anchorKind: 0, anchorHex: "",
+      schemaVersion: 2, scriptHashLength: 20, tagSize: 8, indexSlotSize: 13,
     });
   }
 
@@ -464,28 +498,58 @@ export function decodeDatabaseCatalog(data: Uint8Array): DatabaseCatalog {
     }
   }
 
+  const CATALOG_EXT_V2 = 0x02;
+  if (pos < data.length && data[pos] === CATALOG_EXT_V2) {
+    pos++;
+    for (const db of databases) {
+      if (pos + 3 > data.length) throw new Error('Truncated catalog schema extension');
+      const tuple = [data[pos], data[pos + 1], data[pos + 2]];
+      pos += 3;
+      if (tuple[0] === 2 && tuple[1] === 20 && tuple[2] === 8) {
+        Object.assign(db, { schemaVersion: 2, scriptHashLength: 20, tagSize: 8, indexSlotSize: 13 });
+      } else if (tuple[0] === 3 && tuple[1] === 32 && tuple[2] === 16) {
+        Object.assign(db, { schemaVersion: 3, scriptHashLength: 32, tagSize: 16, indexSlotSize: 21 });
+      } else {
+        throw new Error(`Invalid catalog schema tuple for db_id ${db.dbId}: ${tuple.join(',')}`);
+      }
+    }
+  }
+  databases.forEach(catalogSchemaVersion);
   return { databases };
 }
 
 /**
  * Fetch the database catalog from a connected server.
  *
+ * Asks for the schema-aware catalog (0x16) first. A server that predates it
+ * answers RESP_ERROR and keeps the connection; the legacy catalog (0x02) is
+ * then all such a server can hold, DB V2 entries.
+ *
  * Wire format:
- *   Request:  [4B len=1 LE][1B 0x02]
- *   Response: [4B len LE][1B 0x02][catalog bytes...]
+ *   Request:  [4B len=1 LE][1B variant]
+ *   Response: [4B len LE][1B variant][catalog bytes...]
  */
 export async function fetchDatabaseCatalog(
-  ws: ManagedWebSocket,
+  ws: Pick<ManagedWebSocket, 'sendRaw'>,
   onRoundtrip?: (requestBytes: number, responseBytes: number) => void,
 ): Promise<DatabaseCatalog> {
-  const raw = await ws.sendRaw(CATALOG_REQUEST);
-  onRoundtrip?.(CATALOG_REQUEST.length, raw.length);
+  let request = CATALOG_V2_REQUEST;
+  let raw = await ws.sendRaw(request);
+  onRoundtrip?.(request.length, raw.length);
+  if (raw.length >= 5 && raw[4] === 0xFF) {
+    request = CATALOG_REQUEST;
+    raw = await ws.sendRaw(request);
+    onRoundtrip?.(request.length, raw.length);
+  }
   if (raw.length < 6) {
     throw new Error('Database catalog response too short');
   }
   const variant = raw[4];
   if (variant === 0xFF) {
     throw new Error('Server returned error for database catalog request');
+  }
+  if (variant !== request[4]) {
+    throw new Error(`Unexpected database catalog response 0x${variant.toString(16)}`);
   }
   return decodeDatabaseCatalog(raw.slice(5));
 }

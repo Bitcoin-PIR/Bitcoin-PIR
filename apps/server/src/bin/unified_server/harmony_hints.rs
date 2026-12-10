@@ -1,20 +1,11 @@
 use crate::table_access::{CuckooTableAccess, MmapCuckooTable};
 use harmonypir::params::Params;
-use harmonypir::prp::hoang::HoangPrp;
 use rayon::prelude::*;
+use runtime::hint_pool;
 use runtime::protocol::*;
 use runtime::table::{MappedDatabase, MappedSubTable};
 
 // ─── HarmonyPIR hint computation ────────────────────────────────────────────
-
-pub(crate) fn derive_group_key(master_key: &[u8; 16], group_id: u32) -> [u8; 16] {
-    let mut key = *master_key;
-    let id_bytes = group_id.to_le_bytes();
-    for i in 0..4 {
-        key[12 + i] ^= id_bytes[i];
-    }
-    key
-}
 
 pub(crate) fn xor_into_hint(dst: &mut [u8], src: &[u8]) {
     for (d, s) in dst.iter_mut().zip(src.iter()) {
@@ -114,7 +105,7 @@ pub(crate) fn validate_harmony_v2_half_database(
 
 pub(crate) fn compute_hints_for_group(
     db: &MappedDatabase,
-    prp_key: &[u8; 16],
+    prp_key: &[u8],
     prp_backend: u8,
     level: u8,
     group_id: u8,
@@ -145,35 +136,14 @@ pub(crate) fn compute_hints_for_group(
     let params = Params::new(pn, w, t).expect("valid params");
     let m = params.m;
 
-    let derived_key = derive_group_key(prp_key, k_offset + group_id as u32);
     let domain = 2 * pn;
-    let r = harmonypir::remote::compute_rounds(padded_n);
-
-    use harmonypir::prp::BatchPrp;
-    // PRP_ALF (= 2) is not part of the remote-client wire contract.
-    // and crates/sdk/client/src/harmony/mod.rs for the rationale (panic on
-    // domain<65536 crashed pir-vpsbg in a tight loop).
-    let cell_of: Vec<usize> = match prp_backend {
-        #[cfg(feature = "fastprp")]
-        harmonypir::remote::PRP_FASTPRP => {
-            use harmonypir::prp::fast::FastPrpWrapper;
-            let prp = FastPrpWrapper::new(&derived_key, domain);
-            prp.batch_forward()
-        }
-        harmonypir::remote::PRP_HMR12 => {
-            let prp = HoangPrp::new(domain, r, &derived_key);
-            prp.batch_forward()
-        }
-        #[cfg(not(feature = "fastprp"))]
-        harmonypir::remote::PRP_FASTPRP => {
-            return Err(
-                "FastPRP requested, but runtime was built without the `fastprp` feature".into(),
-            );
-        }
-        other => {
-            return Err(format!("unsupported HarmonyPIR PRP backend {}", other));
-        }
-    };
+    let cell_of = hint_pool::compute_batch_cell_of(
+        prp_backend,
+        prp_key,
+        k_offset + group_id as u32,
+        domain,
+        padded_n,
+    )?;
 
     let mut hints: Vec<Vec<u8>> = (0..m).map(|_| vec![0u8; w]).collect();
     for k in 0..pn {
@@ -200,7 +170,7 @@ pub(crate) type HintRecord = (u8, u32, u32, u32, Vec<u8>);
 pub(crate) fn stream_hints<'a>(
     db: &'a MappedDatabase,
     pool: Option<&rayon::ThreadPool>,
-    prp_key: &'a [u8; 16],
+    prp_key: &'a [u8],
     prp_backend: u8,
     level: u8,
     group_ids: &'a [u8],

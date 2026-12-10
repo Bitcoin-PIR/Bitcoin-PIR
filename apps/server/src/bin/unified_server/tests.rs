@@ -404,6 +404,41 @@ mod harmony_dos_guard_tests {
         assert!(error.contains("bound to db 0"));
         assert!(error.contains("requested db 1"));
     }
+
+    #[test]
+    fn compute_hints_aes256_matches_remote_client_and_rejects_short_key() {
+        let db = make_db();
+        let key256 = [0x6du8; 32];
+        let short_key = [0x6du8; 16];
+
+        assert!(
+            compute_hints_for_group(&db, &short_key, harmonypir::remote::PRP_HMR12_256, 0, 0)
+                .is_err()
+        );
+
+        let mut backends = vec![harmonypir::remote::PrpBackend::Hmr12Aes256];
+        #[cfg(feature = "fastprp")]
+        backends.push(harmonypir::remote::PrpBackend::FastPrpAes256);
+
+        for backend in backends {
+            let (gid, n, t, m, flat) = compute_hints_for_group(&db, &key256, backend as u8, 0, 2)
+                .expect("valid 256-bit hint computation");
+            assert_eq!(gid, 2);
+            let mut client = harmonypir::remote::RemoteClient::new_with_backend(
+                db.index.bins_per_table as u32,
+                db.index.params.bin_size() as u32,
+                0,
+                &key256,
+                2,
+                backend,
+            )
+            .unwrap();
+            assert_eq!(client.padded_n(), n);
+            assert_eq!(client.segment_size(), t);
+            assert_eq!(client.segment_count(), m);
+            client.load_hints(&flat).unwrap();
+        }
+    }
 }
 
 mod cli_informational_tests {
@@ -459,6 +494,7 @@ mod scan_batch_tests {
             mmap: Arc::new(map.make_read_only().unwrap()),
             table_byte_size: params.table_byte_size(bins),
             params,
+            schema_version: 2,
             bins_per_table: bins,
             data_offset: 0,
             tag_seed: 0,
@@ -580,5 +616,125 @@ mod scan_batch_tests {
             &queries,
             &results.expect("free-lane scans deadlocked"),
         );
+    }
+}
+
+#[cfg(test)]
+mod onion_schema_tests {
+    use super::*;
+    use pir_core::cuckoo::HeaderAnchor;
+    use pir_core::params::{CHUNK_PARAMS, INDEX_PARAMS, INDEX_PARAMS_V3};
+    use pir_core::seeds::{ChainAnchor, SnapshotSeeds};
+    use runtime::table::MappedSubTable;
+
+    const ANCHOR: ChainAnchor = ChainAnchor {
+        block_hash: [7; 32],
+        block_height: 900_000,
+    };
+
+    fn seeds(v3: bool) -> SnapshotSeeds {
+        if v3 {
+            SnapshotSeeds::derive_v3(&ANCHOR)
+        } else {
+            SnapshotSeeds::derive(&ANCHOR)
+        }
+    }
+
+    /// The DPF tables of a snapshot database of the given schema.
+    fn db_tables(v3: bool) -> (MappedSubTable, MappedSubTable) {
+        let seeds = seeds(v3);
+        let anchor = HeaderAnchor::Snapshot(ANCHOR);
+        let (index_params, schema) = if v3 {
+            (INDEX_PARAMS_V3, 3)
+        } else {
+            (INDEX_PARAMS, 2)
+        };
+        (
+            MappedSubTable::metadata_only_with_schema(
+                index_params,
+                16,
+                seeds.index_master,
+                seeds.index_tag,
+                anchor,
+                schema,
+            ),
+            MappedSubTable::metadata_only_with_schema(
+                CHUNK_PARAMS,
+                16,
+                seeds.chunk_master,
+                0,
+                anchor,
+                schema,
+            ),
+        )
+    }
+
+    /// Snapshot Onion headers as `gen_2_onion` / `gen_3_onion` write them,
+    /// with the magic of one schema and the seeds of one seed domain.
+    fn onion_headers(v3_magic: bool, v3_seeds: bool) -> (OnionChunkHeader, OnionIndexMeta) {
+        let seeds = seeds(v3_seeds);
+        let (marker, slot_size) = if v3_magic {
+            (ONION_MAGIC_V3_SNAPSHOT_XOR, 23u32)
+        } else {
+            (ONION_MAGIC_SNAPSHOT_XOR, 15u32)
+        };
+        let mut chunk = (ONION_CHUNK_MAGIC ^ marker).to_le_bytes().to_vec();
+        for word in [80u32, 6, 16] {
+            chunk.extend_from_slice(&word.to_le_bytes()); // k, cuckoo hashes, bins
+        }
+        chunk.extend_from_slice(&seeds.chunk_master.to_le_bytes());
+        chunk.extend_from_slice(&100u32.to_le_bytes()); // packed entries
+        assert_eq!(chunk.len(), 32);
+
+        let mut meta = (ONION_INDEX_META_MAGIC ^ marker).to_le_bytes().to_vec();
+        for word in [75u32, 2, 3328 / slot_size, 16] {
+            meta.extend_from_slice(&word.to_le_bytes()); // k, cuckoo hashes, slots, bins
+        }
+        meta.extend_from_slice(&seeds.index_master.to_le_bytes());
+        meta.extend_from_slice(&seeds.index_tag.to_le_bytes());
+        meta.extend_from_slice(&slot_size.to_le_bytes());
+        (
+            read_onion_chunk_header(&chunk),
+            read_onion_index_meta(&meta),
+        )
+    }
+
+    #[test]
+    fn onion_tables_of_the_database_schema_and_seeds_are_accepted() {
+        for v3 in [false, true] {
+            let (index, chunk) = db_tables(v3);
+            let (ch, im) = onion_headers(v3, v3);
+            assert_eq!(
+                (ch.schema_version, im.schema_version),
+                (index.schema_version, index.schema_version)
+            );
+            assert_onion_matches_db("db", &index, &chunk, &ch, &im);
+        }
+    }
+
+    /// What a `--schema-v3` build produced while `gen_2_onion` had no schema
+    /// switch: V2 magic and `seed/v1` seeds under a V3 database.
+    #[test]
+    #[should_panic(expected = "another DB schema")]
+    fn v2_onion_tables_under_a_v3_database_are_refused() {
+        let (index, chunk) = db_tables(true);
+        let (ch, im) = onion_headers(false, false);
+        assert_onion_matches_db("db", &index, &chunk, &ch, &im);
+    }
+
+    #[test]
+    #[should_panic(expected = "another DB schema")]
+    fn v3_onion_tables_under_a_v2_database_are_refused() {
+        let (index, chunk) = db_tables(false);
+        let (ch, im) = onion_headers(true, true);
+        assert_onion_matches_db("db", &index, &chunk, &ch, &im);
+    }
+
+    #[test]
+    #[should_panic(expected = "Onion INDEX seeds differ")]
+    fn onion_tables_seeded_from_the_other_domain_are_refused() {
+        let (index, chunk) = db_tables(true);
+        let (ch, im) = onion_headers(true, false);
+        assert_onion_matches_db("db", &index, &chunk, &ch, &im);
     }
 }

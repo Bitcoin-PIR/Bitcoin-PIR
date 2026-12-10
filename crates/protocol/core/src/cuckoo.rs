@@ -115,17 +115,36 @@ pub fn build_byte_keyed_table(
     params: &TableParams,
     num_bins: usize,
 ) -> Vec<u32> {
+    build_byte_keyed_table_with(entries, group_id, params, num_bins, hash::cuckoo_hash)
+}
+
+/// Build a cuckoo table using DB V3's all-word script-key mixing.
+pub fn build_byte_keyed_table_v3(
+    entries: &[&[u8]],
+    group_id: usize,
+    params: &TableParams,
+    num_bins: usize,
+) -> Vec<u32> {
+    build_byte_keyed_table_with(entries, group_id, params, num_bins, hash::cuckoo_hash_v3)
+}
+
+fn build_byte_keyed_table_with<F>(
+    entries: &[&[u8]],
+    group_id: usize,
+    params: &TableParams,
+    num_bins: usize,
+    script_hash: F,
+) -> Vec<u32>
+where
+    F: Fn(&[u8], u64, usize) -> usize,
+{
     let table_size = num_bins * params.slots_per_bin;
     let mut table = vec![EMPTY; table_size];
-
-    // Derive cuckoo keys for this group
     let keys: Vec<u64> = (0..params.cuckoo_num_hashes)
         .map(|hf| hash::derive_cuckoo_key(params.master_seed, group_id, hf))
         .collect();
-
-    let hash_fn = |entry_idx: u32, hf: usize| -> usize {
-        hash::cuckoo_hash(entries[entry_idx as usize], keys[hf], num_bins)
-    };
+    let hash_fn =
+        |entry_idx: u32, hf: usize| script_hash(entries[entry_idx as usize], keys[hf], num_bins);
 
     for i in 0..entries.len() {
         if !cuckoo_insert(
@@ -143,7 +162,6 @@ pub fn build_byte_keyed_table(
             );
         }
     }
-
     table
 }
 
@@ -217,13 +235,17 @@ pub fn write_header(params: &TableParams, bins_per_table: usize, tag_seed: u64) 
 // ─── v2 chain-anchored header (Phase C) ─────────────────────────────────────
 
 use crate::seeds::{
-    derive_seed_u64, ChainAnchor, DeltaAnchor, CHAIN_ANCHOR_BYTES, DELTA_ANCHOR_BYTES,
+    derive_seed_u64, derive_seed_u64_v3, ChainAnchor, DeltaAnchor, CHAIN_ANCHOR_BYTES,
+    DELTA_ANCHOR_BYTES,
 };
 
 /// XOR'd into the legacy magic to discriminate snapshot-anchored v2 headers.
 pub const ANCHOR_MAGIC_SNAPSHOT_XOR: u64 = 0x0000_0001_0000_0000;
 /// XOR'd into the legacy magic to discriminate delta-anchored v2 headers.
 pub const ANCHOR_MAGIC_DELTA_XOR: u64 = 0x0000_0002_0000_0000;
+/// DB V3 snapshot and delta header markers.
+pub const ANCHOR_MAGIC_V3_SNAPSHOT_XOR: u64 = 0x0000_0003_0000_0000;
+pub const ANCHOR_MAGIC_V3_DELTA_XOR: u64 = 0x0000_0004_0000_0000;
 
 /// A chain anchor that may be embedded in a cuckoo file header.
 ///
@@ -238,10 +260,13 @@ pub enum HeaderAnchor {
 }
 
 impl HeaderAnchor {
-    fn magic_xor(&self) -> u64 {
-        match self {
-            HeaderAnchor::Snapshot(_) => ANCHOR_MAGIC_SNAPSHOT_XOR,
-            HeaderAnchor::Delta(_) => ANCHOR_MAGIC_DELTA_XOR,
+    fn magic_xor(&self, schema_version: u8) -> u64 {
+        match (schema_version, self) {
+            (2, HeaderAnchor::Snapshot(_)) => ANCHOR_MAGIC_SNAPSHOT_XOR,
+            (2, HeaderAnchor::Delta(_)) => ANCHOR_MAGIC_DELTA_XOR,
+            (3, HeaderAnchor::Snapshot(_)) => ANCHOR_MAGIC_V3_SNAPSHOT_XOR,
+            (3, HeaderAnchor::Delta(_)) => ANCHOR_MAGIC_V3_DELTA_XOR,
+            _ => panic!("unsupported cuckoo schema version {schema_version}"),
         }
     }
 
@@ -269,10 +294,29 @@ pub fn write_header_with_anchor(
     tag_seed: u64,
     anchor: Option<&HeaderAnchor>,
 ) -> Vec<u8> {
+    write_header_with_anchor_schema(params, bins_per_table, tag_seed, anchor, 2)
+}
+
+/// Write a DB V3 chain-anchored cuckoo header.
+pub fn write_header_with_anchor_v3(
+    params: &TableParams,
+    bins_per_table: usize,
+    tag_seed: u64,
+    anchor: &HeaderAnchor,
+) -> Vec<u8> {
+    write_header_with_anchor_schema(params, bins_per_table, tag_seed, Some(anchor), 3)
+}
+
+fn write_header_with_anchor_schema(
+    params: &TableParams,
+    bins_per_table: usize,
+    tag_seed: u64,
+    anchor: Option<&HeaderAnchor>,
+    schema_version: u8,
+) -> Vec<u8> {
     let mut header = write_header(params, bins_per_table, tag_seed);
     if let Some(a) = anchor {
-        // Overwrite magic with the v2 variant.
-        let new_magic = params.magic ^ a.magic_xor();
+        let new_magic = params.magic ^ a.magic_xor(schema_version);
         header[0..8].copy_from_slice(&new_magic.to_le_bytes());
         // Append anchor bytes.
         match a {
@@ -287,6 +331,8 @@ pub fn write_header_with_anchor(
 /// Fully parsed cuckoo file header (legacy or Phase-C v2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CuckooHeader {
+    /// Database schema: 2 for legacy/DB V2 headers, 3 for DB V3.
+    pub schema_version: u8,
     pub bins_per_table: usize,
     pub master_seed: u64,
     pub tag_seed: u64,
@@ -319,13 +365,19 @@ pub fn read_cuckoo_header_with_anchor(
     let legacy_magic = legacy_params.magic;
     let snapshot_magic = legacy_magic ^ ANCHOR_MAGIC_SNAPSHOT_XOR;
     let delta_magic = legacy_magic ^ ANCHOR_MAGIC_DELTA_XOR;
+    let v3_snapshot_magic = legacy_magic ^ ANCHOR_MAGIC_V3_SNAPSHOT_XOR;
+    let v3_delta_magic = legacy_magic ^ ANCHOR_MAGIC_V3_DELTA_XOR;
 
-    let (anchor_payload_len, anchor_variant) = if magic == legacy_magic {
-        (0usize, None)
+    let (schema_version, anchor_payload_len, anchor_variant) = if magic == legacy_magic {
+        (2, 0usize, None)
     } else if magic == snapshot_magic {
-        (CHAIN_ANCHOR_BYTES, Some("snapshot"))
+        (2, CHAIN_ANCHOR_BYTES, Some("snapshot"))
     } else if magic == delta_magic {
-        (DELTA_ANCHOR_BYTES, Some("delta"))
+        (2, DELTA_ANCHOR_BYTES, Some("delta"))
+    } else if magic == v3_snapshot_magic {
+        (3, CHAIN_ANCHOR_BYTES, Some("snapshot"))
+    } else if magic == v3_delta_magic {
+        (3, DELTA_ANCHOR_BYTES, Some("delta"))
     } else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -348,6 +400,8 @@ pub fn read_cuckoo_header_with_anchor(
         ));
     }
 
+    // Header bytes 12..16 are slots_per_bin, not slot_size. The V3 magic
+    // selects INDEX_SLOT_V3_SIZE in mmap loaders; the header layout is unchanged.
     let bins_per_table = u32::from_le_bytes(data[16..20].try_into().unwrap()) as usize;
     let master_seed = u64::from_le_bytes(data[24..32].try_into().unwrap());
     let tag_seed = if legacy_params.has_tag_seed && legacy_params.header_size >= 40 {
@@ -374,6 +428,7 @@ pub fn read_cuckoo_header_with_anchor(
     };
 
     Ok(CuckooHeader {
+        schema_version,
         bins_per_table,
         master_seed,
         tag_seed,
@@ -405,9 +460,17 @@ pub fn verify_anchor_seeds(
         return Err("no anchor in header (pre-Phase-C database)".to_string());
     };
     let (derived_master, derived_tag): (u64, Option<u64>) = match anchor {
+        HeaderAnchor::Snapshot(a) if header.schema_version == 3 => (
+            derive_seed_u64_v3(master_domain, a),
+            tag_domain.map(|d| derive_seed_u64_v3(d, a)),
+        ),
         HeaderAnchor::Snapshot(a) => (
             derive_seed_u64(master_domain, a),
             tag_domain.map(|d| derive_seed_u64(d, a)),
+        ),
+        HeaderAnchor::Delta(a) if header.schema_version == 3 => (
+            derive_seed_u64_v3(master_domain, a),
+            tag_domain.map(|d| derive_seed_u64_v3(d, a)),
         ),
         HeaderAnchor::Delta(a) => (
             derive_seed_u64(master_domain, a),

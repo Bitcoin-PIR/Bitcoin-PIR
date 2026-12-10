@@ -545,6 +545,18 @@ mod oram_only_tests {
     use pir_core::seeds::{DeltaSeeds, SnapshotSeeds};
     use std::path::Path;
 
+    /// The evidence version fixes the DB schema; a manifest whose
+    /// `[direct_oram]` key width belongs to the other schema is refused.
+    #[test]
+    fn direct_manifest_key_width_must_match_the_schema() {
+        use crate::oram::check_direct_key_width;
+        check_direct_key_width(20, 2).unwrap();
+        check_direct_key_width(32, 3).unwrap();
+        for (key_len, schema) in [(32, 2), (20, 3), (20, 4), (32, 1)] {
+            assert!(check_direct_key_width(key_len, schema).is_err());
+        }
+    }
+
     /// Lay a committed V2 proof out the way `load_database_proof_bundle`
     /// reads it (the web copy flattens `server-db/MANIFEST.toml`).
     fn proof_dir(name: &str) -> tempfile::TempDir {

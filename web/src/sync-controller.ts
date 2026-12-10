@@ -16,7 +16,7 @@
  * No DOM access — all UI updates happen via progress/error callbacks provided
  * by the caller.
  */
-import { computeSyncPlan, type SyncPlan, type SyncStep } from './sync.js';
+import { computeSyncPlan, keySchemaVersion, type SyncPlan, type SyncStep } from './sync.js';
 import { bytesToHex } from './hash.js';
 import type { DatabaseCatalog } from './server-info.js';
 
@@ -147,7 +147,7 @@ export class SyncController<T extends SyncableResult> {
       scriptHashes.length > 0 &&
       scriptHashes.every(sh => this.cache.has(bytesToHex(sh)));
     const effective = persisted > 0 && !cacheComplete ? 0 : persisted;
-    return computeSyncPlan(catalog, effective || undefined);
+    return computeSyncPlan(catalog, effective || undefined, keySchemaVersion(scriptHashes));
   }
 
   // ── Execution ──────────────────────────────────────────────────────────

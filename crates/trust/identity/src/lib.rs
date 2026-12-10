@@ -46,6 +46,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod hybrid;
+
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 /// Length of an Ed25519 public key (RFC 8032).
@@ -129,9 +131,9 @@ impl std::error::Error for IdentityError {}
 
 /// Caps on variable-length fields. Plenty of headroom for realistic
 /// operator strings while preventing OOM blowup from a malicious blob.
-const MAX_SERVER_ID_LEN: usize = 256;
-const MAX_GIT_REV_LEN: usize = 256;
-const MAX_MANIFEST_ROOTS: usize = 32;
+pub(crate) const MAX_SERVER_ID_LEN: usize = 256;
+pub(crate) const MAX_GIT_REV_LEN: usize = 256;
+pub(crate) const MAX_MANIFEST_ROOTS: usize = 32;
 
 /// Operator-signed Tier-1 cert. Bound: a single `server_id` is endorsed
 /// to use `identity_pubkey` between `valid_from` and `valid_until`.
@@ -658,7 +660,11 @@ impl AnnouncementBundle {
 
 // ───── decode helpers ─────────────────────────────────────────────────
 
-fn read_u8(buf: &[u8], pos: &mut usize, field: &'static str) -> Result<u8, IdentityError> {
+pub(crate) fn read_u8(
+    buf: &[u8],
+    pos: &mut usize,
+    field: &'static str,
+) -> Result<u8, IdentityError> {
     if *pos + 1 > buf.len() {
         return Err(IdentityError::Truncated(field));
     }
@@ -667,7 +673,11 @@ fn read_u8(buf: &[u8], pos: &mut usize, field: &'static str) -> Result<u8, Ident
     Ok(v)
 }
 
-fn read_u16_le(buf: &[u8], pos: &mut usize, field: &'static str) -> Result<u16, IdentityError> {
+pub(crate) fn read_u16_le(
+    buf: &[u8],
+    pos: &mut usize,
+    field: &'static str,
+) -> Result<u16, IdentityError> {
     if *pos + 2 > buf.len() {
         return Err(IdentityError::Truncated(field));
     }
@@ -676,7 +686,11 @@ fn read_u16_le(buf: &[u8], pos: &mut usize, field: &'static str) -> Result<u16, 
     Ok(v)
 }
 
-fn read_u32_le(buf: &[u8], pos: &mut usize, field: &'static str) -> Result<u32, IdentityError> {
+pub(crate) fn read_u32_le(
+    buf: &[u8],
+    pos: &mut usize,
+    field: &'static str,
+) -> Result<u32, IdentityError> {
     if *pos + 4 > buf.len() {
         return Err(IdentityError::Truncated(field));
     }
@@ -685,7 +699,11 @@ fn read_u32_le(buf: &[u8], pos: &mut usize, field: &'static str) -> Result<u32, 
     Ok(v)
 }
 
-fn read_i64_le(buf: &[u8], pos: &mut usize, field: &'static str) -> Result<i64, IdentityError> {
+pub(crate) fn read_i64_le(
+    buf: &[u8],
+    pos: &mut usize,
+    field: &'static str,
+) -> Result<i64, IdentityError> {
     if *pos + 8 > buf.len() {
         return Err(IdentityError::Truncated(field));
     }
@@ -694,7 +712,7 @@ fn read_i64_le(buf: &[u8], pos: &mut usize, field: &'static str) -> Result<i64, 
     Ok(v)
 }
 
-fn read_fixed<const N: usize>(
+pub(crate) fn read_fixed<const N: usize>(
     buf: &[u8],
     pos: &mut usize,
     field: &'static str,
@@ -708,7 +726,7 @@ fn read_fixed<const N: usize>(
     Ok(out)
 }
 
-fn read_slice<'a>(
+pub(crate) fn read_slice<'a>(
     buf: &'a [u8],
     pos: &mut usize,
     n: usize,

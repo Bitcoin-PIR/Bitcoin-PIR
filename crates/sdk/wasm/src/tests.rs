@@ -20,6 +20,7 @@ fn make_info(db_id: u8, has_bucket_merkle: bool) -> DatabaseInfo {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: pir_sdk::DbSchema::V2,
     }
 }
 
@@ -207,4 +208,39 @@ fn database_info_to_json_preserves_catalog_anchor_bytes() {
     let json = database_info_to_json(&db);
     assert_eq!(json["anchorKind"], 2);
     assert_eq!(json["anchorHex"], hex_encode(&db.anchor_bytes));
+}
+
+#[test]
+fn catalog_json_schema_is_absent_or_exactly_2_or_3() {
+    use serde_json::json;
+    assert_eq!(parse_db_schema(&json!({})).unwrap(), DbSchema::V2);
+    assert_eq!(
+        parse_db_schema(&json!({ "schemaVersion": 2 })).unwrap(),
+        DbSchema::V2
+    );
+    assert_eq!(
+        parse_db_schema(&json!({ "schema_version": 3 })).unwrap(),
+        DbSchema::V3
+    );
+    assert_eq!(
+        parse_db_schema(&json!({
+            "schemaVersion": 3, "scriptHashLength": 32, "tagSize": 16, "indexSlotSize": 21
+        }))
+        .unwrap(),
+        DbSchema::V3
+    );
+
+    // Present but not the number 2 or 3: never a silent DB V2.
+    for invalid in [json!("3"), json!(null), json!(3.5), json!(4), json!(true)] {
+        assert!(parse_db_schema(&json!({ "schemaVersion": invalid })).is_err());
+    }
+    // A width of the other schema.
+    for (field, width) in [
+        ("scriptHashLength", 20),
+        ("tagSize", 8),
+        ("indexSlotSize", 13),
+    ] {
+        assert!(parse_db_schema(&json!({ "schemaVersion": 3, field: width })).is_err());
+    }
+    assert!(parse_db_schema(&json!({ "scriptHashLength": 32 })).is_err());
 }

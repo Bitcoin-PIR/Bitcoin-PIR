@@ -20,14 +20,19 @@ export type {
 export {
   splitmix64,
   computeTag,
+  computeTagV3,
   deriveGroups,
+  deriveGroupsV3,
   cuckooHash,
+  cuckooHashV3,
   deriveChunkGroups,
   cuckooHashInt,
   deriveCuckooKeyGeneric,
   sha256,
   ripemd160,
   scriptHash,
+  scriptHashV3,
+  scriptKeysForSchema,
   scriptPubKeyToAddress,
   addressToScriptPubKey,
   decompileScript,
@@ -174,6 +179,7 @@ export {
 } from './codec.js';
 
 export {
+  catalogSchemaVersion,
   fetchDatabaseCatalog,
   decodeDatabaseCatalog,
   type DatabaseCatalog,
@@ -183,6 +189,8 @@ export {
 
 export {
   computeSyncPlan,
+  keySchemaVersion,
+  syncSchemaVersion,
   type SyncPlan,
   type SyncStep,
 } from './sync.js';

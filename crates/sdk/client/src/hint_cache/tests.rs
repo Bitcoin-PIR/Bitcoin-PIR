@@ -19,6 +19,7 @@ fn sample_info() -> DatabaseInfo {
         chunk_master_seed: 0x_5555_6666_7777_8888,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
+        schema: pir_sdk::DbSchema::V2,
     }
 }
 
@@ -29,6 +30,21 @@ fn fingerprint_is_deterministic() {
     let k2 = CacheKey::from_db_info([1u8; 16], 0, &info);
     assert_eq!(k1.fingerprint(), k2.fingerprint());
     assert_eq!(k1.filename(), k2.filename());
+}
+
+#[test]
+fn db_v3_cache_is_isolated_and_round_trips_schema() {
+    let v2 = sample_info();
+    let mut v3 = v2.clone();
+    v3.schema = pir_sdk::DbSchema::V3;
+    let v2_key = CacheKey::from_db_info([1u8; 16], 0, &v2);
+    let v3_key = CacheKey::from_db_info([1u8; 16], 0, &v3);
+    assert_ne!(v2_key.fingerprint(), v3_key.fingerprint());
+    let blob = encode_hints(&v3_key, &HintBundle::new());
+    assert_eq!(u16::from_le_bytes([blob[4], blob[5]]), 2);
+    let decoded = decode_hints(&blob, Some(&v3_key.fingerprint())).unwrap();
+    assert_eq!(decoded.key.schema_version, 3);
+    assert!(decode_hints(&blob, Some(&v2_key.fingerprint())).is_err());
 }
 
 #[test]
@@ -272,4 +288,21 @@ fn write_and_read_cache_file_round_trip() {
 
     // Cleanup.
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cache_key_256_depends_on_trailing_16_bytes() {
+    let info = sample_info();
+    let k1 = CacheKey::from_db_info_256([0x42; 32], 3, &info);
+    let mut key2 = [0x42; 32];
+    key2[31] ^= 1;
+    let k2 = CacheKey::from_db_info_256(key2, 3, &info);
+    assert_ne!(k1.fingerprint(), k2.fingerprint());
+    assert_ne!(k1.filename(), k2.filename());
+
+    let bundle = HintBundle::new();
+    let blob = encode_hints(&k1, &bundle);
+    let decoded = decode_hints(&blob, Some(&k1.fingerprint())).unwrap();
+    assert_eq!(decoded.key.prp_backend, 3);
+    assert!(decode_hints(&blob, Some(&k2.fingerprint())).is_err());
 }

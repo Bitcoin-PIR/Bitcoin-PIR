@@ -32,12 +32,12 @@
 //! FHE backend is available.
 
 use js_sys::{Array, Uint8Array};
-use pir_sdk::{PirClient, QueryResult, ScriptHash, SyncResult};
+use pir_sdk::{DualSchemaPirClient, PirClient, QueryResult, ScriptHash, ScriptKey, SyncResult};
 use pir_sdk_client::attest::{AttestVerification, SevStatus};
 use pir_sdk_client::{
     verify_database_proof_v2_response as verify_database_proof_v2_response_payload,
     DatabaseProofPolicy, DpfClient, HarmonyClient, OramClient, VerifiedDatabaseRoots, PRP_FASTPRP,
-    PRP_HMR12,
+    PRP_FASTPRP_256, PRP_HMR12, PRP_HMR12_256,
 };
 #[cfg(target_arch = "wasm32")]
 use pir_sdk_client::{HintProgress, WasmIrohTransport};
@@ -85,15 +85,44 @@ fn unpack_script_hashes(packed: &[u8]) -> Result<Vec<ScriptHash>, String> {
     Ok(out)
 }
 
+/// Unpack a schema-discriminated concatenation. Never infer the width from
+/// packed.len(): 160 bytes is valid for both eight V2 and five V3 keys.
+fn unpack_script_keys(packed: &[u8], schema_version: u8) -> Result<Vec<ScriptKey>, String> {
+    let key_len = match schema_version {
+        2 => 20,
+        3 => 32,
+        other => return Err(format!("unsupported schema version {other}")),
+    };
+    if packed.len() % key_len != 0 {
+        return Err(format!(
+            "scriptKeys length must be a multiple of {key_len} for schema {schema_version} (got {})",
+            packed.len()
+        ));
+    }
+    Ok(packed
+        .chunks_exact(key_len)
+        .map(|chunk| {
+            if key_len == 20 {
+                ScriptKey::Hash160(chunk.try_into().unwrap())
+            } else {
+                ScriptKey::Sha256(chunk.try_into().unwrap())
+            }
+        })
+        .collect())
+}
+
 /// Same one-byte PRP backend validation the `#[wasm_bindgen]` setters
 /// use, factored out so unit tests can exercise it without constructing
 /// a `JsError` (which panics on native).
 fn validate_prp_backend(backend: u8) -> Result<(), String> {
-    if backend != PRP_HMR12 && backend != PRP_FASTPRP {
+    if !matches!(
+        backend,
+        PRP_HMR12 | PRP_FASTPRP | PRP_HMR12_256 | PRP_FASTPRP_256
+    ) {
         return Err(format!(
-            "unknown PRP backend: {} (use PRP_HMR12={} or PRP_FASTPRP={}; \
+            "unknown PRP backend: {} (use PRP_HMR12={}, PRP_FASTPRP={}, PRP_HMR12_256={}, or PRP_FASTPRP_256={}; \
              PRP_ALF=2 was removed 2026-05-12)",
-            backend, PRP_HMR12, PRP_FASTPRP
+            backend, PRP_HMR12, PRP_FASTPRP, PRP_HMR12_256, PRP_FASTPRP_256
         ));
     }
     Ok(())
@@ -105,6 +134,14 @@ fn validate_prp_backend(backend: u8) -> Result<(), String> {
 fn validate_master_key_len(len: usize) -> Result<(), String> {
     if len != 16 {
         return Err(format!("masterKey must be 16 bytes (got {})", len));
+    }
+    Ok(())
+}
+
+/// 32-byte master-key validation for `setMasterKey256`.
+fn validate_master_key_256_len(len: usize) -> Result<(), String> {
+    if len != 32 {
+        return Err(format!("masterKey256 must be 32 bytes (got {})", len));
     }
     Ok(())
 }
@@ -198,7 +235,11 @@ fn database_proof_json(roots: &VerifiedDatabaseRoots) -> serde_json::Value {
         "bucketSuperRootHex": roots.bucket_super_root_hex(),
         "onionSuperRootHex": roots.onion_super_root_hex(),
         "onionEntrySize": roots.onion_entry_size,
-        "proofVersion": if onion.is_some() { 2 } else { 1 },
+        "proofVersion": match onion {
+            Some(layout) if layout.index_slot_size == 23 => 3,
+            Some(_) => 2,
+            None => 1,
+        },
         "onionTotalPackedEntries": onion.map(|layout| layout.total_packed_entries),
         "onionIndexBinsPerTable": onion.map(|layout| layout.index_bins_per_table),
         "onionChunkBinsPerTable": onion.map(|layout| layout.chunk_bins_per_table),
@@ -490,7 +531,7 @@ pub use attest::{
 };
 pub use dpf::WasmDpfClient;
 pub use harmony::WasmHarmonyClient;
-pub use oram::{prp_fastprp, prp_hmr12, WasmOramClient};
+pub use oram::{prp_fastprp, prp_fastprp_256, prp_hmr12, prp_hmr12_256, WasmOramClient};
 
 #[cfg(test)]
 mod tests;

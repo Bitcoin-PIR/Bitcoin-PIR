@@ -16,6 +16,8 @@ pub struct MappedSubTable {
     pub mmap: Arc<Mmap>,
     /// Parameters that describe this table's layout.
     pub params: TableParams,
+    /// Database schema from the versioned cuckoo magic.
+    pub schema_version: u8,
     /// Number of cuckoo bins per PBC group (read from header).
     pub bins_per_table: usize,
     /// Byte size of one group's sub-table (bins × slots_per_bin × slot_size).
@@ -51,6 +53,17 @@ impl MappedSubTable {
         tag_seed: u64,
         anchor: pir_core::cuckoo::HeaderAnchor,
     ) -> Self {
+        Self::metadata_only_with_schema(params, bins_per_table, master_seed, tag_seed, anchor, 2)
+    }
+
+    pub fn metadata_only_with_schema(
+        params: TableParams,
+        bins_per_table: usize,
+        master_seed: u64,
+        tag_seed: u64,
+        anchor: pir_core::cuckoo::HeaderAnchor,
+        schema_version: u8,
+    ) -> Self {
         let mmap = memmap2::MmapOptions::new()
             .len(1)
             .map_anon()
@@ -62,6 +75,7 @@ impl MappedSubTable {
             params,
             bins_per_table,
             table_byte_size,
+            schema_version,
             data_offset: 0,
             tag_seed,
             master_seed,
@@ -70,7 +84,7 @@ impl MappedSubTable {
     }
 
     /// Load and memory-map a cuckoo table file.
-    pub fn load(path: &Path, params: TableParams) -> Self {
+    pub fn load(path: &Path, mut params: TableParams) -> Self {
         println!("  Loading sub-table: {}", path.display());
         let f = File::open(path).unwrap_or_else(|e| panic!("open {}: {}", path.display(), e));
         let mmap =
@@ -81,6 +95,10 @@ impl MappedSubTable {
         // pir-core header parser; this only extracts bins_per_table + tag_seed.
         let parsed = pir_core::cuckoo::read_cuckoo_header_with_anchor(&mmap, &params)
             .unwrap_or_else(|e| panic!("cuckoo header parse {}: {}", path.display(), e));
+        let schema_version = parsed.schema_version;
+        if schema_version == 3 && params.has_tag_seed {
+            params.slot_size = pir_core::params::INDEX_SLOT_V3_SIZE;
+        }
         let bins_per_table = parsed.bins_per_table;
         let tag_seed = parsed.tag_seed;
         let master_seed = parsed.master_seed;
@@ -141,6 +159,7 @@ impl MappedSubTable {
             params,
             bins_per_table,
             table_byte_size,
+            schema_version,
             data_offset,
             tag_seed,
             master_seed,
@@ -256,6 +275,26 @@ impl MappedDatabase {
         chunk_bins_per_table: usize,
         anchor: pir_core::cuckoo::HeaderAnchor,
     ) -> Result<Self, String> {
+        Self::direct_oram_only_with_schema(
+            descriptor,
+            manifest,
+            manifest_root,
+            index_bins_per_table,
+            chunk_bins_per_table,
+            anchor,
+            2,
+        )
+    }
+
+    pub fn direct_oram_only_with_schema(
+        descriptor: DatabaseDescriptor,
+        manifest: DbManifest,
+        manifest_root: Hash256,
+        index_bins_per_table: usize,
+        chunk_bins_per_table: usize,
+        anchor: pir_core::cuckoo::HeaderAnchor,
+        schema_version: u8,
+    ) -> Result<Self, String> {
         use pir_core::cuckoo::HeaderAnchor;
         use pir_core::seeds::{DeltaSeeds, SnapshotSeeds};
 
@@ -265,29 +304,46 @@ impl MappedDatabase {
                 descriptor.name
             ));
         }
+        if !matches!(schema_version, 2 | 3) {
+            return Err(format!("unsupported DB schema version {schema_version}"));
+        }
+        let mut descriptor = descriptor;
+        if schema_version == 3 {
+            descriptor.index_params.slot_size = pir_core::params::INDEX_SLOT_V3_SIZE;
+        }
         let (index_master, index_tag, chunk_master) = match anchor {
             HeaderAnchor::Snapshot(a) => {
-                let seeds = SnapshotSeeds::derive(&a);
+                let seeds = if schema_version == 3 {
+                    SnapshotSeeds::derive_v3(&a)
+                } else {
+                    SnapshotSeeds::derive(&a)
+                };
                 (seeds.index_master, seeds.index_tag, seeds.chunk_master)
             }
             HeaderAnchor::Delta(a) => {
-                let seeds = DeltaSeeds::derive(&a);
+                let seeds = if schema_version == 3 {
+                    DeltaSeeds::derive_v3(&a)
+                } else {
+                    DeltaSeeds::derive(&a)
+                };
                 (seeds.index_master, seeds.index_tag, seeds.chunk_master)
             }
         };
-        let index = MappedSubTable::metadata_only(
+        let index = MappedSubTable::metadata_only_with_schema(
             descriptor.index_params.clone(),
             index_bins_per_table,
             index_master,
             index_tag,
             anchor,
+            schema_version,
         );
-        let chunk = MappedSubTable::metadata_only(
+        let chunk = MappedSubTable::metadata_only_with_schema(
             descriptor.chunk_params.clone(),
             chunk_bins_per_table,
             chunk_master,
             0,
             anchor,
+            schema_version,
         );
         println!(
             "[DB:{}] ORAM-only: INDEX bins={}, CHUNK bins={}, manifest root=sha256({}...) from the build evidence",
@@ -355,6 +411,14 @@ impl MappedDatabase {
         let chunk = MappedSubTable::load(
             &base_dir.join("chunk_pir_cuckoo.bin"),
             descriptor.chunk_params.clone(),
+        );
+        // One database is one schema: its script-key width, seed domain and
+        // catalog entry all come from it. Refuse a mix instead of leaving
+        // the mismatch for clients to find.
+        assert_eq!(
+            index.schema_version, chunk.schema_version,
+            "[DB:{}] INDEX and CHUNK cuckoo tables are from different DB schemas",
+            descriptor.name
         );
 
         // ── Load per-bucket bin Merkle files ──────────────────────────────
@@ -478,6 +542,10 @@ pub struct ServerState {
     /// against. All-zero on servers that don't yet have a channel key
     /// (transitional — unified_server should always set one).
     pub server_static_pub: [u8; 32],
+    /// Boot-fresh ML-KEM-768 encapsulation key (FIPS 203, 1184 bytes) paired
+    /// with `server_static_pub` in V3 SEV-SNP attestation (`BPIR-ATTEST-V3`).
+    /// Empty when unconfigured in test states.
+    pub server_static_kem_ek: Vec<u8>,
     /// PEM-encoded AMD ARK / ASK / VCEK certificates. The operator
     /// fetches the cert chain once from `https://kdsintf.amd.com/vcek/`
     /// (chain endpoint for the chip's family + per-chip VCEK URL) and

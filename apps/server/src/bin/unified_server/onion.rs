@@ -3,6 +3,7 @@ use crate::unsafe_debug_log;
 use memmap2::Mmap;
 use onionpir::{self, KeyStore, Server as PirServer};
 use rayon::prelude::*;
+use runtime::table::{MappedDatabase, MappedSubTable};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
@@ -49,6 +50,8 @@ pub(crate) const ONION_INDEX_ALL_HEADER_BYTES: usize = 32;
 /// same bit pattern across all BitcoinPIR file formats.
 pub(crate) const ONION_MAGIC_SNAPSHOT_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_SNAPSHOT_XOR;
 pub(crate) const ONION_MAGIC_DELTA_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_DELTA_XOR;
+pub(crate) const ONION_MAGIC_V3_SNAPSHOT_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_V3_SNAPSHOT_XOR;
+pub(crate) const ONION_MAGIC_V3_DELTA_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_V3_DELTA_XOR;
 
 /// Recognise legacy + v2 magics for an onion file header. Returns the
 /// matched legacy magic (for downstream offset parsing) on success.
@@ -56,14 +59,55 @@ pub(crate) const ONION_MAGIC_DELTA_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_DEL
 pub(crate) fn check_onion_magic(magic: u64, legacy: u64, file_label: &str) -> u64 {
     let snap = legacy ^ ONION_MAGIC_SNAPSHOT_XOR;
     let delta = legacy ^ ONION_MAGIC_DELTA_XOR;
-    if magic == legacy || magic == snap || magic == delta {
+    let v3_snap = legacy ^ ONION_MAGIC_V3_SNAPSHOT_XOR;
+    let v3_delta = legacy ^ ONION_MAGIC_V3_DELTA_XOR;
+    if magic == legacy || magic == snap || magic == delta || magic == v3_snap || magic == v3_delta {
         legacy
     } else {
         panic!(
-            "Bad {} magic: expected 0x{:016x} (legacy), 0x{:016x} (v2 snapshot), or 0x{:016x} (v2 delta); got 0x{:016x}",
-            file_label, legacy, snap, delta, magic
+            "Bad {} magic: unsupported legacy/V2/V3 marker; got 0x{:016x} (base 0x{:016x})",
+            file_label, magic, legacy
         );
     }
+}
+
+/// DB schema recorded in an onion header magic: 3 for the V3 markers,
+/// otherwise 2 (legacy and V2 headers).
+pub(crate) fn onion_schema_version(magic: u64, legacy: u64) -> u8 {
+    if magic == legacy ^ ONION_MAGIC_V3_SNAPSHOT_XOR || magic == legacy ^ ONION_MAGIC_V3_DELTA_XOR {
+        3
+    } else {
+        2
+    }
+}
+
+/// Refuse to serve OnionPIR tables that do not belong to the database's DPF
+/// tables. Clients place Onion queries with the catalog seeds, which come
+/// from the DPF headers: tables of another schema, or chain-anchored tables
+/// with other seeds, would be probed at the wrong bins.
+pub(crate) fn assert_onion_matches_db(
+    db_label: &str,
+    index: &MappedSubTable,
+    chunk: &MappedSubTable,
+    ch: &OnionChunkHeader,
+    im: &OnionIndexMeta,
+) {
+    assert!(
+        ch.schema_version == index.schema_version && im.schema_version == index.schema_version,
+        "[OnionPIR:{db_label}] tables are from another DB schema: \
+         INDEX V{}, Onion INDEX V{}, Onion CHUNK V{}",
+        index.schema_version,
+        im.schema_version,
+        ch.schema_version,
+    );
+    assert!(
+        !im.anchored || (im.master_seed == index.master_seed && im.tag_seed == index.tag_seed),
+        "[OnionPIR:{db_label}] Onion INDEX seeds differ from the database's INDEX seeds",
+    );
+    assert!(
+        !ch.anchored || ch.master_seed == chunk.master_seed,
+        "[OnionPIR:{db_label}] Onion CHUNK seed differs from the database's CHUNK seed",
+    );
 }
 
 /// Parse the chain anchor appended after an onion file's `header_size`-byte
@@ -76,12 +120,16 @@ pub(crate) fn parse_onion_anchor(
 ) -> Option<pir_core::cuckoo::HeaderAnchor> {
     use pir_core::seeds::{ChainAnchor, DeltaAnchor, CHAIN_ANCHOR_BYTES, DELTA_ANCHOR_BYTES};
     let magic = u64::from_le_bytes(data[0..8].try_into().unwrap());
-    if magic == legacy_magic ^ ONION_MAGIC_SNAPSHOT_XOR {
+    if magic == legacy_magic ^ ONION_MAGIC_SNAPSHOT_XOR
+        || magic == legacy_magic ^ ONION_MAGIC_V3_SNAPSHOT_XOR
+    {
         let end = header_size + CHAIN_ANCHOR_BYTES;
         ChainAnchor::from_bytes(data.get(header_size..end)?)
             .ok()
             .map(pir_core::cuckoo::HeaderAnchor::Snapshot)
-    } else if magic == legacy_magic ^ ONION_MAGIC_DELTA_XOR {
+    } else if magic == legacy_magic ^ ONION_MAGIC_DELTA_XOR
+        || magic == legacy_magic ^ ONION_MAGIC_V3_DELTA_XOR
+    {
         let end = header_size + DELTA_ANCHOR_BYTES;
         DeltaAnchor::from_bytes(data.get(header_size..end)?)
             .ok()
@@ -105,6 +153,9 @@ pub(crate) struct OnionChunkHeader {
     /// this — a hardcoded 36 reads the anchor bytes as entry-ids, which
     /// then index out-of-bounds into the NTT store and segfault the query.
     pub(crate) data_offset: usize,
+    /// DB schema of the header magic, and whether it is chain-anchored.
+    pub(crate) schema_version: u8,
+    pub(crate) anchored: bool,
 }
 
 /// Legacy onion chunk-cuckoo header size (before any v2 anchor).
@@ -115,9 +166,13 @@ pub(crate) fn read_onion_chunk_header(data: &[u8]) -> OnionChunkHeader {
     let _ = check_onion_magic(magic, ONION_CHUNK_MAGIC, "onion chunk cuckoo");
     // The v2 anchor (if any) sits between the legacy header and the
     // per-group tables — so the table data offset must skip it too.
-    let anchor_len = if magic == ONION_CHUNK_MAGIC ^ ONION_MAGIC_SNAPSHOT_XOR {
+    let anchor_len = if magic == ONION_CHUNK_MAGIC ^ ONION_MAGIC_SNAPSHOT_XOR
+        || magic == ONION_CHUNK_MAGIC ^ ONION_MAGIC_V3_SNAPSHOT_XOR
+    {
         pir_core::seeds::CHAIN_ANCHOR_BYTES
-    } else if magic == ONION_CHUNK_MAGIC ^ ONION_MAGIC_DELTA_XOR {
+    } else if magic == ONION_CHUNK_MAGIC ^ ONION_MAGIC_DELTA_XOR
+        || magic == ONION_CHUNK_MAGIC ^ ONION_MAGIC_V3_DELTA_XOR
+    {
         pir_core::seeds::DELTA_ANCHOR_BYTES
     } else {
         0
@@ -128,6 +183,8 @@ pub(crate) fn read_onion_chunk_header(data: &[u8]) -> OnionChunkHeader {
         master_seed: u64::from_le_bytes(data[20..28].try_into().unwrap()),
         num_packed_entries: u32::from_le_bytes(data[28..32].try_into().unwrap()) as usize,
         data_offset: ONION_CHUNK_HEADER_BYTES + anchor_len,
+        schema_version: onion_schema_version(magic, ONION_CHUNK_MAGIC),
+        anchored: magic != ONION_CHUNK_MAGIC,
     }
 }
 
@@ -140,18 +197,30 @@ pub(crate) struct OnionIndexMeta {
     /// INDEX cuckoo master seed (chain-derived for v2 DBs). Layout:
     /// magic(8) k(4) cuckoo_hashes(4) slots_per_bin(4) bins(4) master_seed(8) tag_seed(8) slot_size(4)
     pub(crate) master_seed: u64,
+    /// DB schema of the header magic, and whether it is chain-anchored.
+    pub(crate) schema_version: u8,
+    pub(crate) anchored: bool,
 }
 
 pub(crate) fn read_onion_index_meta(data: &[u8]) -> OnionIndexMeta {
     let magic = u64::from_le_bytes(data[0..8].try_into().unwrap());
     let _ = check_onion_magic(magic, ONION_INDEX_META_MAGIC, "onion index meta");
+    let slot_size = u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize;
+    let schema_version = onion_schema_version(magic, ONION_INDEX_META_MAGIC);
+    assert_eq!(
+        slot_size,
+        if schema_version == 3 { 23 } else { 15 },
+        "Onion INDEX slot size does not match schema magic"
+    );
     OnionIndexMeta {
         k: u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize,
         bins_per_table: u32::from_le_bytes(data[20..24].try_into().unwrap()) as usize,
         slots_per_bin: u32::from_le_bytes(data[16..20].try_into().unwrap()) as usize,
         master_seed: u64::from_le_bytes(data[24..32].try_into().unwrap()),
         tag_seed: u64::from_le_bytes(data[32..40].try_into().unwrap()),
-        slot_size: u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize,
+        slot_size,
+        schema_version,
+        anchored: magic != ONION_INDEX_META_MAGIC,
     }
 }
 
@@ -182,6 +251,7 @@ pub(crate) struct OnionPirInfo {
     pub(crate) tag_seed: u64,
     pub(crate) index_slots_per_bin: u16,
     pub(crate) index_slot_size: u8,
+    pub(crate) chunk_slot_size: u32,
     /// INDEX/CHUNK cuckoo master seeds (chain-derived for v2 DBs),
     /// delivered to the standalone OnionPIR TS client so it computes
     /// placements with the server's seed instead of a hardcoded const.
@@ -208,6 +278,7 @@ impl OnionPirInfo {
 pub(crate) fn setup_onionpir_workers(
     args: &crate::cli::CliArgs,
     db_paths: &[(u8, String, std::path::PathBuf)],
+    databases: &[MappedDatabase],
 ) -> (
     Vec<Option<Arc<mpsc::Sender<PirCommand>>>>,
     Vec<Option<OnionPirInfo>>,
@@ -324,6 +395,8 @@ pub(crate) fn setup_onionpir_workers(
             let ch = read_onion_chunk_header(&cuckoo_data);
             let meta_data = std::fs::read(&index_meta_path).expect("read onion index meta");
             let im = read_onion_index_meta(&meta_data);
+            let db = &databases[*db_id as usize];
+            assert_onion_matches_db(db_label, &db.index, &db.chunk, &ch, &im);
 
             println!(
                 "  Chunk: K={}, bins={}, packed={}",
@@ -343,6 +416,7 @@ pub(crate) fn setup_onionpir_workers(
                 tag_seed: im.tag_seed,
                 index_slots_per_bin: im.slots_per_bin as u16,
                 index_slot_size: im.slot_size as u8,
+                chunk_slot_size: onionpir::params_info(0).entry_size as u32,
                 index_master_seed: im.master_seed,
                 chunk_master_seed: ch.master_seed,
                 index_ntt_bytes: std::fs::metadata(db_dir.join(ONION_INDEX_ALL_FILE))

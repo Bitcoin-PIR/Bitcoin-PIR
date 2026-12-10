@@ -21,6 +21,9 @@ const REQ_HARMONY_HINTS: u8 = 0x41;
 const REQ_HARMONY_BATCH_QUERY: u8 = 0x43;
 const REQ_HARMONY_HINTS_V2: u8 = 0x44;
 const REQ_HARMONY_HINTS_V2_HALF: u8 = 0x46;
+const REQ_HARMONY_HINTS_V3: u8 = 0x47;
+const REQ_HARMONY_HINTS_V3_HALF: u8 = 0x48;
+const REQ_HARMONY_HINTS_256: u8 = 0x49;
 const REQ_REGISTER_KEYS: u8 = 0x50;
 const REQ_ONIONPIR_INDEX_QUERY: u8 = 0x51;
 const REQ_ONIONPIR_CHUNK_QUERY: u8 = 0x52;
@@ -29,6 +32,7 @@ const REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP: u8 = 0x54;
 const REQ_ONIONPIR_MERKLE_DATA_SIBLING: u8 = 0x55;
 const REQ_ONIONPIR_MERKLE_DATA_TREE_TOP: u8 = 0x56;
 const REQ_ORAM_LOOKUP: u8 = 0x60;
+const REQ_ORAM_LOOKUP_V2: u8 = 0x61;
 
 /// A little-endian cursor over a request body.
 struct Cursor<'a> {
@@ -149,10 +153,44 @@ pub fn classify_payload(variant: u8, body: &[u8]) -> Option<(MeteredOp, u8)> {
             cursor.u8()?; // reserved
             Some((MeteredOp::HarmonyPoolEntry, cursor.trailing_db_id()?))
         }
+        REQ_HARMONY_HINTS_V3 => {
+            if cursor.u8()? != 0xFF || cursor.u8()? != 0x00 {
+                return None;
+            }
+            let db_id = cursor.trailing_db_id()?;
+            if body.len() == 3 && db_id == 0 {
+                return None;
+            }
+            Some((MeteredOp::HarmonyPoolEntry, db_id))
+        }
         REQ_HARMONY_HINTS_V2_HALF => {
             cursor.skip(16)?; // session token
             cursor.u8()?; // side
             Some((MeteredOp::HarmonyContinuation, cursor.trailing_db_id()?))
+        }
+        REQ_HARMONY_HINTS_V3_HALF => {
+            cursor.skip(16)?; // session token
+            if cursor.u8()? > 1 {
+                return None;
+            }
+            let db_id = cursor.trailing_db_id()?;
+            if body.len() == 18 && db_id == 0 {
+                return None;
+            }
+            Some((MeteredOp::HarmonyContinuation, db_id))
+        }
+        REQ_HARMONY_HINTS_256 => {
+            cursor.skip(32)?; // prp_key
+            cursor.u8()?; // prp_backend
+            let level = cursor.u8()?;
+            let num_groups = usize::from(cursor.u8()?);
+            cursor.skip(num_groups)?;
+            let db_id = cursor.trailing_db_id()?;
+            if body.len() == 35 + num_groups + 1 && db_id == 0 {
+                return None;
+            }
+            harmony_level(level)?;
+            Some((MeteredOp::HarmonyHintSet { level }, db_id))
         }
         REQ_HARMONY_BATCH_QUERY => {
             let level = cursor.u8()?;
@@ -176,7 +214,7 @@ pub fn classify_payload(variant: u8, body: &[u8]) -> Option<(MeteredOp, u8)> {
                 db_id,
             ))
         }
-        REQ_ORAM_LOOKUP => Some((MeteredOp::OramLookup, cursor.u8()?)),
+        REQ_ORAM_LOOKUP | REQ_ORAM_LOOKUP_V2 => Some((MeteredOp::OramLookup, cursor.u8()?)),
         REQ_REGISTER_KEYS => {
             skip_u32_items(&mut cursor, 2)?; // galois keys, gsw keys
             Some((MeteredOp::OnionRegisterKeys, cursor.trailing_db_id()?))

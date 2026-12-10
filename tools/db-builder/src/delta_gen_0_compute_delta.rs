@@ -70,6 +70,17 @@ struct NewUtxo {
     amount: u64,
 }
 
+fn delta_script_hash(script: &[u8], schema_v3: bool) -> Vec<u8> {
+    let sha256_hash = sha256::Hash::hash(script);
+    if schema_v3 {
+        sha256_hash.to_byte_array().to_vec()
+    } else {
+        ripemd160::Hash::hash(&sha256_hash.to_byte_array())
+            .to_byte_array()
+            .to_vec()
+    }
+}
+
 /// Per-scripthash delta accumulator.
 #[derive(Default)]
 struct ScriptDelta {
@@ -97,9 +108,11 @@ fn main() {
     // chain-derived delta anchor.
     let mut positional: Vec<&str> = Vec::new();
     let mut to_block_hash_hex: Option<String> = None;
+    let mut schema_v3 = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--schema-v3" => schema_v3 = true,
             "--to-block-hash" => {
                 i += 1;
                 if i >= args.len() {
@@ -168,7 +181,7 @@ fn main() {
 
     // Map: (txid_bytes, vout) → scripthash
     // This takes ~10-15 GB RAM for ~180M UTXOs.
-    let mut utxo_map: HashMap<([u8; 32], u32), [u8; 20]> =
+    let mut utxo_map: HashMap<([u8; 32], u32), Vec<u8>> =
         HashMap::with_capacity(dump.utxo_set_size as usize);
     let mut loaded: u64 = 0;
     let total = dump.utxo_set_size;
@@ -178,10 +191,7 @@ fn main() {
         let vout = txout.out_point.vout;
         let script = txout.script_pubkey;
 
-        // Compute HASH160 = RIPEMD160(SHA256(scriptPubKey))
-        let sha256_hash = sha256::Hash::hash(script.as_bytes());
-        let hash160 = ripemd160::Hash::hash(&sha256_hash.to_byte_array());
-        let script_hash: [u8; 20] = hash160.to_byte_array();
+        let script_hash = delta_script_hash(script.as_bytes(), schema_v3);
 
         utxo_map.insert((txid_bytes, vout), script_hash);
 
@@ -244,10 +254,10 @@ fn main() {
     );
 
     // Track new outputs created in range (may be spent within range)
-    let mut in_range_created: HashMap<([u8; 32], u32), ([u8; 20], u64)> = HashMap::new();
+    let mut in_range_created: HashMap<([u8; 32], u32), (Vec<u8>, u64)> = HashMap::new();
 
     // Per-scripthash delta
-    let mut deltas: HashMap<[u8; 20], ScriptDelta> = HashMap::new();
+    let mut deltas: HashMap<Vec<u8>, ScriptDelta> = HashMap::new();
 
     let t2 = Instant::now();
     let num_blocks = end_height - start_height;
@@ -271,7 +281,7 @@ fn main() {
                         created_and_consumed += 1;
                     } else if let Some(script_hash) = utxo_map.get(&key) {
                         // Pre-range UTXO spent → MINUS
-                        let delta = deltas.entry(*script_hash).or_default();
+                        let delta = deltas.entry(script_hash.clone()).or_default();
                         delta.spent.push(SpentRef {
                             txid: key.0,
                             vout: key.1,
@@ -291,9 +301,7 @@ fn main() {
                 let amount = output.value.to_sat();
 
                 // Compute scripthash for the new output
-                let sha256_hash = sha256::Hash::hash(output.script_pubkey.as_bytes());
-                let hash160 = ripemd160::Hash::hash(&sha256_hash.to_byte_array());
-                let script_hash: [u8; 20] = hash160.to_byte_array();
+                let script_hash = delta_script_hash(output.script_pubkey.as_bytes(), schema_v3);
 
                 in_range_created.insert((txid_bytes, vout as u32), (script_hash, amount));
             }
@@ -371,6 +379,7 @@ fn main() {
     );
     println!("[3] Writing grouped delta to {} ...", output_path);
 
+    build::schema_marker::record_or_exit(&output_path, schema_v3);
     let f = File::create(&output_path).expect("create delta file");
     let mut w = BufWriter::with_capacity(4 * 1024 * 1024, f);
 

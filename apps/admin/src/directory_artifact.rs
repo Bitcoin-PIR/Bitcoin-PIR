@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
 use pir_directory_nostr::{
+    assertion_v2::{
+        derive_provider_id_v2, HybridDirectorySigningKey, HybridOperatorAssertionV2,
+        HYBRID_ASSERTION_SEED_LEN,
+    },
     derive_provider_id, verify_directory_checkpoint_event_v1,
     verify_directory_entry_event_for_operator_v1, verify_directory_entry_event_v1,
     DirectoryAccessClassV1, DirectoryAssertionRollbackGuardV1, DirectoryAttestationV1,
@@ -41,6 +45,8 @@ enum DirectoryArtifactCommand {
     Keygen(DirectoryKeygenArgs),
     /// Bind an operator identity and its endpoints into one signed assertion.
     Assertion(AssertionArgs),
+    /// Bind a hybrid Ed25519 + ML-DSA-65 operator assertion (`version = 2`).
+    AssertionV2(AssertionArgs),
     /// Build one signed NIP-01 EVENT message for a provider entry.
     Entry(EntryArgs),
     /// Retire one provider ID without advertising an operator assertion or hints.
@@ -236,6 +242,7 @@ pub async fn run(args: DirectoryArtifactArgs) -> Result<(), String> {
     match args.command {
         DirectoryArtifactCommand::Keygen(args) => generate_directory_key(args),
         DirectoryArtifactCommand::Assertion(args) => build_assertion(args),
+        DirectoryArtifactCommand::AssertionV2(args) => build_assertion_v2(args),
         DirectoryArtifactCommand::Entry(args) => build_entry(args),
         DirectoryArtifactCommand::Tombstone(args) => build_tombstone(args),
         DirectoryArtifactCommand::Checkpoints(args) => build_checkpoints(args),
@@ -272,14 +279,8 @@ fn generate_directory_key(args: DirectoryKeygenArgs) -> Result<(), String> {
     Ok(())
 }
 
-fn build_assertion(args: AssertionArgs) -> Result<(), String> {
-    require_nonzero_time(args.now_unix)?;
-    validate_stable_server_id(&args.stable_server_id)?;
-    let operator_key = crate::keygen::read_secret_key(&args.operator_signing_key)?;
-    let operator_public = operator_key.verifying_key().to_bytes();
-    let provider_id = derive_provider_id(&operator_public, &args.stable_server_id);
-    let mut endpoints: Vec<_> = args
-        .endpoints
+fn collect_sorted_endpoints(urls: Vec<String>) -> Vec<DirectoryEndpointV1> {
+    let mut endpoints: Vec<_> = urls
         .into_iter()
         .map(|url| DirectoryEndpointV1 {
             transport: DirectoryTransportV1::Wss,
@@ -287,6 +288,16 @@ fn build_assertion(args: AssertionArgs) -> Result<(), String> {
         })
         .collect();
     endpoints.sort();
+    endpoints
+}
+
+fn build_assertion(args: AssertionArgs) -> Result<(), String> {
+    require_nonzero_time(args.now_unix)?;
+    validate_stable_server_id(&args.stable_server_id)?;
+    let operator_key = crate::keygen::read_secret_key(&args.operator_signing_key)?;
+    let operator_public = operator_key.verifying_key().to_bytes();
+    let provider_id = derive_provider_id(&operator_public, &args.stable_server_id);
+    let endpoints = collect_sorted_endpoints(args.endpoints);
     let assertion = DirectoryOperatorAssertionV1::sign(
         args.stable_server_id,
         args.assertion_epoch,
@@ -324,6 +335,53 @@ fn build_assertion(args: AssertionArgs) -> Result<(), String> {
                 .map_err(|error| error.to_string())?
         )
     );
+    Ok(())
+}
+
+fn build_assertion_v2(args: AssertionArgs) -> Result<(), String> {
+    require_nonzero_time(args.now_unix)?;
+    validate_stable_server_id(&args.stable_server_id)?;
+    let mut seed =
+        crate::keygen::read_secret_bytes::<HYBRID_ASSERTION_SEED_LEN>(&args.operator_signing_key)?;
+    let key = HybridDirectorySigningKey::from_seed(&seed);
+    seed.zeroize();
+    let ed_pk = key.ed25519_pubkey();
+    let pq_pk = *key.mldsa65_pubkey();
+    let provider_id = derive_provider_id_v2(&ed_pk, &pq_pk, &args.stable_server_id);
+    let endpoints = collect_sorted_endpoints(args.endpoints);
+    let rnd = fresh_auxiliary_randomness()?;
+    let assertion = HybridOperatorAssertionV2::sign(
+        args.stable_server_id,
+        args.assertion_epoch,
+        args.not_before,
+        args.valid_until,
+        endpoints,
+        &key,
+        &rnd,
+    )
+    .map_err(|error| format!("hybrid operator assertion signing failed: {error}"))?;
+    assertion
+        .verify_current_for(
+            &provider_id,
+            &ed_pk,
+            &pq_pk,
+            args.now_unix,
+            &DirectoryAssertionRollbackGuardV1::initial(),
+        )
+        .map_err(|error| format!("hybrid operator assertion self-verify failed: {error}"))?;
+    let bytes = assertion
+        .encode()
+        .map_err(|error| format!("hybrid operator assertion encoding failed: {error}"))?;
+    if HybridOperatorAssertionV2::decode(&bytes)
+        .map_err(|error| format!("hybrid operator assertion decode self-check failed: {error}"))?
+        != assertion
+    {
+        return Err("hybrid operator assertion decode check changed artifact".to_owned());
+    }
+    write_output(&args.out, &bytes, args.force)?;
+    println!("provider_id_v2={}", hex::encode(provider_id));
+    println!("operator_pubkey_ed25519={}", hex::encode(ed_pk));
+    println!("operator_pubkey_mldsa65={}", hex::encode(pq_pk));
     Ok(())
 }
 

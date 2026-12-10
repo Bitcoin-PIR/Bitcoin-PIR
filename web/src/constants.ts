@@ -30,6 +30,8 @@ export const CHUNK_MASTER_SEED = 0xa3f7c2d918e4b065n;
 
 export const REQ_GET_INFO_JSON = 0x03;
 export const REQ_GET_DB_CATALOG = 0x02;
+/** Schema-aware catalog: every database. The legacy answer is DB V2 only. */
+export const REQ_GET_DB_CATALOG_V2 = 0x16;
 
 // ─── OnionPIR per-bin Merkle constants (arity=120, two trees) ───────────────
 

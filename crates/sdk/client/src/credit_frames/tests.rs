@@ -89,6 +89,30 @@ fn harmony_and_oram_frames() {
         classify_frame(&frame(REQ_HARMONY_HINTS_V2_HALF, &half)),
         Some((MeteredOp::HarmonyContinuation, 0))
     );
+    assert_eq!(
+        classify_frame(&frame(REQ_HARMONY_HINTS_V3, &[0xff, 0x00, 2])),
+        Some((MeteredOp::HarmonyPoolEntry, 2))
+    );
+    assert_eq!(
+        classify_frame(&frame(REQ_HARMONY_HINTS_V3, &[0xff, 0x00, 0x00])),
+        None
+    );
+    let mut half_v3 = vec![0x22; 16];
+    half_v3.push(1);
+    assert_eq!(
+        classify_frame(&frame(REQ_HARMONY_HINTS_V3_HALF, &half_v3)),
+        Some((MeteredOp::HarmonyContinuation, 0))
+    );
+    let mut hints_256 = vec![0xbb; 32];
+    hints_256.push(3);
+    hints_256.push(10);
+    hints_256.push(2);
+    hints_256.extend_from_slice(&[0, 1]);
+    hints_256.push(1);
+    assert_eq!(
+        classify_frame(&frame(REQ_HARMONY_HINTS_256, &hints_256)),
+        Some((MeteredOp::HarmonyHintSet { level: 10 }, 1))
+    );
     let mut batch = vec![10u8];
     batch.extend_from_slice(&3u16.to_le_bytes());
     batch.extend_from_slice(&2u16.to_le_bytes());
@@ -117,6 +141,13 @@ fn harmony_and_oram_frames() {
     assert_eq!(
         classify_frame(&frame(REQ_ORAM_LOOKUP, &oram)),
         Some((MeteredOp::OramLookup, 1))
+    );
+    let mut oram_v3 = vec![2u8];
+    oram_v3.extend_from_slice(&2u16.to_le_bytes());
+    oram_v3.extend_from_slice(&[0u8; 64]);
+    assert_eq!(
+        classify_frame(&frame(REQ_ORAM_LOOKUP_V2, &oram_v3)),
+        Some((MeteredOp::OramLookup, 2))
     );
 }
 
@@ -155,7 +186,7 @@ fn onion_frames_and_unmetered_variants() {
         Some((MeteredOp::OnionTreeTops, 0))
     );
     for unmetered in [
-        0x00u8, 0x01, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x12, 0x40, 0x70, 0x80,
+        0x00u8, 0x01, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x12, 0x16, 0x40, 0x70, 0x80,
     ] {
         assert_eq!(
             classify_frame(&frame(unmetered, &[1, 2, 3])),

@@ -197,6 +197,51 @@ fn test_build_byte_keyed_table() {
 }
 
 #[test]
+fn test_db_v3_header_and_table() {
+    use crate::params::INDEX_PARAMS_V3;
+    use crate::seeds::{domain, ChainAnchor, SnapshotSeeds};
+
+    let anchor = ChainAnchor {
+        block_hash: [0x42; 32],
+        block_height: 850_123,
+    };
+    let seeds = SnapshotSeeds::derive_v3(&anchor);
+    let params = INDEX_PARAMS_V3.with_master_seed(seeds.index_master);
+    let bytes = write_header_with_anchor_v3(
+        &params,
+        12345,
+        seeds.index_tag,
+        &HeaderAnchor::Snapshot(anchor),
+    );
+    assert_eq!(
+        u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+        INDEX_PARAMS.magic ^ ANCHOR_MAGIC_V3_SNAPSHOT_XOR
+    );
+    let parsed = read_cuckoo_header_with_anchor(&bytes, &INDEX_PARAMS).unwrap();
+    assert_eq!(parsed.schema_version, 3);
+    verify_anchor_seeds(
+        &parsed,
+        domain::INDEX_CUCKOO_MASTER,
+        Some(domain::INDEX_TAG_FINGERPRINT),
+    )
+    .unwrap();
+
+    let items: Vec<[u8; 32]> = (0..10u8)
+        .map(|i| {
+            let mut sh = [0u8; 32];
+            sh[0] = i;
+            sh
+        })
+        .collect();
+    let refs: Vec<&[u8]> = items.iter().map(|s| s.as_slice()).collect();
+    let table = build_byte_keyed_table_v3(&refs, 0, &params, 10);
+    assert_eq!(table.iter().filter(|&&v| v != EMPTY).count(), 10);
+
+    // The legacy header has no slot-size field: offset 12 is slots_per_bin.
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 4);
+}
+
+#[test]
 fn test_build_int_keyed_table() {
     let ids: Vec<u32> = (0..10).collect();
     let table = build_int_keyed_table(&ids, 0, &CHUNK_PARAMS, 10);

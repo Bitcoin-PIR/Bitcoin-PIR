@@ -25,6 +25,7 @@ To commit Direct ORAM sources before BuildEvidence is created, provide all:
   --direct-index-hash-fns N
   --direct-index-load-factor-ppb N
   --direct-index-seed N
+  --schema-v3                    (32B script key / 37B INDEX records)
 
 Exit codes:
   0  manifest written
@@ -44,6 +45,7 @@ direct_slots=""
 direct_hash_fns=""
 direct_load_ppb=""
 direct_seed=""
+direct_schema=2
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --direct-oram-index) direct_index="${2:-}"; shift 2 ;;
@@ -52,9 +54,19 @@ while [ "$#" -gt 0 ]; do
         --direct-index-hash-fns) direct_hash_fns="${2:-}"; shift 2 ;;
         --direct-index-load-factor-ppb) direct_load_ppb="${2:-}"; shift 2 ;;
         --direct-index-seed) direct_seed="${2:-}"; shift 2 ;;
+        --schema-v3) direct_schema=3; shift ;;
         *) echo "error: unknown argument: $1" >&2; exit 64 ;;
     esac
 done
+
+direct_version=1
+script_hash_len=20
+index_record_size=25
+if [ "$direct_schema" -eq 3 ]; then
+    direct_version=2
+    script_hash_len=32
+    index_record_size=37
+fi
 
 direct_requested=0
 for value in "$direct_index" "$direct_chunks" "$direct_slots" "$direct_hash_fns" "$direct_load_ppb" "$direct_seed"; do
@@ -89,11 +101,11 @@ if [ "$direct_requested" -eq 1 ]; then
     direct_chunks_sha=$(hash_one "$direct_chunks")
     direct_index_bytes=$(wc -c < "$direct_index" | tr -d ' ')
     direct_chunks_bytes=$(wc -c < "$direct_chunks" | tr -d ' ')
-    [ $((direct_index_bytes % 25)) -eq 0 ] \
-        || { echo "error: direct INDEX bytes are not a multiple of 25" >&2; exit 1; }
+    [ $((direct_index_bytes % index_record_size)) -eq 0 ] \
+        || { echo "error: direct INDEX bytes are not a multiple of $index_record_size" >&2; exit 1; }
     [ $((direct_chunks_bytes % 40)) -eq 0 ] \
         || { echo "error: direct CHUNK bytes are not a multiple of 40" >&2; exit 1; }
-    direct_index_records=$((direct_index_bytes / 25))
+    direct_index_records=$((direct_index_bytes / index_record_size))
     direct_chunks_records=$((direct_chunks_bytes / 40))
 fi
 
@@ -124,7 +136,10 @@ generated_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     printf '\n'
     if [ "$direct_requested" -eq 1 ]; then
         printf '[direct_oram]\n'
-        printf 'version = 1\n'
+        printf 'version = %s\n' "$direct_version"
+        if [ "$direct_schema" -eq 3 ]; then
+            printf 'script_hash_len = %s\n' "$script_hash_len"
+        fi
         printf 'index_sha256 = "%s"\n' "$direct_index_sha"
         printf 'index_bytes = %s\n' "$direct_index_bytes"
         printf 'index_records = %s\n' "$direct_index_records"

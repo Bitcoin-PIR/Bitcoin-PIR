@@ -55,14 +55,19 @@ use crate::db_proof::{
 };
 #[cfg(feature = "onion")]
 use crate::protocol::reject_error_response;
-use crate::protocol::{decode_catalog, encode_request, REQ_GET_DB_CATALOG, RESP_DB_CATALOG};
+#[cfg(feature = "onion")]
+use crate::protocol::validate_script_keys;
+use crate::protocol::{
+    batch_schema, encode_request, request_catalog, v2_script_keys, validate_sync_plan,
+};
 use crate::transport::PirTransport;
 use crate::verified_roots::VerifiedRootState;
 use async_trait::async_trait;
 use pir_sdk::{
-    compute_sync_plan, merge_delta_batch, require_fresh_sync, require_sync_base, DatabaseCatalog,
-    DatabaseInfo, Instant, LeakageRecorder, PirBackendType, PirClient, PirError, PirMetrics,
-    PirResult, QueryResult, RoundKind, RoundProfile, ScriptHash, SyncPlan, SyncResult, SyncStep,
+    compute_sync_plan, compute_sync_plan_for_schema, merge_delta_batch, require_fresh_sync,
+    require_sync_base, DatabaseCatalog, DatabaseInfo, DualSchemaPirClient, Instant,
+    LeakageRecorder, PirBackendType, PirClient, PirError, PirMetrics, PirResult, QueryResult,
+    RoundKind, RoundProfile, ScriptHash, ScriptKey, SyncPlan, SyncResult, SyncStep,
 };
 use std::sync::Arc;
 
@@ -574,6 +579,12 @@ impl OnionClient {
                 || query_db.index_k != layout.index_k as u8
                 || query_db.chunk_k != layout.chunk_k as u8
                 || query_db.tag_seed != proof_db.tag_seed
+                // The Onion info JSON may deliver its own cuckoo seeds. Queries
+                // are placed with them, so they must be the chain-derived
+                // seeds of the proof catalog: with other seeds every probe
+                // lands in a real bin that verifies and holds another script.
+                || query_db.index_master_seed != proof_db.index_master_seed
+                || query_db.chunk_master_seed != proof_db.chunk_master_seed
             {
                 return Err(PirError::VerificationFailed(format!(
                     "server Onion query geometry disagrees with proof v2 for db_id {db_id}"
@@ -894,6 +905,65 @@ impl OnionClient {
         Ok(())
     }
 
+    /// Upgrade the OnionPIR connection using the 1-RTT hybrid X25519 +
+    /// ML-KEM-768 channel handshake (`REQ_HANDSHAKE_V2`).
+    pub async fn upgrade_to_secure_channel_v2(
+        &mut self,
+        server_static_pub: [u8; 32],
+        server_static_kem_ek: &[u8; crate::channel::MLKEM768_EK_LEN],
+    ) -> PirResult<()> {
+        let mut x25519_seed = [0u8; 32];
+        let mut kem_seed = [0u8; crate::channel::MLKEM768_SEED_LEN];
+        let mut encap_rand = [0u8; crate::channel::MLKEM768_ENCAP_RAND_LEN];
+        let mut hs_nonce = [0u8; 32];
+        for buf in [
+            &mut x25519_seed[..],
+            &mut kem_seed[..],
+            &mut encap_rand[..],
+            &mut hs_nonce[..],
+        ] {
+            getrandom::getrandom(buf)
+                .map_err(|e| PirError::Protocol(format!("getrandom: {}", e)))?;
+        }
+        self.upgrade_to_secure_channel_v2_with_seeds(
+            server_static_pub,
+            server_static_kem_ek,
+            x25519_seed,
+            kem_seed,
+            encap_rand,
+            hs_nonce,
+        )
+        .await
+    }
+
+    /// Binding-friendly hybrid upgrade for OnionPIR.
+    pub async fn upgrade_to_secure_channel_v2_with_seeds(
+        &mut self,
+        server_static_pub: [u8; 32],
+        server_static_kem_ek: &[u8; crate::channel::MLKEM768_EK_LEN],
+        x25519_seed: [u8; 32],
+        kem_seed: [u8; crate::channel::MLKEM768_SEED_LEN],
+        static_encap_rand: [u8; crate::channel::MLKEM768_ENCAP_RAND_LEN],
+        hs_nonce: [u8; 32],
+    ) -> PirResult<()> {
+        let raw = self
+            .conn
+            .take()
+            .ok_or_else(|| PirError::Protocol("upgrade: server not connected".into()))?;
+        let wrapped = crate::channel::establish_v2(
+            raw,
+            server_static_pub,
+            server_static_kem_ek,
+            x25519_seed,
+            kem_seed,
+            static_encap_rand,
+            hs_nonce,
+        )
+        .await?;
+        self.conn = Some(Box::new(wrapped));
+        Ok(())
+    }
+
     /// (Galois + GSW keys) which is populated during
     /// [`PirClient::fetch_catalog`]. Tests that want to bypass the wire
     /// entirely should drive query primitives directly, not through
@@ -972,25 +1042,24 @@ impl OnionClient {
 
     async fn try_fetch_dpf_catalog(&mut self) -> PirResult<DatabaseCatalog> {
         let conn = self.conn.as_mut().ok_or(PirError::NotConnected)?;
-        let req = encode_request(REQ_GET_DB_CATALOG, &[]);
-        let request_bytes = req.len() as u64;
-        let response = conn.roundtrip(&req).await?;
-        self.record_round(RoundProfile {
-            kind: RoundKind::Info,
-            server_id: 0,
-            db_id: None,
-            request_bytes,
-            response_bytes: (response.len() as u64).saturating_add(4),
-            items: Vec::new(),
-        });
-        if response.is_empty() || response[0] != RESP_DB_CATALOG {
-            return Err(PirError::Protocol("no DPF catalog available".into()));
+        let mut rounds = Vec::new();
+        let catalog = request_catalog(conn.as_mut(), &mut rounds).await;
+        for (request_bytes, response_bytes) in rounds {
+            self.record_round(RoundProfile {
+                kind: RoundKind::Info,
+                server_id: 0,
+                db_id: None,
+                request_bytes,
+                response_bytes,
+                items: Vec::new(),
+            });
         }
-        decode_catalog(&response[1..])
+        catalog
     }
 
     /// Execute a single sync step for a batch of script hashes.
     #[cfg(feature = "onion")]
+    #[allow(dead_code)]
     #[tracing::instrument(level = "debug", skip_all, fields(backend = "onion", db_id = _step.db_id, step = %_step.name, height = _step.tip_height, num_queries = script_hashes.len()))]
     async fn execute_step(
         &mut self,
@@ -998,11 +1067,21 @@ impl OnionClient {
         _step: &SyncStep,
         db_info: &DatabaseInfo,
     ) -> PirResult<Vec<Option<QueryResult>>> {
-        // Strict sync has already required verified roots and preflighted the
-        // Onion tree-tops. Empty input must not initialise FHE or register keys.
+        self.execute_step_keys(&v2_script_keys(script_hashes), _step, db_info)
+            .await
+    }
+
+    #[cfg(feature = "onion")]
+    async fn execute_step_keys(
+        &mut self,
+        script_hashes: &[ScriptKey],
+        _step: &SyncStep,
+        db_info: &DatabaseInfo,
+    ) -> PirResult<Vec<Option<QueryResult>>> {
         if script_hashes.is_empty() {
             return Ok(Vec::new());
         }
+        validate_script_keys(db_info, script_hashes)?;
 
         let params = self
             .onion_params
@@ -1046,14 +1125,14 @@ impl OnionClient {
                 None => {
                     log::info!(
                         "[PIR-AUDIT] OnionPIR scripthash {}: NOT FOUND",
-                        hex_short(&script_hashes[idx])
+                        hex_short(script_hashes[idx].as_bytes())
                     );
                     None
                 }
                 Some(ir) if ir.num_entries == 0 => {
                     log::info!(
                         "[PIR-AUDIT] OnionPIR scripthash {}: WHALE (excluded)",
-                        hex_short(&script_hashes[idx])
+                        hex_short(script_hashes[idx].as_bytes())
                     );
                     Some(QueryResult {
                         entries: Vec::new(),
@@ -1086,7 +1165,7 @@ impl OnionClient {
                     log::info!(
                         "[PIR-AUDIT] OnionPIR scripthash {}: FOUND {} UTXOs \
                          (entry_id={}, num_entries={}, byte_offset={})",
-                        hex_short(&script_hashes[idx]),
+                        hex_short(script_hashes[idx].as_bytes()),
                         entries.len(),
                         ir.entry_id,
                         ir.num_entries,
@@ -1290,6 +1369,7 @@ impl OnionClient {
 
     /// Fail-closed fallback when the `onion` feature is disabled.
     #[cfg(not(feature = "onion"))]
+    #[allow(dead_code)]
     #[tracing::instrument(level = "debug", skip_all, fields(backend = "onion", db_id = _step.db_id, step = %_step.name, height = _step.tip_height, num_queries = script_hashes.len()))]
     async fn execute_step(
         &mut self,
@@ -1303,8 +1383,22 @@ impl OnionClient {
             script_hashes.len()
         )))
     }
+
+    #[cfg(not(feature = "onion"))]
+    async fn execute_step_keys(
+        &mut self,
+        script_keys: &[ScriptKey],
+        _step: &SyncStep,
+        _db_info: &DatabaseInfo,
+    ) -> PirResult<Vec<Option<QueryResult>>> {
+        Err(PirError::BackendState(format!(
+            "OnionPIR support is not compiled in; cannot query {} script key(s)",
+            script_keys.len()
+        )))
+    }
 }
 
+mod dual;
 mod fhe_query;
 mod helpers;
 

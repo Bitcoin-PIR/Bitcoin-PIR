@@ -6,6 +6,7 @@
 
 use clap::Args;
 use ed25519_dalek::SigningKey;
+use pir_identity::hybrid::{HybridSigningKey, HYBRID_SEED_LEN};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -23,10 +24,31 @@ pub struct KeygenArgs {
     /// the operator's only copy of the privkey).
     #[arg(long)]
     pub force: bool,
+    /// Generate a 64-byte hybrid Ed25519 + ML-DSA-65 seed key instead of
+    /// an Ed25519-only 32-byte key.
+    #[arg(long)]
+    pub hybrid: bool,
 }
 
 pub fn run(args: KeygenArgs) -> Result<(), String> {
     let out = args.out.unwrap_or_else(default_keyfile_path);
+
+    if args.hybrid {
+        let mut seed = [0u8; HYBRID_SEED_LEN];
+        getrandom::getrandom(&mut seed).map_err(|error| format!("getrandom: {error}"))?;
+        let vk = HybridSigningKey::from_seed(&seed).verifying_key();
+        let write_result = write_secret_key(&out, &seed, args.force);
+        seed.zeroize();
+        write_result?;
+
+        eprintln!(
+            "wrote hybrid secret seed (64 bytes, mode 0600) to {}",
+            out.display()
+        );
+        println!("ed25519_pubkey={}", hex::encode(vk.ed25519));
+        println!("mldsa65_pubkey={}", hex::encode(*vk.mldsa65));
+        return Ok(());
+    }
 
     let mut seed = [0u8; 32];
     getrandom::getrandom(&mut seed).map_err(|error| format!("getrandom: {error}"))?;
@@ -95,6 +117,14 @@ pub(crate) fn read_secret_bytes<const N: usize>(path: &Path) -> Result<[u8; N], 
 pub fn read_secret_key(path: &Path) -> Result<SigningKey, String> {
     let mut seed = read_secret_bytes::<32>(path)?;
     let key = SigningKey::from_bytes(&seed);
+    seed.zeroize();
+    Ok(key)
+}
+
+/// Read a 64-byte hybrid Ed25519 + ML-DSA-65 seed key from `path`.
+pub fn read_hybrid_signing_key(path: &Path) -> Result<HybridSigningKey, String> {
+    let mut seed = read_secret_bytes::<HYBRID_SEED_LEN>(path)?;
+    let key = HybridSigningKey::from_seed(&seed);
     seed.zeroize();
     Ok(key)
 }

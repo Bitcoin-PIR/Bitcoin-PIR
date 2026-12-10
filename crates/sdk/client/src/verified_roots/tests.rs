@@ -20,6 +20,7 @@ fn db(height: u32) -> DatabaseInfo {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: vec![],
+        schema: pir_sdk::DbSchema::V2,
     }
 }
 

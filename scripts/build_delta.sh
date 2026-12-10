@@ -75,6 +75,17 @@ CHUNK_CUCKOO_OUT="$DELTA_OUT_DIR/chunk_pir_cuckoo.bin"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+# DB_SCHEMA=3 builds DB V3 (32-byte SHA-256 script keys). Every stage that
+# depends on the key width takes --schema-v3 from this one switch, and each
+# stage checks the schema marker of its input, so the pipeline cannot mix
+# schemas.
+DB_SCHEMA="${DB_SCHEMA:-2}"
+case "$DB_SCHEMA" in
+    2) SCHEMA_FLAG=() ;;
+    3) SCHEMA_FLAG=(--schema-v3) ;;
+    *) echo "ERROR: DB_SCHEMA must be 2 or 3, got: $DB_SCHEMA" >&2; exit 1 ;;
+esac
+
 cd "$PROJECT_DIR"
 
 mkdir -p "$INTERMEDIATE_DIR"
@@ -86,6 +97,7 @@ echo "========================================"
 echo "Snapshot:    $SNAPSHOT"
 echo "Bitcoin dir: $BITCOIN_DIR"
 echo "Range:       $START_HEIGHT -> $END_HEIGHT"
+echo "DB schema:   V$DB_SCHEMA"
 echo "Output dir:  $DELTA_OUT_DIR"
 echo ""
 
@@ -101,17 +113,21 @@ echo ""
 
 # ── Step 1: compute the grouped delta ───────────────────────────────────────
 echo "[1/5] delta_gen_0 — computing grouped delta..."
-./target/release/delta_gen_0 "$SNAPSHOT" "$BITCOIN_DIR" "$START_HEIGHT" "$END_HEIGHT"
+./target/release/delta_gen_0 "$SNAPSHOT" "$BITCOIN_DIR" "$START_HEIGHT" "$END_HEIGHT" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 2: pack into chunks + index ────────────────────────────────────────
 echo "[2/5] delta_gen_1 — packing into chunks + index..."
-./target/release/delta_gen_1 "$START_HEIGHT" "$END_HEIGHT"
+./target/release/delta_gen_1 "$START_HEIGHT" "$END_HEIGHT" "${SCHEMA_FLAG[@]}"
 if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
     echo "[2/5] Preserving direct ORAM inputs..."
     mkdir -p "$ORAM_DIRECT_INPUT_DIR"
     cp -f "$DELTA_INDEX_FILE" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin"
     cp -f "$DELTA_CHUNKS_FILE" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_nodust.bin"
+    rm -f "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin.schema"
+    if [[ -f "$DELTA_INDEX_FILE.schema" ]]; then
+        cp -f "$DELTA_INDEX_FILE.schema" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin.schema"
+    fi
     (
         cd "$ORAM_DIRECT_INPUT_DIR"
         sha256sum utxo_chunks_index_nodust.bin utxo_chunks_nodust.bin > direct-inputs.sha256
@@ -131,12 +147,12 @@ fi
 
 # ── Step 3: build INDEX cuckoo for the delta ────────────────────────────────
 echo "[3/5] build_cuckoo_generic index — building delta INDEX cuckoo..."
-./target/release/build_cuckoo_generic index "$DELTA_INDEX_FILE" "$INDEX_CUCKOO_OUT" "${ANCHOR_FLAG[@]}"
+./target/release/build_cuckoo_generic index "$DELTA_INDEX_FILE" "$INDEX_CUCKOO_OUT" "${ANCHOR_FLAG[@]}" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 4: build CHUNK cuckoo for the delta ────────────────────────────────
 echo "[4/5] build_cuckoo_generic chunk — building delta CHUNK cuckoo..."
-./target/release/build_cuckoo_generic chunk "$DELTA_CHUNKS_FILE" "$DELTA_INDEX_FILE" "$CHUNK_CUCKOO_OUT" "${ANCHOR_FLAG[@]}"
+./target/release/build_cuckoo_generic chunk "$DELTA_CHUNKS_FILE" "$DELTA_INDEX_FILE" "$CHUNK_CUCKOO_OUT" "${ANCHOR_FLAG[@]}" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 5: build per-bucket bin Merkle for the delta dir ───────────────────
@@ -153,6 +169,7 @@ if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
         --direct-index-hash-fns "$DIRECT_ORAM_INDEX_HASH_FNS"
         --direct-index-load-factor-ppb "$DIRECT_ORAM_INDEX_LOAD_FACTOR_PPB"
         --direct-index-seed "$DIRECT_ORAM_INDEX_SEED"
+        "${SCHEMA_FLAG[@]}"
     )
 fi
 "$SCRIPT_DIR/build_db_manifest.sh" "$DELTA_OUT_DIR" "${manifest_direct_args[@]}"
