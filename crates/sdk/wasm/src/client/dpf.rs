@@ -292,7 +292,7 @@ impl WasmDpfClient {
             server_index as usize,
         );
         let seeds = HybridAttestSeeds::generate()?;
-        let nonce = seeds.attest_nonce(random_32()?);
+        let nonce = seeds.attest_nonce();
         let result = self.inner.attest_v3(server_index, nonce).await;
         let Some(verified) = hybrid_attest_outcome(result).map_err(err_to_js)? else {
             return Ok(None);
@@ -644,5 +644,22 @@ impl WasmDpfClient {
             cb: SendWrapper::new(cb),
         });
         self.inner.set_state_listener(Some(listener));
+    }
+}
+
+#[cfg(test)]
+impl WasmDpfClient {
+    /// Drive the wrapped client over injected transports.
+    pub(super) fn connect_with_transport(
+        &mut self,
+        conn0: Box<dyn pir_sdk_client::PirTransport>,
+        conn1: Box<dyn pir_sdk_client::PirTransport>,
+    ) {
+        self.inner.connect_with_transport(conn0, conn1);
+    }
+
+    /// The hybrid binding cached for `server_index`.
+    pub(super) fn hybrid_binding(&self, server_index: usize) -> Option<&HybridAttestSeeds> {
+        self.attest_hybrid_seeds[server_index].as_ref()
     }
 }

@@ -4,6 +4,7 @@ fn hybrid_seeds(tag: u8) -> HybridAttestSeeds {
     HybridAttestSeeds {
         x25519: Zeroizing::new([tag; 32]),
         kem: Zeroizing::new([tag ^ 0xff; MLKEM768_SEED_LEN]),
+        attest_random: [0x42; 32],
     }
 }
 
@@ -36,27 +37,27 @@ fn hybrid_attestation_seeds_are_consumed_once() {
 #[test]
 fn the_hybrid_attest_nonce_commits_to_both_ephemeral_public_keys() {
     let seeds = hybrid_seeds(7);
-    let random = [0x42u8; 32];
     let (x25519_pub, kem_ek) =
         pir_channel::hybrid_client_eph_pubs_from_seeds(*seeds.x25519, *seeds.kem);
     assert_eq!(
-        seeds.attest_nonce(random),
-        pir_core::attest::derive_attest_nonce_v2(x25519_pub, &kem_ek, random)
+        seeds.attest_nonce(),
+        pir_core::attest::derive_attest_nonce_v2(x25519_pub, &kem_ek, seeds.attest_random)
     );
     // Another X25519 key, another ML-KEM key, another nonce. (Byte 1: X25519
     // clamps the low three bits of byte 0, which do not change the key.)
     let mut other = hybrid_seeds(7);
     other.x25519[1] ^= 1;
-    assert_ne!(other.attest_nonce(random), seeds.attest_nonce(random));
+    assert_ne!(other.attest_nonce(), seeds.attest_nonce());
     let mut other = hybrid_seeds(7);
     other.kem[0] ^= 1;
-    assert_ne!(other.attest_nonce(random), seeds.attest_nonce(random));
+    assert_ne!(other.attest_nonce(), seeds.attest_nonce());
 
     let (Ok(a), Ok(b)) = (HybridAttestSeeds::generate(), HybridAttestSeeds::generate()) else {
         panic!("entropy");
     };
     assert_ne!(*a.x25519, *b.x25519);
     assert_ne!(*a.kem, *b.kem);
+    assert_ne!(a.attest_random, b.attest_random);
 }
 
 /// Only an error frame from the server means "no hybrid channel here": any

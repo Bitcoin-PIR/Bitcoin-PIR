@@ -150,12 +150,13 @@ fn validate_master_key_256_len(len: usize) -> Result<(), String> {
 
 type AttestSeedSlots = [Option<[u8; 32]>; 2];
 
-/// The client's ephemeral secrets of one hybrid attestation, kept from
-/// `attestV3` until `upgradeToSecureChannelV2` consumes them: the attest nonce
-/// commits to their public keys.
+/// The client's side of one hybrid attestation, kept from `attestV3` until
+/// `upgradeToSecureChannelV2` consumes it: the two ephemeral secrets, and the
+/// salt of the attest nonce that commits to their public keys.
 struct HybridAttestSeeds {
     x25519: Zeroizing<[u8; 32]>,
     kem: Zeroizing<[u8; MLKEM768_SEED_LEN]>,
+    attest_random: [u8; 32],
 }
 
 impl HybridAttestSeeds {
@@ -163,16 +164,18 @@ impl HybridAttestSeeds {
         let mut seeds = Self {
             x25519: Zeroizing::new([0u8; 32]),
             kem: Zeroizing::new([0u8; MLKEM768_SEED_LEN]),
+            attest_random: [0u8; 32],
         };
         getrandom::getrandom(&mut seeds.x25519[..])
             .and_then(|()| getrandom::getrandom(&mut seeds.kem[..]))
+            .and_then(|()| getrandom::getrandom(&mut seeds.attest_random))
             .map_err(|e| JsError::new(&format!("getrandom: {e}")))?;
         Ok(seeds)
     }
 
     /// The `REQ_ATTEST_V3` nonce that commits to both public keys.
-    fn attest_nonce(&self, random_32: [u8; 32]) -> [u8; 32] {
-        pir_sdk_client::attest::bound_nonce_v2_for(*self.x25519, *self.kem, random_32)
+    fn attest_nonce(&self) -> [u8; 32] {
+        pir_sdk_client::attest::bound_nonce_v2_for(*self.x25519, *self.kem, self.attest_random)
     }
 }
 
@@ -617,3 +620,8 @@ pub use oram::{prp_fastprp, prp_fastprp_256, prp_hmr12, prp_hmr12_256, WasmOramC
 
 #[cfg(test)]
 mod tests;
+
+// Native-only: these tests drive the clients against `pir-runtime-core`, the
+// server side of the protocol, which does not compile to wasm32.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod channel_tests;

@@ -284,7 +284,7 @@ impl WasmHarmonyClient {
             server_index as usize,
         );
         let seeds = HybridAttestSeeds::generate()?;
-        let nonce = seeds.attest_nonce(random_32()?);
+        let nonce = seeds.attest_nonce();
         let result = self.inner.attest_v3(server_index, nonce).await;
         let Some(verified) = hybrid_attest_outcome(result).map_err(err_to_js)? else {
             return Ok(None);
@@ -781,5 +781,22 @@ impl WasmHarmonyClient {
             .fetch_complete_hints_with_progress(&db_info, &prog)
             .await
             .map_err(err_to_js)
+    }
+}
+
+#[cfg(test)]
+impl WasmHarmonyClient {
+    /// Drive the wrapped client over injected transports (hint, query).
+    pub(super) fn connect_with_transport(
+        &mut self,
+        hint: Box<dyn pir_sdk_client::PirTransport>,
+        query: Box<dyn pir_sdk_client::PirTransport>,
+    ) {
+        self.inner.connect_with_transport(hint, query);
+    }
+
+    /// The hybrid binding cached for `server_index` (0 = hint, 1 = query).
+    pub(super) fn hybrid_binding(&self, server_index: usize) -> Option<&HybridAttestSeeds> {
+        self.attest_hybrid_seeds[server_index].as_ref()
     }
 }
