@@ -222,8 +222,9 @@ with the earlier parameter set, same machine, same script hashes.
 
 All 420 lookups returned what the database holds (300 found, 120 absent)
 with every Merkle proof verified. The first batch of a connection takes
-about 3.5 s longer: key generation and registration. The "before" times are
-with the tables in the page cache; so are the "now" times. The "before"
+about 3.5 s longer: key generation and registration. The "before" time is
+that of the last three of that run's seven batches; its first four took
+20.6 to 39.9 s, for a reason that was not investigated. The "before"
 bytes are the wire profile recorded against the production server in
 `web/test/fixtures/onion_corpus.json`; both byte counts include the Merkle
 tree-tops, which a client fetches with every batch (2,380,018 bytes before,
