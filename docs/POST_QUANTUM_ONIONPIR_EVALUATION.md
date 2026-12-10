@@ -111,8 +111,36 @@ Switching the active OnionPIRv2 config changes `PolyDegree` and `entry_size` (`3
 
 ---
 
-## 6. Limits of this Evaluation
+## 6. Measurement on the Mainnet `976083` Database
+
+Both parameter sets were run end to end on the same data: `unified_server` and the Rust `OnionClient` over a local WebSocket (the `onion_noise_probe` example of `pir-sdk-client`), for 300 script hashes that are in the database and 120 that are not, in batches of 60. The baseline ran against the attested production tables (`entry_size = 3328`). The `CONFIG_N4096_K2_PQ80` tables were rebuilt from the same `976083` snapshot with `tools/db-builder` (`gen_1_onion` to `gen_4_build_merkle_onion`, about 10 minutes, 51 GB). Under both, all 300 addresses were found and passed Merkle verification.
+
+A query is answered from one PBC group's table, not from the whole database, so these are the table sizes that set the noise:
+
+| Per-group table | Baseline (`3328 B`) | `CONFIG_N4096_K2_PQ80` (`7680 B`) |
+| --- | ---: | ---: |
+| CHUNK bins | 38,572 (122 MiB) | 16,348 (120 MiB) |
+| INDEX bins | 10,452 (33 MiB) | 4,512 (33 MiB) |
+| INDEX slots per bin | 221 | 512 |
+| Merkle sibling plaintexts, INDEX / DATA | 101 / 371 | 19 / 69 |
+
+Decryption noise as the client library reports it for each decryption, `budget = floor(log2(q / (2t * max_noise)))`, with `max_noise` the largest noise over the plaintext's coefficients:
+
+| | Baseline | `CONFIG_N4096_K2_PQ80` |
+| --- | ---: | ---: |
+| Decryptions | 2,280 | 2,279 |
+| Failure threshold `q / 2t` | about 253 | about 4.19 million (`2^22`) |
+| INDEX and CHUNK tables, budget | 0 bits in 104 of 1,140, 1 bit in the rest | 9 bits in 67, 10 bits in 1,067, 11 bits in 6 |
+| INDEX and CHUNK tables, largest `max_noise` | 159, 63% of the threshold | 6,326, 0.15% of the threshold |
+| INDEX and CHUNK tables, median `max_noise` | 106 | 3,026 |
+| Merkle sibling tables, budget | 1 bit in 10 of 1,140, 2 bits in the rest | 14 to 16 bits |
+
+The baseline decrypts correctly today, with no bit of budget to spare on its main tables. If the per-coefficient noise is Gaussian, the medians put its threshold at about 8.5 standard deviations; the same reading puts `CONFIG_N4096_K2_PQ80` beyond 5,000.
+
+---
+
+## 7. Limits of this Evaluation
 
 - **Security estimates**: the figures in §2 come from an in-house primal-uSVP / dual Core-SVP estimator that is not part of this repository. They have not been cross-checked against the lattice-estimator, so they are estimates, not an independent security analysis.
-- **Noise margin**: the budgets in §3 are from 5 query indices per configuration at `64 MiB` and `512 MiB`; the `bench_pq` harness is not part of this repository either. The production database is about `3 GB`, with more first-dimension plaintexts and GSW folds, and its noise margin under `CONFIG_N4096_K2_PQ80` has not been measured.
+- **Noise margin**: §3 has 5 query indices per configuration from a `bench_pq` harness that is not part of this repository. §6 is one snapshot, one machine and 420 addresses; the delta databases and a DB V3 layout (`index_slot_size = 23`, 333 slots per bin) were not measured.
 - **Deployment**: the production database, its attested proofs and the web pins still describe `3328`-byte bins. This parameter set is live only once those are rebuilt, re-attested and re-pinned.

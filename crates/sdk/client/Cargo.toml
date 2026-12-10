@@ -187,6 +187,10 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["h
 name = "onion_leakage_dump"
 required-features = ["onion"]
 
+[[example]]
+name = "onion_noise_probe"
+required-features = ["onion"]
+
 [dev-dependencies]
 env_logger = "0.11"
 # Signs test announcement bundles in the announce tests.
