@@ -255,10 +255,14 @@ snapshot took 2,717 s and peaked at 60.34 GB.
 
 ## 8. Not verified
 
-- Anything on x86: HEXL, AVX2 and AVX-512 paths are compiled and tested by
-  CI only as far as the workspace tests go. The fork has no CI of its own;
-  its C++ tests were run on arm64 and, under Rosetta with HEXL 1.2.6, on
-  x86_64.
+- Performance on x86: nothing was timed there. Correctness on x86_64 is
+  covered by the fork's CI (OnionPIRv2-fork#10), which runs the library's
+  C++ self-tests and Rust tests with the portable shim and with Intel HEXL
+  1.2.6 at `-march=x86-64-v3`; its runs passed on an AVX2-only CPU (AMD EPYC
+  7763) and on an AVX-512 CPU (AMD EPYC 9V74), where HEXL picks its AVX-512
+  kernels. This repository's CI builds the library without HEXL. The
+  library's own AVX-512 kernels are compiled only with an AVX-512 `-march`
+  and were not run.
 - The Gaussian tail beyond about 5 standard deviations (§4).
 - `flake.nix`: the `onionpir-0.3.0` hash was computed with a NAR serializer
   that reproduces the previous entry; it has not been through `nix build`.
@@ -288,3 +292,7 @@ attested proofs and `web/src/attest-pin.ts` describe 3328-byte bins.
    `onion_sibling_query_ms` in `crates/trust/pir-credit/src/gas.rs` on the
    reference machine. They were fitted to the earlier parameter set; the
    byte counts they multiply now come from the new tables.
+7. Regenerate `web/test/fixtures/onion_corpus.json`, the wire profile
+   recorded against production. The scheduled live tests
+   (`pir-sdk-integration.yml`) fail on `main` between merging this and
+   upgrading the servers.
