@@ -1,15 +1,98 @@
 use super::*;
 
+fn hybrid_seeds(tag: u8) -> HybridAttestSeeds {
+    HybridAttestSeeds {
+        x25519: Zeroizing::new([tag; 32]),
+        kem: Zeroizing::new([tag ^ 0xff; MLKEM768_SEED_LEN]),
+    }
+}
+
 #[test]
 fn failed_reattest_clears_the_previous_handshake_seed() {
     let mut slots: AttestSeedSlots = [Some([0x11; 32]), Some([0x22; 32])];
+    let mut hybrid: HybridAttestSeedSlots = [Some(hybrid_seeds(1)), Some(hybrid_seeds(2))];
 
     // `begin_attest_attempt` runs before randomness or network I/O. A
-    // failure after this point leaves no older binding available.
-    begin_attest_attempt(&mut slots, 0);
+    // failure after this point leaves no older binding available, of either
+    // channel kind: the last attestation alone decides which upgrade can run.
+    begin_attest_attempt(&mut slots, &mut hybrid, 0);
 
     assert_eq!(slots[0], None);
+    assert!(hybrid[0].is_none());
     assert_eq!(slots[1], Some([0x22; 32]));
+    assert!(hybrid[1].is_some());
+}
+
+#[test]
+fn hybrid_attestation_seeds_are_consumed_once() {
+    let mut hybrid: HybridAttestSeedSlots = [Some(hybrid_seeds(1)), Some(hybrid_seeds(2))];
+
+    let taken = take_hybrid_attest_seeds(&mut hybrid, 1).expect("bound by attestV3");
+    assert_eq!(*taken.x25519, [2u8; 32]);
+    assert!(take_hybrid_attest_seeds(&mut hybrid, 1).is_none());
+    assert!(hybrid[0].is_some());
+}
+
+#[test]
+fn the_hybrid_attest_nonce_commits_to_both_ephemeral_public_keys() {
+    let seeds = hybrid_seeds(7);
+    let random = [0x42u8; 32];
+    let (x25519_pub, kem_ek) =
+        pir_channel::hybrid_client_eph_pubs_from_seeds(*seeds.x25519, *seeds.kem);
+    assert_eq!(
+        seeds.attest_nonce(random),
+        pir_core::attest::derive_attest_nonce_v2(x25519_pub, &kem_ek, random)
+    );
+    // Another X25519 key, another ML-KEM key, another nonce. (Byte 1: X25519
+    // clamps the low three bits of byte 0, which do not change the key.)
+    let mut other = hybrid_seeds(7);
+    other.x25519[1] ^= 1;
+    assert_ne!(other.attest_nonce(random), seeds.attest_nonce(random));
+    let mut other = hybrid_seeds(7);
+    other.kem[0] ^= 1;
+    assert_ne!(other.attest_nonce(random), seeds.attest_nonce(random));
+
+    let (Ok(a), Ok(b)) = (HybridAttestSeeds::generate(), HybridAttestSeeds::generate()) else {
+        panic!("entropy");
+    };
+    assert_ne!(*a.x25519, *b.x25519);
+    assert_ne!(*a.kem, *b.kem);
+}
+
+/// Only an error frame from the server means "no hybrid channel here": any
+/// other failure of the attestation stays a failure.
+#[test]
+fn only_an_error_frame_means_the_server_has_no_hybrid_channel() {
+    use pir_sdk::PirError;
+
+    let refused = hybrid_attest_outcome(Err(PirError::ServerError(
+        "unsupported request 0x15 for primary role".into(),
+    )));
+    assert!(matches!(refused, Ok(None)));
+
+    for failure in [
+        PirError::Protocol("unexpected response variant 0x05 for attest v3".into()),
+        PirError::Decode("attest v3 response truncated".into()),
+        PirError::ConnectionClosed("socket closed".into()),
+    ] {
+        assert!(hybrid_attest_outcome(Err(failure)).is_err());
+    }
+}
+
+#[test]
+fn hybrid_server_keys_must_have_their_exact_lengths() {
+    let (x25519, kem_ek) = hybrid_server_keys(&[1u8; 32], &[2u8; MLKEM768_EK_LEN]).unwrap();
+    assert_eq!(x25519, [1u8; 32]);
+    assert_eq!(*kem_ek, [2u8; MLKEM768_EK_LEN]);
+
+    assert!(hybrid_server_keys(&[1u8; 31], &[2u8; MLKEM768_EK_LEN])
+        .unwrap_err()
+        .contains("X25519 key must be 32 bytes"));
+    // A classical attestation has no ML-KEM key to hand over.
+    assert!(hybrid_server_keys(&[1u8; 32], &[])
+        .unwrap_err()
+        .contains("ML-KEM-768 key must be 1184 bytes, got 0"));
+    assert!(hybrid_server_keys(&[1u8; 32], &[2u8; 32]).is_err());
 }
 
 #[test]

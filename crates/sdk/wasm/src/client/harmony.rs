@@ -26,6 +26,8 @@ pub struct WasmHarmonyClient {
     /// server, index 1 = query server. See
     /// [`WasmDpfClient::attest_eph_seeds`].
     attest_eph_seeds: [Option<[u8; 32]>; 2],
+    /// The same cache for the hybrid channel (`attestV3`).
+    attest_hybrid_seeds: HybridAttestSeedSlots,
 }
 
 #[wasm_bindgen]
@@ -39,6 +41,7 @@ impl WasmHarmonyClient {
         Self {
             inner: HarmonyClient::new(hint_server_url, query_server_url),
             attest_eph_seeds: [None, None],
+            attest_hybrid_seeds: [None, None],
         }
     }
 
@@ -108,6 +111,7 @@ impl WasmHarmonyClient {
     #[wasm_bindgen(js_name = disconnect)]
     pub async fn disconnect(&mut self) -> Result<(), JsError> {
         self.attest_eph_seeds = [None, None];
+        self.attest_hybrid_seeds = [None, None];
         self.inner.disconnect().await.map_err(err_to_js)
     }
 
@@ -238,7 +242,11 @@ impl WasmHarmonyClient {
                 server_index
             )));
         }
-        begin_attest_attempt(&mut self.attest_eph_seeds, server_index as usize);
+        begin_attest_attempt(
+            &mut self.attest_eph_seeds,
+            &mut self.attest_hybrid_seeds,
+            server_index as usize,
+        );
         let mut eph_seed = [0u8; 32];
         let mut random_32 = [0u8; 32];
         getrandom::getrandom(&mut eph_seed)
@@ -253,7 +261,36 @@ impl WasmHarmonyClient {
             .await
             .map_err(err_to_js)?;
         self.attest_eph_seeds[server_index as usize] = Some(eph_seed);
-        Ok(WasmAttestVerification { inner: v })
+        Ok(WasmAttestVerification::from_inner(v))
+    }
+
+    /// Hybrid counterpart of [`Self::attest`] (`REQ_ATTEST_V3`) for the hint
+    /// (`serverIndex=0`) or query (`serverIndex=1`) server; `undefined` when
+    /// that server has no hybrid channel. See [`WasmDpfClient::attest_v3`].
+    #[wasm_bindgen(js_name = attestV3)]
+    pub async fn attest_v3(
+        &mut self,
+        server_index: u8,
+    ) -> Result<Option<WasmAttestVerification>, JsError> {
+        if server_index >= 2 {
+            return Err(JsError::new(&format!(
+                "attestV3: serverIndex must be 0 or 1, got {}",
+                server_index
+            )));
+        }
+        begin_attest_attempt(
+            &mut self.attest_eph_seeds,
+            &mut self.attest_hybrid_seeds,
+            server_index as usize,
+        );
+        let seeds = HybridAttestSeeds::generate()?;
+        let nonce = seeds.attest_nonce(random_32()?);
+        let result = self.inner.attest_v3(server_index, nonce).await;
+        let Some(verified) = hybrid_attest_outcome(result).map_err(err_to_js)? else {
+            return Ok(None);
+        };
+        self.attest_hybrid_seeds[server_index as usize] = Some(seeds);
+        Ok(Some(WasmAttestVerification::from_v3(verified)))
     }
 
     /// Send REQ_ANNOUNCE to the hint (`serverIndex=0`) or query
@@ -389,6 +426,52 @@ impl WasmHarmonyClient {
             .await
             .map_err(err_to_js)?;
         Ok(())
+    }
+
+    /// Wrap both server connections (hint + query) with the hybrid X25519 +
+    /// ML-KEM-768 encrypted channel. See
+    /// [`WasmDpfClient::upgrade_to_secure_channel_v2`]; arguments are
+    /// `(hint, query)`.
+    #[wasm_bindgen(js_name = upgradeToSecureChannelV2)]
+    pub async fn upgrade_to_secure_channel_v2(
+        &mut self,
+        hint_server_static_pub: &[u8],
+        hint_server_static_kem_ek: &[u8],
+        query_server_static_pub: &[u8],
+        query_server_static_kem_ek: &[u8],
+    ) -> Result<(), JsError> {
+        let (hint_pub, hint_kem_ek) =
+            hybrid_server_keys(hint_server_static_pub, hint_server_static_kem_ek)
+                .map_err(|e| JsError::new(&format!("upgradeToSecureChannelV2: hint server {e}")))?;
+        let (query_pub, query_kem_ek) =
+            hybrid_server_keys(query_server_static_pub, query_server_static_kem_ek).map_err(
+                |e| JsError::new(&format!("upgradeToSecureChannelV2: query server {e}")),
+            )?;
+        let hint_seeds = take_hybrid_attest_seeds(&mut self.attest_hybrid_seeds, 0);
+        let query_seeds = take_hybrid_attest_seeds(&mut self.attest_hybrid_seeds, 1);
+        let (Some(hint_seeds), Some(query_seeds)) = (hint_seeds, query_seeds) else {
+            return Err(JsError::new(
+                "upgradeToSecureChannelV2: attestV3(0) and attestV3(1) must both return a \
+                 result first (ephemeral-key binding required)",
+            ));
+        };
+        self.inner
+            .upgrade_to_secure_channel_v2_with_seeds(
+                hint_pub,
+                &hint_kem_ek,
+                *hint_seeds.x25519,
+                *hint_seeds.kem,
+                random_32()?,
+                random_32()?,
+                query_pub,
+                &query_kem_ek,
+                *query_seeds.x25519,
+                *query_seeds.kem,
+                random_32()?,
+                random_32()?,
+            )
+            .await
+            .map_err(err_to_js)
     }
 
     /// Query with inspector state. See

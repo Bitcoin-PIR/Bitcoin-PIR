@@ -32,8 +32,9 @@
 //! FHE backend is available.
 
 use js_sys::{Array, Uint8Array};
+use pir_channel::{MLKEM768_EK_LEN, MLKEM768_SEED_LEN};
 use pir_sdk::{DualSchemaPirClient, PirClient, QueryResult, ScriptHash, ScriptKey, SyncResult};
-use pir_sdk_client::attest::{AttestVerification, SevStatus};
+use pir_sdk_client::attest::{AttestResponse, AttestV3Verification, AttestVerification, SevStatus};
 use pir_sdk_client::{
     verify_database_proof_v2_response as verify_database_proof_v2_response_payload,
     DatabaseProofPolicy, DpfClient, HarmonyClient, OramClient, VerifiedDatabaseRoots, PRP_FASTPRP,
@@ -42,6 +43,7 @@ use pir_sdk_client::{
 #[cfg(target_arch = "wasm32")]
 use pir_sdk_client::{HintProgress, WasmIrohTransport};
 use wasm_bindgen::prelude::*;
+use zeroize::Zeroizing;
 
 use crate::{to_js_object, WasmAtomicMetrics, WasmDatabaseCatalog, WasmQueryResult};
 
@@ -148,11 +150,45 @@ fn validate_master_key_256_len(len: usize) -> Result<(), String> {
 
 type AttestSeedSlots = [Option<[u8; 32]>; 2];
 
-/// Invalidate the previous attestation/handshake binding before any fallible
-/// part of a new attestation attempt. If the request fails, no stale seed can
-/// be reused by a later secure-channel upgrade.
-fn begin_attest_attempt(slots: &mut AttestSeedSlots, server_index: usize) {
-    slots[server_index] = None;
+/// The client's ephemeral secrets of one hybrid attestation, kept from
+/// `attestV3` until `upgradeToSecureChannelV2` consumes them: the attest nonce
+/// commits to their public keys.
+struct HybridAttestSeeds {
+    x25519: Zeroizing<[u8; 32]>,
+    kem: Zeroizing<[u8; MLKEM768_SEED_LEN]>,
+}
+
+impl HybridAttestSeeds {
+    fn generate() -> Result<Self, JsError> {
+        let mut seeds = Self {
+            x25519: Zeroizing::new([0u8; 32]),
+            kem: Zeroizing::new([0u8; MLKEM768_SEED_LEN]),
+        };
+        getrandom::getrandom(&mut seeds.x25519[..])
+            .and_then(|()| getrandom::getrandom(&mut seeds.kem[..]))
+            .map_err(|e| JsError::new(&format!("getrandom: {e}")))?;
+        Ok(seeds)
+    }
+
+    /// The `REQ_ATTEST_V3` nonce that commits to both public keys.
+    fn attest_nonce(&self, random_32: [u8; 32]) -> [u8; 32] {
+        pir_sdk_client::attest::bound_nonce_v2_for(*self.x25519, *self.kem, random_32)
+    }
+}
+
+type HybridAttestSeedSlots = [Option<HybridAttestSeeds>; 2];
+
+/// Invalidate the previous attestation/handshake binding, of either channel
+/// kind, before any fallible part of a new attestation attempt. If the
+/// request fails, no stale seed can be reused by a later secure-channel
+/// upgrade, and the last attestation alone decides which upgrade can run.
+fn begin_attest_attempt(
+    classical: &mut AttestSeedSlots,
+    hybrid: &mut HybridAttestSeedSlots,
+    server_index: usize,
+) {
+    classical[server_index] = None;
+    hybrid[server_index] = None;
 }
 
 /// Consume the binding before the fallible handshake starts. A failed
@@ -160,6 +196,52 @@ fn begin_attest_attempt(slots: &mut AttestSeedSlots, server_index: usize) {
 /// replay with the same ephemeral key.
 fn take_attest_seed(slots: &mut AttestSeedSlots, server_index: usize) -> Option<[u8; 32]> {
     slots[server_index].take()
+}
+
+/// [`take_attest_seed`] for the hybrid channel.
+fn take_hybrid_attest_seeds(
+    slots: &mut HybridAttestSeedSlots,
+    server_index: usize,
+) -> Option<HybridAttestSeeds> {
+    slots[server_index].take()
+}
+
+/// What `REQ_ATTEST_V3` came back with. `Ok(None)`: the server answered with
+/// an error frame, so it has no hybrid channel (a build that predates it, or
+/// one without an ML-KEM key). The classical flow is still available on the
+/// connection.
+pub(crate) fn hybrid_attest_outcome(
+    result: pir_sdk::PirResult<AttestV3Verification>,
+) -> pir_sdk::PirResult<Option<AttestV3Verification>> {
+    match result {
+        Ok(verified) => Ok(Some(verified)),
+        Err(pir_sdk::PirError::ServerError(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The two static keys of a hybrid server, as JavaScript hands them over.
+fn hybrid_server_keys(
+    x25519: &[u8],
+    kem_ek: &[u8],
+) -> Result<([u8; 32], Box<[u8; MLKEM768_EK_LEN]>), String> {
+    let x25519: [u8; 32] = x25519
+        .try_into()
+        .map_err(|_| format!("X25519 key must be 32 bytes, got {}", x25519.len()))?;
+    let kem_ek: [u8; MLKEM768_EK_LEN] = kem_ek.try_into().map_err(|_| {
+        format!(
+            "ML-KEM-768 key must be {MLKEM768_EK_LEN} bytes, got {}",
+            kem_ek.len()
+        )
+    })?;
+    Ok((x25519, Box::new(kem_ek)))
+}
+
+/// 32 fresh random bytes: a nonce, a salt or encapsulation randomness.
+fn random_32() -> Result<[u8; 32], JsError> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|e| JsError::new(&format!("getrandom: {e}")))?;
+    Ok(bytes)
 }
 
 /// Pretty-print a `PirError` for the JS side. We stringify via

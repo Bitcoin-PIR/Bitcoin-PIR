@@ -56,9 +56,7 @@ pub use directory::{directory_catalog_requests_v1, verify_directory_catalog_v1};
 /// Same-socket attestation and encrypted-frame bridge for the standalone
 /// browser OnionPIR/SEAL implementation.
 pub mod standalone_channel;
-pub use standalone_channel::{
-    WasmAttestV3Verification, WasmStandaloneSecureChannelV1, WasmStandaloneSecureChannelV2,
-};
+pub use standalone_channel::{WasmStandaloneSecureChannelV1, WasmStandaloneSecureChannelV2};
 
 /// Async PIR clients (`WasmDpfClient` / `WasmHarmonyClient` / `WasmOramClient`) wrapping the
 /// native `pir-sdk-client` structs. On wasm32 they use

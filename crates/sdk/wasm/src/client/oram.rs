@@ -14,6 +14,8 @@ use super::*;
 pub struct WasmOramClient {
     inner: OramClient,
     attest_eph_seed: Option<[u8; 32]>,
+    /// Ephemeral secrets of the last `attestV3()`, for the hybrid upgrade.
+    attest_hybrid_seeds: Option<HybridAttestSeeds>,
 }
 
 #[wasm_bindgen]
@@ -24,6 +26,7 @@ impl WasmOramClient {
         Self {
             inner: OramClient::new(server_url),
             attest_eph_seed: None,
+            attest_hybrid_seeds: None,
         }
     }
 
@@ -156,6 +159,8 @@ impl WasmOramClient {
     /// bound-attestation flow.
     #[wasm_bindgen(js_name = attest)]
     pub async fn attest(&mut self) -> Result<WasmAttestVerification, JsError> {
+        // The last attestation alone decides which upgrade can run.
+        self.attest_hybrid_seeds = None;
         let mut eph_seed = [0u8; 32];
         let mut random_32 = [0u8; 32];
         getrandom::getrandom(&mut eph_seed)
@@ -166,7 +171,24 @@ impl WasmOramClient {
         let nonce = pir_core::attest::derive_attest_nonce(client_eph_pub, random_32);
         let v = self.inner.attest(nonce).await.map_err(err_to_js)?;
         self.attest_eph_seed = Some(eph_seed);
-        Ok(WasmAttestVerification { inner: v })
+        Ok(WasmAttestVerification::from_inner(v))
+    }
+
+    /// Hybrid counterpart of [`Self::attest`] (`REQ_ATTEST_V3`); `undefined`
+    /// when the server has no hybrid channel. See
+    /// [`WasmDpfClient::attest_v3`].
+    #[wasm_bindgen(js_name = attestV3)]
+    pub async fn attest_v3(&mut self) -> Result<Option<WasmAttestVerification>, JsError> {
+        self.attest_eph_seed = None;
+        self.attest_hybrid_seeds = None;
+        let seeds = HybridAttestSeeds::generate()?;
+        let nonce = seeds.attest_nonce(random_32()?);
+        let result = self.inner.attest_v3(nonce).await;
+        let Some(verified) = hybrid_attest_outcome(result).map_err(err_to_js)? else {
+            return Ok(None);
+        };
+        self.attest_hybrid_seeds = Some(seeds);
+        Ok(Some(WasmAttestVerification::from_v3(verified)))
     }
 
     /// Send REQ_ANNOUNCE and return the parsed operator-signed identity
@@ -237,6 +259,37 @@ impl WasmOramClient {
             .map_err(err_to_js)?;
         self.attest_eph_seed = None;
         Ok(())
+    }
+
+    /// Wrap the connection with the hybrid X25519 + ML-KEM-768 encrypted
+    /// channel. `attestV3()` must have returned a result first; pass its
+    /// `serverStaticPub` and `serverStaticKemEk`. See
+    /// [`WasmDpfClient::upgrade_to_secure_channel_v2`].
+    #[wasm_bindgen(js_name = upgradeToSecureChannelV2)]
+    pub async fn upgrade_to_secure_channel_v2(
+        &mut self,
+        server_static_pub: &[u8],
+        server_static_kem_ek: &[u8],
+    ) -> Result<(), JsError> {
+        let (server_pub, kem_ek) = hybrid_server_keys(server_static_pub, server_static_kem_ek)
+            .map_err(|e| JsError::new(&format!("upgradeToSecureChannelV2: server {e}")))?;
+        let seeds = self.attest_hybrid_seeds.take().ok_or_else(|| {
+            JsError::new(
+                "upgradeToSecureChannelV2: attestV3() must return a result first \
+                 (ephemeral-key binding required)",
+            )
+        })?;
+        self.inner
+            .upgrade_to_secure_channel_v2_with_seeds(
+                server_pub,
+                &kem_ek,
+                *seeds.x25519,
+                *seeds.kem,
+                random_32()?,
+                random_32()?,
+            )
+            .await
+            .map_err(err_to_js)
     }
 
     /// Install a [`WasmAtomicMetrics`] recorder.
