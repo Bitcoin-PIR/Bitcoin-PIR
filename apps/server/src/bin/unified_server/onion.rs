@@ -15,7 +15,8 @@ pub(crate) enum PirCommand {
         client_id: u64,
         galois_keys: Vec<u8>,
         gsw_keys: Vec<u8>,
-        reply: oneshot::Sender<()>,
+        /// `false` if a blob was malformed; nothing is registered then.
+        reply: oneshot::Sender<bool>,
     },
     AnswerBatch {
         client_id: u64,
@@ -27,17 +28,25 @@ pub(crate) enum PirCommand {
 }
 
 // ─── OnionPIR file paths + headers ──────────────────────────────────────────
+//
+// Two directories per database. The database directory holds the raw tables
+// and what clients verify against (cuckoo tables, INDEX meta, tree-tops,
+// roots); for a production database it is attested. The derived directory
+// holds the NTT-form tables `onion_prepare` made from the raw ones for this
+// build's FHE parameters, with a DERIVED.toml checked at start-up
+// (`pir_runtime_core::onion_derived`).
 
-pub(crate) const ONION_NTT_FILE: &str = "onion_shared_ntt.bin";
+// Derived: shared CHUNK store, `[level][entry]` u64 over E + 1 entries. Entry
+// E is all zero; empty bins and shape padding point to it.
+pub(crate) const ONION_NTT_FILE: &str = pir_runtime_core::onion_derived::SHARED_NTT_FILENAME;
 pub(crate) const ONION_CHUNK_CUCKOO_FILE: &str = "onion_chunk_cuckoo.bin";
-// Consolidated INDEX file produced by gen_3_onion. Replaces the legacy
-// onion_index_pir/group_{0..K-1}.bin directory layout. Layout:
+// Derived: consolidated INDEX tables. Layout:
 //   [master header 32B: magic u64 | K u64 | per_group_bytes u64 | reserved u64]
 //   [group_0: per_group_bytes] [group_1: per_group_bytes] ... [group_{K-1}]
 // Each per-group slice is exactly what OnionPIR's save_db_to_file produced
 // (standard preproc header + NTT-form data) and is passed into
 // PirServer::load_db_from_bytes — zero-copy via one outer mmap.
-pub(crate) const ONION_INDEX_ALL_FILE: &str = "onion_index_all.bin";
+pub(crate) const ONION_INDEX_ALL_FILE: &str = pir_runtime_core::onion_derived::INDEX_ALL_FILENAME;
 pub(crate) const ONION_INDEX_META_FILE: &str = "onion_index_meta.bin";
 
 pub(crate) const ONION_CHUNK_MAGIC: u64 = 0xBA7C_0010_0000_0001;
@@ -277,7 +286,7 @@ impl OnionPirInfo {
 #[allow(clippy::type_complexity)]
 pub(crate) fn setup_onionpir_workers(
     args: &crate::cli::CliArgs,
-    db_paths: &[(u8, String, std::path::PathBuf)],
+    db_paths: &[(u8, String, std::path::PathBuf, std::path::PathBuf)],
     databases: &[MappedDatabase],
 ) -> (
     Vec<Option<Arc<mpsc::Sender<PirCommand>>>>,
@@ -365,27 +374,78 @@ pub(crate) fn setup_onionpir_workers(
     }
 
     if args.role == ServerRole::Primary {
-        for (db_id, db_label, db_dir) in db_paths {
-            let ntt_path = db_dir.join(ONION_NTT_FILE);
-            if !ntt_path.exists() {
+        // Every parameter the derived tables depend on. Also the first use of
+        // the FHE parameters, before any per-database worker thread starts.
+        let params_id = onionpir::params_id();
+        for (db_id, db_label, db_dir, derived_dir) in db_paths {
+            let chunk_cuckoo_path = db_dir.join(ONION_CHUNK_CUCKOO_FILE);
+            let index_meta_path = db_dir.join(ONION_INDEX_META_FILE);
+            if !chunk_cuckoo_path.exists() || !index_meta_path.exists() {
                 println!(
-                    "[OnionPIR:{}] Not available (no {} in {})",
+                    "[OnionPIR:{}] Not available (no OnionPIR tables in {})",
                     db_label,
-                    ONION_NTT_FILE,
                     db_dir.display()
                 );
                 continue;
             }
-            println!("[OnionPIR:{}] Loading data...", db_label);
-
-            let chunk_cuckoo_path = db_dir.join(ONION_CHUNK_CUCKOO_FILE);
-            let index_all_path = db_dir.join(ONION_INDEX_ALL_FILE);
-            let index_meta_path = db_dir.join(ONION_INDEX_META_FILE);
-
-            if !index_all_path.exists() {
+            if !derived_dir
+                .join(pir_runtime_core::onion_derived::DERIVED_FILENAME)
+                .exists()
+            {
                 println!(
-                    "[OnionPIR:{}] Skipping — {} missing in {}. Re-run scripts/build_delta_onion.sh (or gen_3_onion) to regenerate the consolidated INDEX layout.",
-                    db_label, ONION_INDEX_ALL_FILE, db_dir.display(),
+                    "[OnionPIR:{}] Not available: no derived tables in {}. Run `onion_prepare {} {}`.",
+                    db_label,
+                    derived_dir.display(),
+                    db_dir.display(),
+                    derived_dir.display()
+                );
+                continue;
+            }
+            println!("[OnionPIR:{}] Loading data...", db_label);
+            // A derived directory that exists must belong to this database
+            // and to this build: serving stale tables would fail every
+            // client's Merkle check.
+            let t_check = Instant::now();
+            if let Err(e) = pir_runtime_core::onion_derived::OnionDerived::load_and_check(
+                db_dir,
+                derived_dir,
+                &params_id,
+                !args.onion_skip_table_hashes,
+            ) {
+                panic!(
+                    "[OnionPIR:{db_label}] {e}\nRemove {} and run `onion_prepare {} {}`.",
+                    derived_dir.display(),
+                    db_dir.display(),
+                    derived_dir.display()
+                );
+            }
+            println!(
+                "  Derived tables: {} ({}, {:.1?})",
+                derived_dir.display(),
+                if args.onion_skip_table_hashes {
+                    "table hashes not checked"
+                } else {
+                    "table hashes checked"
+                },
+                t_check.elapsed()
+            );
+
+            let ntt_path = derived_dir.join(ONION_NTT_FILE);
+            let index_all_path = derived_dir.join(ONION_INDEX_ALL_FILE);
+
+            // The per-group Merkle sibling tables. A tree over a single bin
+            // has no sibling level and so no table (a header with zero
+            // rows); clients fetch one sibling row per proof, so such a
+            // database, a toy fixture, is not served.
+            let index_sib_file = load_onion_sib_file(derived_dir, db_label, "index");
+            let data_sib_file = load_onion_sib_file(derived_dir, db_label, "data");
+            if [&index_sib_file, &data_sib_file]
+                .iter()
+                .any(|file| file.as_ref().is_some_and(|sib| sib.num_pt == 0))
+            {
+                println!(
+                    "[OnionPIR:{}] Not available: its Merkle trees have a single bin per group, so there is no sibling table to serve",
+                    db_label
                 );
                 continue;
             }
@@ -419,7 +479,7 @@ pub(crate) fn setup_onionpir_workers(
                 chunk_slot_size: onionpir::params_info(0).entry_size as u32,
                 index_master_seed: im.master_seed,
                 chunk_master_seed: ch.master_seed,
-                index_ntt_bytes: std::fs::metadata(db_dir.join(ONION_INDEX_ALL_FILE))
+                index_ntt_bytes: std::fs::metadata(&index_all_path)
                     .map(|m| m.len())
                     .unwrap_or(0),
                 chunk_ntt_bytes: std::fs::metadata(&ntt_path).map(|m| m.len()).unwrap_or(0),
@@ -509,12 +569,6 @@ pub(crate) fn setup_onionpir_workers(
             let index_all_per_group =
                 u64::from_le_bytes(index_all_mmap[16..24].try_into().unwrap()) as usize;
 
-            // Load the per-group OnionPIR Merkle sidecars (Phase 3
-            // per-group redesign). A DB ships these only if
-            // `gen_4_build_merkle_onion` has been run for it.
-            let index_sib_file = load_onion_sib_file(db_dir, db_label, "index");
-            let data_sib_file = load_onion_sib_file(db_dir, db_label, "data");
-
             let merkle_tree_tops: Option<Vec<u8>> = {
                 let p = db_dir.join("merkle_onion_tree_tops.bin");
                 if p.exists() {
@@ -557,6 +611,7 @@ pub(crate) fn setup_onionpir_workers(
 
             let k_index = im.k;
             let k_chunk = ch.k_chunk;
+            let num_packed_entries = ch.num_packed_entries;
             let index_bins = im.bins_per_table;
             let chunk_bins = ch.bins_per_table;
             let index_all_per_group_for_worker = index_all_per_group;
@@ -579,43 +634,35 @@ pub(crate) fn setup_onionpir_workers(
                 // That's what each chunk worker's PirServer needs.
                 let p_chunk = onionpir::params_info(chunk_bins as u64);
                 let padded_chunk = p_chunk.num_entries as usize;
-                // OnionPIRv2 port: `set_shared_database` now takes
-                // `&[u64]` rather than a raw `*const u64` + count. The
-                // unsafe slice construction below is sound for the same
-                // reason the old raw-pointer call was: `ntt_mmap` is
-                // captured by-move into this worker-thread closure and
-                // outlives every `PirServer` we attach to it.
-                //
-                // SAFETY: `ntt_mmap` is a `&[u8]` with `len() % 8 == 0`
-                // (preprocessed_db.bin payload is u64-aligned by build).
+                // SAFETY: `ntt_mmap` is page-aligned and a whole number of
+                // u64 (asserted below); it is moved into this worker-thread
+                // closure and outlives every `PirServer` attached to it.
                 let ntt_u64_slice: &[u64] = unsafe {
                     std::slice::from_raw_parts(ntt_mmap.as_ptr() as *const u64, ntt_mmap.len() / 8)
                 };
 
-                // Shared store's `num_pt` — what gen_2_onion's builder
-                // `PirServer::new(num_packed_entries)` was created with,
-                // which is what `set_shared_database`'s `shared_num_entries`
-                // argument wants. Pre-`fb14f4e` we passed
-                // `p_chunk.num_plaintexts` (the local per-instance value);
-                // post-refactor those are different numbers and the local
-                // one is wrong here. Derive from the NTT store file size
-                // instead — `len() / 8 / coeff_val_cnt` is the count of
-                // plaintext slots the builder saved.
+                // The store holds every packed entry once, then one all-zero
+                // entry (`onion_prepare`): `[level][entry]` u64.
                 let coeff_val_cnt = onionpir::params_info(0).coeff_val_cnt as usize;
-                assert!(
-                    coeff_val_cnt > 0 && ntt_u64_slice.len().is_multiple_of(coeff_val_cnt),
-                    "chunk NTT store len ({} u64s) not divisible by \
-                     coeff_val_cnt ({}); file is the wrong shape",
-                    ntt_u64_slice.len(),
+                let chunk_shared_num_entries = num_packed_entries as u64 + 1;
+                assert_eq!(
+                    ntt_mmap.len() as u64,
+                    coeff_val_cnt as u64 * chunk_shared_num_entries * 8,
+                    "[OnionPIR:{}] shared store is {} bytes, expected {} levels x ({} entries + 1) x 8",
+                    worker_label,
+                    ntt_mmap.len(),
                     coeff_val_cnt,
+                    num_packed_entries,
                 );
-                let chunk_shared_num_entries = (ntt_u64_slice.len() / coeff_val_cnt) as u64;
+                let zero_entry = num_packed_entries as u32;
 
                 let mut chunk_index_tables: Vec<Vec<u32>> = Vec::with_capacity(k_chunk);
                 let mut chunk_servers: Vec<PirServer> = Vec::with_capacity(k_chunk);
                 for (g, chunk_table) in chunk_tables.iter().enumerate().take(k_chunk) {
                     let mut server = PirServer::new(chunk_bins as u64);
-                    let mut index_table = vec![0u32; padded_chunk];
+                    // Empty bins and shape padding read the zero entry: an
+                    // empty bin's Merkle leaf is the hash of a zero bin.
+                    let mut index_table = vec![zero_entry; padded_chunk];
                     for bin in 0..chunk_bins {
                         let eid = chunk_table[bin];
                         if eid != u32::MAX {
@@ -623,20 +670,8 @@ pub(crate) fn setup_onionpir_workers(
                         }
                     }
                     unsafe {
-                        // OnionPIRv2 port: `set_shared_database` returns
-                        // bool now (false on validation failure). Wrap in
-                        // assert! so silent failures don't ship.
-                        // OnionPIRv2 port (commit 3a): pass
-                        // `num_plaintexts` (compile-time DB shape) as
-                        // `shared_num_entries`, not the pre-port
-                        // `num_packed_entries` (dataset size). The NTT
-                        // store from gen_2_onion's post-port save_db
-                        // payload is sized for the full num_plaintexts
-                        // slot count; passing the smaller
-                        // num_packed_entries would lie about the layout.
-                        // Cuckoo placement only assigns to
-                        // [0, num_packed_entries) so empty slots beyond
-                        // that range are never queried.
+                        // `set_shared_database` checks every index against
+                        // the store size and returns false on a bad table.
                         assert!(
                             server.set_shared_database(
                                 ntt_u64_slice,
@@ -748,15 +783,21 @@ pub(crate) fn setup_onionpir_workers(
                             reply,
                         } => {
                             let t = Instant::now();
-                            key_store.set_galois_keys(client_id, &galois_keys);
-                            key_store.set_gsw_key(client_id, &gsw_keys);
+                            // Both blobs or neither: a client with one key
+                            // would fail every query.
+                            let accepted = key_store.set_galois_keys(client_id, &galois_keys)
+                                && key_store.set_gsw_key(client_id, &gsw_keys);
+                            if !accepted {
+                                key_store.remove(client_id);
+                            }
                             unsafe_debug_log!(
-                                "  [OnionPIR:{}] client {} keys registered in {:.2?}",
+                                "  [OnionPIR:{}] client {} keys {} in {:.2?}",
                                 worker_label,
                                 client_id,
+                                if accepted { "registered" } else { "rejected" },
                                 t.elapsed()
                             );
-                            let _ = reply.send(());
+                            let _ = reply.send(accepted);
                         }
                         PirCommand::AnswerBatch {
                             client_id,

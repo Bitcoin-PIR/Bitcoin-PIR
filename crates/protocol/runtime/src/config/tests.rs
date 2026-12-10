@@ -44,3 +44,43 @@ height = 948454
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn onion_derived_dir_defaults_next_to_the_database_and_resolves_when_set() {
+    let dir = std::env::temp_dir().join(format!(
+        "bpir-runtime-config-derived-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("databases.toml");
+    std::fs::write(
+        &config_path,
+        r#"
+[[database]]
+name = "main"
+type = "full"
+path = "generations/976083/db0/server-db"
+base_height = 0
+height = 976083
+
+[[database]]
+name = "delta"
+type = "delta"
+path = "generations/976083/db1/server-db"
+onion_derived_dir = "derived/db1"
+base_height = 948454
+height = 976083
+"#,
+    )
+    .unwrap();
+
+    let config = ServerConfig::load(&config_path);
+    assert_eq!(
+        config.onion_derived_dir(0),
+        dir.join("generations/976083/db0/server-db.onion-derived")
+    );
+    assert_eq!(config.onion_derived_dir(1), dir.join("derived/db1"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

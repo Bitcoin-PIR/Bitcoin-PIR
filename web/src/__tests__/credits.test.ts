@@ -221,7 +221,9 @@ describe('OnionPIR frame classification', () => {
     const bad = onionFrame(0x54, []);
     bad[0] = 9;
     expect(classifyOnionFrame(bad)).toBeNull();
-    expect(expectedResponseBytes({ kind: 'onion_index_query' })).toBeGreaterThan(1_690_208);
+    expect(expectedResponseBytes({ kind: 'onion_index_query' })).toBeGreaterThan(150 * 24_580 + 8);
+    expect(expectedResponseBytes({ kind: 'onion_chunk_query' })).toBeGreaterThan(80 * 24_580 + 8);
+    expect(expectedResponseBytes({ kind: 'onion_sibling_query' })).toBeGreaterThan(80 * 24_580 + 8);
     expect(expectedResponseBytes({ kind: 'tree_tops' })).toBeGreaterThan(9_155_389);
   });
 });
@@ -327,10 +329,10 @@ describe('credited channel', () => {
     expect((await channel.roundtrip(keys))[4]).toBe(0x50);
     expect(calls).toEqual([1]);
     expect(server.state.sent).toEqual([0x03, 0x12, 0x50]);
-    // An INDEX query needs 197,526 gas plus a 2 MiB reserve; 71,780 gas are
+    // An INDEX query needs 197,526 gas plus a 4 MiB reserve; 71,780 gas are
     // left from the first credit, so two more cover it.
     const query = onionFrame(0x51, [0, 0, 1, 1, 0, 0, 0, 9]);
-    server.state.responseBytes = 1_690_208;
+    server.state.responseBytes = 150 * 24_580 + 4;
     expect((await channel.roundtrip(query))[4]).toBe(0x51);
     expect(calls).toEqual([1, 2]);
     expect(channel.presentedCredits).toBe(3);

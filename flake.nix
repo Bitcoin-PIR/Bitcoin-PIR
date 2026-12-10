@@ -135,11 +135,16 @@
           # 9728865 → 06e4ba0 (AES-256 PRP modes). Hashes computed the same
           # way, after the NAR serializer reproduced all four previous
           # entries; not run through `nix build`.
+          # 2026-12-10 re-pin: onionpir 3709a17 → a4de5ba, crate version
+          # 0.2.0 → 0.3.0 (the CONFIG_N4096_K1_COMP parameter set and the
+          # seeded wire format). Hash computed the same way, after the
+          # serializer reproduced the 3709a17 entry; not run through
+          # `nix build`.
           outputHashes = {
             "fastprp-0.1.0"    = "sha256-AZkFFVk6DxcAZbhMmOZk7yUDwzNOveGx3OtCOiK2BdQ=";
             "harmonypir-0.1.0" = "sha256-SVuKh163er21ABlps/P5W0zg0beNCf4x5FyAm2jzDt4=";
             "libdpf-0.1.0"     = "sha256-Hu4yEsxiNugk0dZe02Fz70DzOGKf9v52fhRgXtV8Vnw=";
-            "onionpir-0.2.0"   = "sha256-EyiKudJoIr7Q0mAsOsrrLc2IxWQBtfLr2dtiodZ5/E4=";
+            "onionpir-0.3.0"   = "sha256-kM6VbSgDXV6mze23Ez6nPdNI3M9zJmZl/vpV+TK2Pgk=";
           };
         };
 
@@ -160,7 +165,7 @@
           # Config chain explicitly so resolution can't depend on env
           # propagation. Fully hermetic: HEXL is the Nix derivation above.
           sed -i 's|\.define("ONIONPIR_BUILD_FFI", "ON")|&\n        .define("CMAKE_PREFIX_PATH", "${hexl};${pkgs.cpu_features.dev}")|' \
-              "$NIX_BUILD_TOP/cargo-vendor-dir/onionpir-0.2.0/build.rs"
+              "$NIX_BUILD_TOP/cargo-vendor-dir/onionpir-0.3.0/build.rs"
 
         '';
         # Skip cargo test inside the build (live-server integration tests

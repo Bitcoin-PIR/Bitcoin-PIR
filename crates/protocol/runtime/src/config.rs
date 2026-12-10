@@ -20,6 +20,11 @@ pub struct DatabaseConfig {
     /// Optional proof v2 directory, served independently during migration.
     #[serde(default)]
     pub proof_v2_dir: Option<PathBuf>,
+    /// Directory of the OnionPIR tables derived from this database by
+    /// `onion_prepare` (see [`crate::onion_derived`]). Default:
+    /// `<path>.onion-derived` next to the database directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onion_derived_dir: Option<PathBuf>,
     /// Starting height (0 for full snapshots, start height for deltas).
     pub base_height: u32,
     /// Snapshot height (full) or end height (delta).
@@ -59,6 +64,11 @@ impl ServerConfig {
                     *proof_dir = base_dir.join(&proof_dir);
                 }
             }
+            if let Some(derived_dir) = db.onion_derived_dir.as_mut() {
+                if derived_dir.is_relative() {
+                    *derived_dir = base_dir.join(&derived_dir);
+                }
+            }
         }
 
         config
@@ -67,6 +77,14 @@ impl ServerConfig {
     /// Get the resolved path for a database entry.
     pub fn db_path(&self, index: usize) -> PathBuf {
         PathBuf::from(&self.databases[index].path)
+    }
+
+    /// Directory of the derived OnionPIR tables of a database entry.
+    pub fn onion_derived_dir(&self, index: usize) -> PathBuf {
+        self.databases[index]
+            .onion_derived_dir
+            .clone()
+            .unwrap_or_else(|| crate::onion_derived::default_derived_dir(&self.db_path(index)))
     }
 }
 

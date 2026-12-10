@@ -323,6 +323,136 @@ fn typed_roots_require_the_proof_catalog_cuckoo_seeds() {
     }
 }
 
+/// The FHE itself, with the linked parameter set. A server answers from a
+/// table of its own (as for INDEX and sibling tables) and from a shared
+/// store behind an index table (as for CHUNK tables, on the batch path the
+/// server uses), and the client's decryption unpacks to the stored bins.
+/// Nothing else in this workspace runs a query through OnionPIR without a
+/// live server, so a library that is broken for the CPU it was built on
+/// shows here.
+#[cfg(feature = "onion")]
+#[test]
+fn linked_parameter_set_answers_and_decrypts() {
+    use pir_core::onion_unpack::{pack_bytes_into_coefficients, unpack_onion_plaintext};
+
+    let bins = 300usize;
+    let info = onionpir::params_info(bins as u64);
+    let (n, num_pt) = (info.poly_degree as usize, info.num_plaintexts as usize);
+    let entry_size = packed_entry_size();
+    assert!(num_pt >= bins);
+    let bin = |i: usize| -> Vec<u8> {
+        (0..entry_size)
+            .map(|j| (i * 31 + j * 7 + (j >> 8)) as u8)
+            .collect()
+    };
+    let coefficients = |i: usize| pack_bytes_into_coefficients(&bin(i), entry_size, n);
+
+    // A table of its own: bin i at plaintext i, zero padding after the bins.
+    let mut direct = onionpir::Server::new(bins as u64);
+    let mut all = Vec::with_capacity(num_pt * n);
+    for i in 0..num_pt {
+        if i < bins {
+            all.extend_from_slice(&coefficients(i));
+        } else {
+            all.resize(all.len() + n, 0);
+        }
+    }
+    assert!(direct.push_plaintexts(&all, num_pt as u64, 0, &[]));
+
+    // A shared store of the bins and one zero entry, read through a
+    // permutation; padding reads the zero entry.
+    let levels = info.coeff_val_cnt as usize;
+    let mut store = vec![0u64; levels * (bins + 1)];
+    assert!(onionpir::ntt_into_shared_store(
+        &mut store,
+        bins as u64 + 1,
+        &all[..bins * n],
+        bins as u64,
+        0
+    ));
+    let entry_of = |pt: usize| if pt < bins { (pt * 7 + 3) % bins } else { bins };
+    let table: Vec<u32> = (0..num_pt).map(|pt| entry_of(pt) as u32).collect();
+    let mut shared = vec![onionpir::Server::new(bins as u64)];
+    // SAFETY: `store` and `table` outlive `shared`.
+    assert!(unsafe { shared[0].set_shared_database(&store, bins as u64 + 1, &table) });
+
+    let client = onionpir::Client::new(bins as u64);
+    let id = client.id();
+    let (galois, gsw) = (client.galois_keys(), client.gsw_key());
+    let sizes = onionpir::wire_sizes();
+    assert_eq!(galois.len() as u64, sizes.galois_keys_bytes);
+    assert_eq!(gsw.len() as u64, sizes.gsw_key_bytes);
+    // A blob of another length is refused, as the server relies on.
+    assert!(!direct.set_galois_keys(id, &galois[..galois.len() - 1]));
+    for server in shared.iter_mut().chain(std::iter::once(&mut direct)) {
+        assert!(server.set_galois_keys(id, &galois));
+        assert!(server.set_gsw_key(id, &gsw));
+    }
+
+    let decode = |response: &[u8]| -> Vec<u8> {
+        assert_eq!(response.len() as u64, sizes.response_bytes);
+        unpack_onion_plaintext(&client.decrypt_response(response), n, entry_size)
+            .expect("the decryption unpacks")
+    };
+    for pt in [0usize, 129, bins - 1, num_pt - 1] {
+        let query = client.generate_query(pt as u64);
+        assert_eq!(query.len() as u64, sizes.query_bytes);
+
+        let stored = if pt < bins {
+            bin(pt)
+        } else {
+            vec![0u8; entry_size]
+        };
+        assert_eq!(
+            decode(&direct.answer_query(id, &query)),
+            stored,
+            "table, plaintext {pt}"
+        );
+
+        let prepared = vec![shared[0].prepare_query(id, &query).expect("prepare_query")];
+        assert!(onionpir::shared_first_dim(&mut shared, &prepared, 2));
+        let stored = if pt < bins {
+            bin(entry_of(pt))
+        } else {
+            vec![0u8; entry_size]
+        };
+        assert_eq!(
+            decode(&shared[0].finish_query(&prepared[0])),
+            stored,
+            "shared store, plaintext {pt}"
+        );
+    }
+}
+
+/// A proof of another entry size installs (historical proofs stay
+/// verifiable), but its database is not queried with the linked parameters.
+#[cfg(feature = "onion")]
+#[test]
+fn a_database_proven_with_another_entry_size_is_not_queried() {
+    let db = proof_test_db(10_273, 20_547, 948_454);
+    let mut client = OnionClient::new("wss://mock-onion");
+    seed_test_session_bindings(&mut client, &db);
+    let proven = client
+        .verified_database_roots(db.db_id)
+        .unwrap()
+        .onion_entry_size as usize;
+    assert_eq!(proven, 3328);
+
+    let result = client.require_local_entry_size(db.db_id);
+    if packed_entry_size() == proven {
+        result.unwrap();
+    } else {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(err, PirError::VerificationFailed(ref m) if m.contains("entry size")),
+            "{err}"
+        );
+    }
+    // No typed proof installed: nothing to compare against.
+    client.clear_verified_database_roots();
+    client.require_local_entry_size(db.db_id).unwrap();
+}
+
 #[test]
 fn v1_roots_remain_installable_during_staged_v2_migration() {
     let db = proof_test_db(10_273, 20_547, 948_454);

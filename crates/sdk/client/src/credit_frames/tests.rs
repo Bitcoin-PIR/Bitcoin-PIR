@@ -218,7 +218,12 @@ fn response_estimates_cover_the_corpora() {
         }) > 10_547_611
     );
     assert!(expected_response_bytes(MeteredOp::HarmonyHintSet { level: 10 }) > 7_219_586);
-    assert!(expected_response_bytes(MeteredOp::OnionIndexQuery) > 1_690_208);
+    // 24,576-byte answers with 4 bytes of framing each, 8 for the frame.
+    assert!(expected_response_bytes(MeteredOp::OnionIndexQuery) > 150 * 24_580 + 8);
+    assert!(expected_response_bytes(MeteredOp::OnionChunkQuery) > 80 * 24_580 + 8);
+    for table in [TableKind::Index, TableKind::Chunk] {
+        assert!(expected_response_bytes(MeteredOp::OnionSiblingQuery { table }) > 80 * 24_580 + 8);
+    }
     assert!(
         expected_response_bytes(MeteredOp::DpfSiblingPass {
             table: TableKind::Chunk,
@@ -232,4 +237,18 @@ fn response_estimates_cover_the_corpora() {
             sub_queries: 1
         })
     );
+}
+
+/// The OnionPIR estimates cover full frames of the linked parameter set:
+/// 150 answers per INDEX frame, 80 per CHUNK frame, at most 80 per sibling
+/// frame, each with 4 bytes of framing.
+#[cfg(feature = "onion")]
+#[test]
+fn onion_response_estimates_cover_the_linked_parameter_set() {
+    let answer = onionpir::wire_sizes().response_bytes + 4;
+    assert!(expected_response_bytes(MeteredOp::OnionIndexQuery) >= 150 * answer + 8);
+    assert!(expected_response_bytes(MeteredOp::OnionChunkQuery) >= 80 * answer + 8);
+    for table in [TableKind::Index, TableKind::Chunk] {
+        assert!(expected_response_bytes(MeteredOp::OnionSiblingQuery { table }) >= 80 * answer + 8);
+    }
 }

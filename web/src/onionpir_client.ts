@@ -103,12 +103,13 @@ const REQ_ONIONPIR_CHUNK_QUERY  = 0x52;
 const RESP_KEYS_ACK             = 0x50;
 const RESP_ONIONPIR_INDEX_RESULT  = 0x51;
 const RESP_ONIONPIR_CHUNK_RESULT  = 0x52;
+const RESP_ERROR                = 0xff;
 
 // ─── WASM module types ────────────────────────────────────────────────────
 //
 // Post-port surface (onionpir rev 2402b16, upstream's wasm/bindings.cpp +
 // hand-written .d.ts at web/public/wasm/onionpir_client.d.ts). The checked-in
-// onionpir_client.mjs/.wasm artifacts are rebuilt from rev 3709a17; see
+// onionpir_client.mjs/.wasm artifacts are rebuilt from rev a4de5ba; see
 // web/public/wasm/BUILD_PROVENANCE.md for the full revision and hashes.
 //
 //   * `OnionPirClient(numEntries)`, `createClientFromSecretKey(numEntries,
@@ -398,6 +399,19 @@ export function responsePayloadFromFrame(frame: Uint8Array, expectedVariant?: nu
     );
   }
   const payload = frame.slice(4);
+  if (expectedVariant !== undefined && payload[0] === RESP_ERROR && expectedVariant !== RESP_ERROR) {
+    // `[0xff][u32 length][UTF-8 message]`: say what the server said, e.g.
+    // that it rejected keys made for another OnionPIR parameter set.
+    let message = '';
+    if (payload.length >= 5) {
+      const length = new DataView(payload.buffer, payload.byteOffset, payload.byteLength)
+        .getUint32(1, true);
+      if (5 + length <= payload.length) {
+        message = new TextDecoder().decode(payload.subarray(5, 5 + length));
+      }
+    }
+    throw new Error(`Server error: ${message || 'malformed error response'}`);
+  }
   if (expectedVariant !== undefined && payload[0] !== expectedVariant) {
     throw new Error(
       `Unexpected response variant: expected 0x${expectedVariant.toString(16)}, ` +

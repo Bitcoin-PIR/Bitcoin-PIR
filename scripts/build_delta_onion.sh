@@ -7,16 +7,15 @@
 # DPF/HarmonyPIR delta dir at /Volumes/Bitcoin/data/deltas/<A>_<B>/.
 #
 # Pipeline:
-#   1. delta_gen_1_onion           — pack delta into 3840B entries + 27B index
-#   2. gen_2_onion   --data-dir …  — build NTT store, chunk cuckoo, DATA bin hashes
-#   3. gen_3_onion   --data-dir …  — build K per-group index PIR databases,
-#                                    consolidate them into onion_index_all.bin
-#                                    (single-file layout consumed by the server
-#                                    via load_db_from_bytes), and emit INDEX
-#                                    bin hashes. The scratch onion_index_pir/
-#                                    directory is removed after consolidation.
+#   1. delta_gen_1_onion           — pack delta into OnionPIR entries + 27B index
+#   2. gen_2_onion   --data-dir …  — chunk cuckoo, DATA bin hashes
+#   3. gen_3_onion   --data-dir …  — raw INDEX bins, INDEX bin hashes, INDEX meta
 #   4. gen_4_build_merkle_onion
-#        --data-dir …              — build per-bin Merkle trees (INDEX + DATA)
+#        --data-dir …              — per-group Merkle trees (INDEX + DATA): raw
+#                                    sibling rows, tree-tops, roots
+#   5. onion_prepare               — NTT-form tables the server reads, derived
+#                                    from the raw tables for the FHE parameters
+#                                    of this build, into <delta dir>.onion-derived
 #
 # Usage:
 #   ./scripts/build_delta_onion.sh <start_height> <end_height>
@@ -25,20 +24,22 @@
 #   ./scripts/build_delta_onion.sh 940611 944000
 #
 # Output files (in /Volumes/Bitcoin/data/deltas/940611_944000/):
-#   onion_packed_entries.bin
-#   onion_index.bin
-#   onion_shared_ntt.bin            — shared NTT store (chunk level)
+#   onion_packed_entries.bin        — raw CHUNK table
+#   onion_index.bin                 — 27B index records (input of gen_3_onion)
 #   onion_chunk_cuckoo.bin
 #   onion_data_bin_hashes.bin
-#   onion_index_all.bin             — consolidated per-group INDEX PIR databases
-#                                     (32B master header + K × per_group_bytes)
+#   onion_index_bins.bin            — raw INDEX table (K groups of bins)
 #   onion_index_meta.bin
 #   onion_index_bin_hashes.bin
-#   merkle_onion_index_root.bin
-#   merkle_onion_data_root.bin
-#   merkle_onion_index_tree_top.bin
-#   merkle_onion_data_tree_top.bin
-#   merkle_onion_{index,data}_sib_L*.{ntt,cuckoo,packed}.bin
+#   merkle_onion_sib_rows_{index,data}.bin — raw Merkle sibling rows
+#   merkle_onion_tree_tops.bin
+#   merkle_onion_roots.bin
+#   merkle_onion_root.bin
+#
+# Derived tables (in /Volumes/Bitcoin/data/deltas/940611_944000.onion-derived/):
+#   onion_shared_ntt.bin, onion_index_all.bin, merkle_onion_sib_{index,data}.bin
+#   DERIVED.toml                    — FHE parameters and the hash of every
+#                                     raw file and derived table
 
 set -euo pipefail
 
@@ -102,28 +103,38 @@ cargo build --release -p build \
     --bin delta_gen_1_onion \
     --bin gen_2_onion \
     --bin gen_3_onion \
-    --bin gen_4_build_merkle_onion
+    --bin gen_4_build_merkle_onion \
+    --bin onion_prepare
 echo ""
 
-# ── Step 1: pack delta into 3840B entries + 27B index ──────────────────────
-echo "[1/4] delta_gen_1_onion — packing delta into OnionPIR 3840B entries..."
+# ── Step 1: pack delta into OnionPIR entries + 27B index ───────────────────
+echo "[1/5] delta_gen_1_onion — packing delta into OnionPIR entries..."
 ./target/release/delta_gen_1_onion "$START_HEIGHT" "$END_HEIGHT" \
     --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
-# ── Step 2: NTT store + chunk cuckoo + DATA bin hashes ─────────────────────
-echo "[2/4] gen_2_onion — building NTT store + chunk cuckoo..."
+# ── Step 2: chunk cuckoo + DATA bin hashes ─────────────────────────────────
+echo "[2/5] gen_2_onion — building chunk cuckoo..."
 ./target/release/gen_2_onion --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
-# ── Step 3: per-group index PIR databases + INDEX bin hashes ───────────────
-echo "[3/4] gen_3_onion — building index PIR databases..."
+# ── Step 3: raw INDEX bins + INDEX bin hashes ──────────────────────────────
+echo "[3/5] gen_3_onion — building INDEX bins..."
 ./target/release/gen_3_onion --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
-# ── Step 4: per-bin Merkle trees (INDEX + DATA sub-trees) ──────────────────
-echo "[4/4] gen_4_build_merkle_onion — building per-bin Merkle trees..."
+# ── Step 4: per-group Merkle trees (INDEX + DATA) ──────────────────────────
+echo "[4/5] gen_4_build_merkle_onion — building per-group Merkle trees..."
 ./target/release/gen_4_build_merkle_onion --data-dir "$DELTA_OUT_DIR"
+echo ""
+
+# ── Step 5: NTT-form tables for the server ─────────────────────────────────
+# onion_prepare refuses a directory that is not empty, so tables derived from
+# the previous build of this delta go first.
+DERIVED_DIR="${DELTA_OUT_DIR%/}.onion-derived"
+echo "[5/5] onion_prepare — deriving NTT-form tables into $DERIVED_DIR..."
+rm -rf "$DERIVED_DIR"
+./target/release/onion_prepare "$DELTA_OUT_DIR" "$DERIVED_DIR"
 echo ""
 
 echo "========================================"
@@ -131,3 +142,5 @@ echo "Delta OnionPIR build complete."
 echo "========================================"
 echo "OnionPIR files in $DELTA_OUT_DIR:"
 ls -lh "$DELTA_OUT_DIR" | grep -E 'onion_|merkle_onion_' || true
+echo "Derived tables in $DERIVED_DIR:"
+ls -lh "$DERIVED_DIR"

@@ -33,6 +33,14 @@ pub struct CliArgs {
     pub pool_size: usize,
     /// Where the hint pool persists its entries (memory only when unset).
     pub pool_dir: Option<PathBuf>,
+    /// Derived OnionPIR tables of the `--data-dir` database
+    /// (`--onion-derived-dir DIR`; default `<data-dir>.onion-derived`). With
+    /// `--config`, each database sets `onion_derived_dir` instead.
+    pub onion_derived_dir: Option<PathBuf>,
+    /// Skip hashing the derived OnionPIR tables against their `DERIVED.toml`
+    /// at start-up (`--onion-skip-table-hashes`). What they were derived
+    /// from, and for which FHE parameters, is still checked.
+    pub onion_skip_table_hashes: bool,
     /// The credit issuer's Ed25519 public keys (`--credit-issuer-pubkey
     /// FILE`, repeatable); its `/v2/redeem` answers must verify under one.
     pub credit_issuer_pubkeys: Vec<PathBuf>,
@@ -223,6 +231,8 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
     let mut vcek_dir: Option<PathBuf> = None;
     let mut pool_size: usize = 0; // 0 = pool disabled
     let mut pool_dir: Option<PathBuf> = None;
+    let mut onion_derived_dir: Option<PathBuf> = None;
+    let mut onion_skip_table_hashes = false;
     let mut credit_issuer_pubkeys: Vec<PathBuf> = Vec::new();
     let mut credit_issuer_url: Option<String> = None;
     let mut credit_server_id: Option<String> = None;
@@ -300,6 +310,16 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
                     pool_dir = Some(PathBuf::from(dir));
                 }
                 i += 1;
+            }
+            "--onion-derived-dir" => {
+                let Some(dir) = args.get(i + 1) else {
+                    fatal_cli("--onion-derived-dir requires a directory");
+                };
+                onion_derived_dir = Some(PathBuf::from(dir));
+                i += 1;
+            }
+            "--onion-skip-table-hashes" => {
+                onion_skip_table_hashes = true;
             }
             "--credit-issuer-pubkey" => {
                 let Some(p) = args.get(i + 1) else {
@@ -469,6 +489,8 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
         vcek_dir,
         pool_size,
         pool_dir,
+        onion_derived_dir,
+        onion_skip_table_hashes,
         credit_issuer_pubkeys,
         credit_issuer_url,
         credit_server_id,
@@ -500,3 +522,6 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
 pub fn unknown_cli_argument_v1(argument: &str) -> String {
     format!("unknown argument: {argument}")
 }
+
+#[cfg(test)]
+mod tests;

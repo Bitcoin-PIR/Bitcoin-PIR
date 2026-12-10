@@ -396,7 +396,15 @@ where
                         reply: reply_tx,
                     })
                     .await;
-                let _ = reply_rx.await;
+                // A dropped worker counts as a rejection.
+                if !reply_rx.await.unwrap_or(false) {
+                    let resp = Response::Error(
+                        "OnionPIR keys rejected: not the wire format of this server's parameters"
+                            .to_string(),
+                    );
+                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
+                    return;
+                }
                 let mut resp = Vec::with_capacity(5);
                 resp.extend_from_slice(&1u32.to_le_bytes());
                 resp.push(RESP_KEYS_ACK);

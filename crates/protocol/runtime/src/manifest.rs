@@ -358,9 +358,9 @@ fn is_cuckoo_table(rel: &str) -> bool {
 }
 
 /// SHA-256 of a file, streamed through a fixed 1 MiB buffer. Hashed
-/// files reach 15.5 GB (`onion_shared_ntt.bin`), and reading one whole
-/// held that much heap during startup verification.
-fn sha256_file(path: &Path) -> std::io::Result<Hash256> {
+/// files reach 13 GB (the derived `onion_shared_ntt.bin`), and reading one
+/// whole held that much heap during startup verification.
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<Hash256> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
