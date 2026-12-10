@@ -129,10 +129,14 @@ export interface ServerAttestPin {
   transitionBinarySha256Hex?: string;
   /**
    * Set once the pinned build offers the hybrid X25519 + ML-KEM-768 channel
-   * (`REQ_ATTEST_V3`). A classical-only answer from this server is then a
-   * pin mismatch. Without it the client takes the classical channel from a
-   * server that offers no hybrid one, which is also what an intermediary
-   * hiding the hybrid channel looks like.
+   * (`REQ_ATTEST_V3`). The client then refuses the connection unless that
+   * channel is established, and reports a classical-only answer as a pin
+   * mismatch. Without the flag it takes the classical channel from a server
+   * that offers no hybrid one, which is also what an intermediary hiding the
+   * hybrid channel looks like.
+   *
+   * DPF and HarmonyPIR upgrade both of their servers together: set the flag
+   * on both pins, once both servers run such a build.
    */
   requireHybridChannel?: boolean;
   /** Human-readable description shown in the badge tooltip. */

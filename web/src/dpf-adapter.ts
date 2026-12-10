@@ -219,6 +219,7 @@ export class BatchPirClientAdapter {
         this.config.onOperatorIdentity?.(idx, checks.operatorIdentity[idx]);
       }
     }
+    if (checks.refusal) throw new Error(checks.refusal);
     if (this.secureChannel) {
       await this.enableCredits(0);
       await this.enableCredits(1);

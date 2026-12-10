@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OramPirClientAdapter } from '../oram-adapter.js';
+import { HYBRID_CHANNEL_REQUIRED } from '../verification.js';
 
 const mocks = vi.hoisted(() => ({ wasmConstructor: vi.fn() }));
 
@@ -65,13 +66,10 @@ describe('OramPirClientAdapter secure channel', () => {
     expect(hybrid.free).toHaveBeenCalledOnce();
   });
 
-  it('takes the classical channel from a server without the hybrid one, and flags a pin that requires it', async () => {
+  it('takes the classical channel from a server without the hybrid one', async () => {
     const client = fakeClient(undefined);
     mocks.wasmConstructor.mockImplementation(function () { return client; });
-    const adapter = new OramPirClientAdapter({
-      serverUrl: 'wss://oram.example',
-      expectedServerPin: { requireHybridChannel: true },
-    });
+    const adapter = new OramPirClientAdapter({ serverUrl: 'wss://oram.example' });
 
     await adapter.connect();
 
@@ -79,10 +77,29 @@ describe('OramPirClientAdapter secure channel', () => {
     expect(client.attest).toHaveBeenCalledOnce();
     expect(client.upgradeToSecureChannel).toHaveBeenCalledOnce();
     expect(client.upgradeToSecureChannelV2).not.toHaveBeenCalled();
-    expect(adapter.attestation).toMatchObject({
-      state: 'mismatch',
-      keyExchange: 'x25519',
-      pinStatus: 'channel-mismatch',
+    expect(adapter.attestation).toMatchObject({ state: 'verified', keyExchange: 'x25519' });
+  });
+
+  it('refuses that server when its pin requires the hybrid channel', async () => {
+    const client = fakeClient(undefined);
+    mocks.wasmConstructor.mockImplementation(function () { return client; });
+    const reported: unknown[] = [];
+    const adapter = new OramPirClientAdapter({
+      serverUrl: 'wss://oram.example',
+      expectedServerPin: { requireHybridChannel: true },
+      onAttestation: (info) => void reported.push(info),
     });
+
+    await expect(adapter.connect()).rejects.toThrow(HYBRID_CHANNEL_REQUIRED);
+
+    // Reported with the reason, then closed: no classical channel, no catalog.
+    expect(reported).toEqual([
+      expect.objectContaining({ state: 'mismatch', keyExchange: 'x25519', pinStatus: 'channel-mismatch' }),
+    ]);
+    expect(client.upgradeToSecureChannel).not.toHaveBeenCalled();
+    expect(client.upgradeToSecureChannelV2).not.toHaveBeenCalled();
+    expect(client.fetchCatalog).not.toHaveBeenCalled();
+    expect(client.disconnect).toHaveBeenCalled();
+    expect(client.free).toHaveBeenCalledOnce();
   });
 });

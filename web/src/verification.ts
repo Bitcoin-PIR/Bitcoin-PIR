@@ -2,6 +2,10 @@
  * The checks the browser clients run on a connection: server attestation,
  * operator identity, and database proofs. Each check reports its outcome
  * and never refuses the connection; the caller decides what to show.
+ *
+ * One exception: a server pin with `requireHybridChannel` refuses the
+ * connection unless the hybrid channel is established
+ * ([`HYBRID_CHANNEL_REQUIRED`]).
  */
 
 import {
@@ -168,6 +172,16 @@ function pinFailure(
   return null;
 }
 
+/**
+ * Why a connection is refused: a pin sets `requireHybridChannel` and the
+ * hybrid X25519 + ML-KEM-768 channel was not established, whatever the
+ * reason (the server offered the classical channel only, an attestation
+ * failed, the server has no channel key, the handshake failed). No classical
+ * channel is opened in its place.
+ */
+export const HYBRID_CHANNEL_REQUIRED =
+  'a server pin requires the hybrid X25519 + ML-KEM-768 channel, which was not established';
+
 type Log = (msg: string, level: 'info' | 'success' | 'error') => void;
 
 function hasChannelKey(att: WasmAttestVerification): boolean {
@@ -291,6 +305,9 @@ export interface PairChecks {
   secureChannel: boolean;
   /** The key exchange of the encrypted channel; absent in cleartext. */
   keyExchange?: KeyExchange;
+  /** Set when the connection must be refused ([`HYBRID_CHANNEL_REQUIRED`]):
+   * the caller reports the attestations and closes both connections. */
+  refusal?: string;
 }
 
 /** Attest both servers, upgrade to the encrypted channel when both present a
@@ -299,7 +316,11 @@ export interface PairChecks {
  *
  * The channel is the hybrid X25519 + ML-KEM-768 one when both servers offer
  * it, and the classical one otherwise: one call upgrades both connections,
- * so a pair with one classical-only server is classical on both. */
+ * so a pair with one classical-only server is classical on both.
+ *
+ * When either pin sets `requireHybridChannel`, the pair is hybrid or the
+ * result carries a `refusal`: set that flag on both pins of a pair, once
+ * both servers run a build with the hybrid channel. */
 export async function attestPair(
   client: AttestingPairClient,
   options: {
@@ -332,7 +353,16 @@ export async function attestPair(
       secureChannel: false,
     };
 
-    if (atts[0] && atts[1] && hasChannelKey(atts[0]) && hasChannelKey(atts[1])) {
+    const mustBeHybrid = options.pins.some((pin) => pin?.requireHybridChannel === true);
+    const refuse = (): PairChecks => {
+      checks.refusal = HYBRID_CHANNEL_REQUIRED;
+      options.log(`Connection refused: ${HYBRID_CHANNEL_REQUIRED}`, 'error');
+      return checks;
+    };
+    const keyed = !!atts[0] && !!atts[1] && hasChannelKey(atts[0]) && hasChannelKey(atts[1]);
+    if (mustBeHybrid && !(keyed && hybrid)) return refuse();
+
+    if (atts[0] && atts[1] && keyed) {
       try {
         if (hybrid) {
           await client.upgradeToSecureChannelV2(
@@ -354,6 +384,7 @@ export async function attestPair(
     } else {
       options.log('Channel left in cleartext: a server has no channel key', 'info');
     }
+    if (mustBeHybrid && !checks.secureChannel) return refuse();
 
     for (const idx of [0, 1] as const) {
       const pin = options.operatorPins[idx];
@@ -392,11 +423,16 @@ export interface StandaloneChannelOutcome {
  * the response frame. `onAttested` runs after the attestation and before the
  * handshake. An attestation failure is logged and leaves the socket in
  * cleartext; a handshake failure throws.
+ *
+ * With `requireHybrid` (the server pin's `requireHybridChannel`), anything
+ * but an established hybrid channel throws [`HYBRID_CHANNEL_REQUIRED`] after
+ * `onAttested`, before any handshake.
  */
 export async function openStandaloneSecureChannel(
   sendRaw: (frame: Uint8Array) => Promise<Uint8Array>,
   onAttested: (att: WasmAttestVerification | null) => void,
   log: Log,
+  requireHybrid: boolean,
 ): Promise<StandaloneChannelOutcome> {
   const sdk = requireSdkWasm();
   let att: WasmAttestVerification | null = null;
@@ -414,6 +450,9 @@ export async function openStandaloneSecureChannel(
       att = await attempt('attest', async () => second.verifyAttestation(await sendRaw(second.attestRequest())), log);
     }
     onAttested(att);
+    if (requireHybrid && !(hybrid && att && hasChannelKey(att) && att.serverStaticKemEk)) {
+      throw new Error(HYBRID_CHANNEL_REQUIRED);
+    }
     if (!att || !hasChannelKey(att)) {
       log('channel left in cleartext: no channel key', 'info');
       hybrid?.free();

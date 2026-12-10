@@ -4,6 +4,7 @@ import { BatchPirClientAdapter } from '../dpf-adapter.js';
 const mocks = vi.hoisted(() => ({
   wasmConstructor: vi.fn(),
   verifyDatabaseProofs: vi.fn(),
+  attestPair: vi.fn(),
 }));
 
 vi.mock('../sdk-bridge.js', () => ({
@@ -14,7 +15,7 @@ vi.mock('../sdk-bridge.js', () => ({
 
 vi.mock('../verification.js', () => ({
   arkFingerprint: vi.fn(),
-  attestPair: vi.fn(),
+  attestPair: mocks.attestPair,
   gateOperatorIdentity: vi.fn(),
   verifyDatabaseProofs: mocks.verifyDatabaseProofs,
 }));
@@ -85,6 +86,32 @@ describe('BatchPirClientAdapter transport selection', () => {
     });
 
     await expect(adapter.connect()).rejects.toThrow('relay unavailable');
+    expect(client.disconnect).toHaveBeenCalledOnce();
+    expect(client.free).toHaveBeenCalledOnce();
+  });
+});
+
+describe('BatchPirClientAdapter secure channel', () => {
+  it('closes the connection when the channel policy refuses it', async () => {
+    const mismatch = { state: 'mismatch', pinStatus: 'channel-mismatch' };
+    mocks.attestPair.mockResolvedValueOnce({
+      attestation: [mismatch, { state: 'verified' }],
+      operatorIdentity: [{ state: 'not-checked' }, { state: 'not-checked' }],
+      secureChannel: false,
+      refusal: 'a server pin requires the hybrid channel',
+    });
+    const reported: unknown[] = [];
+    const adapter = new BatchPirClientAdapter({
+      server0Url: 'wss://server0.example',
+      server1Url: 'wss://server1.example',
+      onAttestation: (idx, info) => void reported.push([idx, info]),
+    });
+
+    await expect(adapter.connect()).rejects.toThrow('a server pin requires the hybrid channel');
+
+    // Both attestations are reported before the connection goes down.
+    expect(reported).toEqual([[0, mismatch], [1, { state: 'verified' }]]);
+    expect(client.fetchCatalog).not.toHaveBeenCalled();
     expect(client.disconnect).toHaveBeenCalledOnce();
     expect(client.free).toHaveBeenCalledOnce();
   });

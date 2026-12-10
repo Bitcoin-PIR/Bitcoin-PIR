@@ -14,6 +14,7 @@ vi.mock('../sdk-bridge.js', () => ({
 
 import type { WasmAttestVerification } from '../sdk-bridge.js';
 import {
+  HYBRID_CHANNEL_REQUIRED,
   attestPair,
   attestPreferringHybrid,
   openStandaloneSecureChannel,
@@ -161,20 +162,73 @@ describe('attestPair', () => {
     expect(checks.keyExchange).toBe('x25519');
   });
 
-  it('flags the server whose pin requires the hybrid channel after a fallback', async () => {
-    const client = pairClient([undefined, undefined]);
-    const { log } = logger();
+  it('refuses a pair whose pin requires the hybrid channel when a server offers none', async () => {
+    // Server 1 has no hybrid channel, so the pair cannot be hybrid.
+    const client = pairClient([attestation(0x11, 0xa1), undefined]);
+    const { lines, log } = logger();
 
     const checks = await attestPair(
       client,
-      pairOptions(log, { pins: [{ requireHybridChannel: true }, {}] }),
+      pairOptions(log, {
+        pins: [{ requireHybridChannel: true }, {}],
+        operatorPins: [new Uint8Array(32), new Uint8Array(32)],
+      }),
     );
 
+    expect(checks.refusal).toBe(HYBRID_CHANNEL_REQUIRED);
+    expect(lines).toContain(`error: Connection refused: ${HYBRID_CHANNEL_REQUIRED}`);
+    // The classical attestations are still reported, with the reason.
     expect(checks.attestation[0]).toMatchObject({ state: 'mismatch', pinStatus: 'channel-mismatch' });
     expect(checks.attestation[1]).toMatchObject({ state: 'verified', pinStatus: 'match' });
-    // Reported, not refused: the classical channel still beats cleartext.
-    expect(checks.secureChannel).toBe(true);
-    expect(checks.keyExchange).toBe('x25519');
+    // No classical channel in its place, and nothing further is asked.
+    expect(client.upgradeToSecureChannel).not.toHaveBeenCalled();
+    expect(client.upgradeToSecureChannelV2).not.toHaveBeenCalled();
+    expect(client.announce).not.toHaveBeenCalled();
+    expect(checks.secureChannel).toBe(false);
+    expect(checks.keyExchange).toBeUndefined();
+  });
+
+  it('accepts a hybrid pair whose pins require the hybrid channel', async () => {
+    const client = pairClient([attestation(0x11, 0xa1), attestation(0x22, 0xa2)]);
+
+    const checks = await attestPair(
+      client,
+      pairOptions(logger().log, { pins: [{ requireHybridChannel: true }, { requireHybridChannel: true }] }),
+    );
+
+    expect(checks.refusal).toBeUndefined();
+    expect(checks.keyExchange).toBe('x25519-mlkem768');
+    expect(checks.attestation.map((a) => a.pinStatus)).toEqual(['match', 'match']);
+  });
+
+  it('refuses when the pin requires the hybrid channel and its handshake fails', async () => {
+    const client = pairClient([attestation(0x11, 0xa1), attestation(0x22, 0xa2)]);
+    client.upgradeToSecureChannelV2.mockRejectedValueOnce(new Error('handshake v2 rejected'));
+
+    const checks = await attestPair(
+      client,
+      pairOptions(logger().log, { pins: [undefined, { requireHybridChannel: true }] }),
+    );
+
+    expect(checks.refusal).toBe(HYBRID_CHANNEL_REQUIRED);
+    expect(client.upgradeToSecureChannel).not.toHaveBeenCalled();
+  });
+
+  it('refuses rather than stay in cleartext when the pin requires the hybrid channel', async () => {
+    // Neither attestation of server 0 comes back.
+    const client = pairClient([new Error('v3 down'), attestation(0x22, 0xa2)]);
+    client.attest.mockImplementation(async (idx: number) => {
+      if (idx === 0) throw new Error('v1 down');
+      return attestation(0x22);
+    });
+
+    const checks = await attestPair(
+      client,
+      pairOptions(logger().log, { pins: [{ requireHybridChannel: true }, undefined] }),
+    );
+
+    expect(checks.refusal).toBe(HYBRID_CHANNEL_REQUIRED);
+    expect(checks.attestation[0].state).toBe('mismatch');
   });
 
   it('reports a failed hybrid upgrade', async () => {
@@ -272,7 +326,7 @@ describe('openStandaloneSecureChannel', () => {
       expect(sent).toEqual([0x15]);
     });
 
-    const outcome = await openStandaloneSecureChannel(sendRaw, onAttested, logger().log);
+    const outcome = await openStandaloneSecureChannel(sendRaw, onAttested, logger().log, false);
 
     expect(outcome).toEqual({ att, channel: bridge, keyExchange: 'x25519-mlkem768' });
     expect(sent).toEqual([0x15, 0x14]);
@@ -293,7 +347,7 @@ describe('openStandaloneSecureChannel', () => {
     sdk.classicalBridge.mockImplementation(function () { return second; });
     const { sent, sendRaw } = socket();
 
-    const outcome = await openStandaloneSecureChannel(sendRaw, vi.fn(), logger().log);
+    const outcome = await openStandaloneSecureChannel(sendRaw, vi.fn(), logger().log, false);
 
     expect(outcome).toEqual({ att, channel: second, keyExchange: 'x25519' });
     // Same socket: hybrid attestation, classical attestation, classical handshake.
@@ -313,7 +367,7 @@ describe('openStandaloneSecureChannel', () => {
     const { sent, sendRaw } = socket();
     const { lines, log } = logger();
 
-    const outcome = await openStandaloneSecureChannel(sendRaw, vi.fn(), log);
+    const outcome = await openStandaloneSecureChannel(sendRaw, vi.fn(), log, false);
 
     expect(outcome).toEqual({ att, channel: null });
     expect(sent).toEqual([0x15, 0x05]);
@@ -327,10 +381,41 @@ describe('openStandaloneSecureChannel', () => {
     bridge.completeHandshake.mockImplementation(() => { throw new Error('server rejected hybrid handshake'); });
     sdk.hybridBridge.mockImplementation(function () { return bridge; });
 
-    await expect(openStandaloneSecureChannel(socket().sendRaw, vi.fn(), logger().log)).rejects.toThrow(
+    await expect(openStandaloneSecureChannel(socket().sendRaw, vi.fn(), logger().log, false)).rejects.toThrow(
       'server rejected hybrid handshake',
     );
     expect(bridge.free).toHaveBeenCalledOnce();
     expect(att.free).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a server without the hybrid channel when it is required, before any handshake', async () => {
+    const att = attestation(0x11);
+    const first = hybridBridge(undefined);
+    const second = classicalBridge(att);
+    sdk.hybridBridge.mockImplementation(function () { return first; });
+    sdk.classicalBridge.mockImplementation(function () { return second; });
+    const { sent, sendRaw } = socket();
+    const onAttested = vi.fn();
+
+    await expect(openStandaloneSecureChannel(sendRaw, onAttested, logger().log, true)).rejects.toThrow(
+      HYBRID_CHANNEL_REQUIRED,
+    );
+
+    // The classical attestation is still reported; no handshake goes out.
+    expect(onAttested).toHaveBeenCalledExactlyOnceWith(att);
+    expect(sent).toEqual([0x15, 0x05]);
+    expect(second.handshakeRequest).not.toHaveBeenCalled();
+    expect(second.free).toHaveBeenCalledOnce();
+    expect(att.free).toHaveBeenCalledOnce();
+  });
+
+  it('opens the hybrid channel when it is required and offered', async () => {
+    const att = attestation(0x11, 0xa1);
+    const bridge = hybridBridge(att);
+    sdk.hybridBridge.mockImplementation(function () { return bridge; });
+
+    const outcome = await openStandaloneSecureChannel(socket().sendRaw, vi.fn(), logger().log, true);
+
+    expect(outcome.keyExchange).toBe('x25519-mlkem768');
   });
 });

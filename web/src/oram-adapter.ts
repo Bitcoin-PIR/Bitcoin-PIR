@@ -27,6 +27,7 @@ import {
 } from './sdk-bridge.js';
 import type { ConnectionState, QueryResult, UtxoEntry } from './types.js';
 import {
+  HYBRID_CHANNEL_REQUIRED,
   arkFingerprint,
   attestPreferringHybrid,
   checkOperatorIdentity,
@@ -257,8 +258,11 @@ export class OramPirClientAdapter {
         arkFingerprint(this.config.expectedArkFingerprint),
       );
       this.config.onAttestation?.(this.attestation);
-      if (att && att.serverStaticPub.some((b) => b !== 0)) {
-        const kemEk = att.serverStaticKemEk;
+      const mustBeHybrid = this.config.expectedServerPin?.requireHybridChannel === true;
+      const keyed = !!att && att.serverStaticPub.some((b) => b !== 0);
+      const kemEk = att?.serverStaticKemEk;
+      if (mustBeHybrid && !(keyed && kemEk)) throw new Error(HYBRID_CHANNEL_REQUIRED);
+      if (att && keyed) {
         try {
           if (kemEk) {
             await client.upgradeToSecureChannelV2(att.serverStaticPub, kemEk);
@@ -274,6 +278,7 @@ export class OramPirClientAdapter {
       } else {
         this.log('ORAM channel left in cleartext: no channel key', 'info');
       }
+      if (mustBeHybrid && !this.secureChannel) throw new Error(HYBRID_CHANNEL_REQUIRED);
       if (this.config.pinnedOperatorPubkey) {
         this.operatorIdentity = await checkOperatorIdentity(
           () => client.announce(),

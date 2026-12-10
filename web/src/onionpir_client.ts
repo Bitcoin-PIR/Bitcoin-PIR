@@ -1065,6 +1065,7 @@ export class OnionPirWebClient {
         this.config.onAttestation?.(this.attestation);
       },
       (msg, level) => this.log(`OnionPIR ${msg}`, level),
+      this.config.expectedServerPin?.requireHybridChannel === true,
     );
     try {
       if (!channel) return;
