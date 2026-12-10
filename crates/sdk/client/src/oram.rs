@@ -242,6 +242,15 @@ impl OramClient {
         crate::attest::attest(self.conn_mut()?.as_mut(), nonce).await
     }
 
+    /// Hybrid counterpart of [`Self::attest`] (`REQ_ATTEST_V3`). See
+    /// [`crate::DpfClient::attest_v3`].
+    pub async fn attest_v3(
+        &mut self,
+        nonce: [u8; 32],
+    ) -> PirResult<crate::attest::AttestV3Verification> {
+        crate::attest::attest_v3(self.conn_mut()?.as_mut(), nonce).await
+    }
+
     /// Run REQ_ATTEST with the nonce bound to the handshake ephemeral pubkey.
     pub async fn attest_with_eph_binding(
         &mut self,

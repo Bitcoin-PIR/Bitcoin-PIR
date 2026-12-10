@@ -43,6 +43,38 @@ impl DpfClient {
         crate::attest::attest(conn.as_mut(), nonce).await
     }
 
+    /// Hybrid counterpart of [`Self::attest`]: sends `REQ_ATTEST_V3`, whose
+    /// REPORT_DATA also binds the server's ML-KEM-768 encapsulation key. The
+    /// response carries the two keys [`Self::upgrade_to_secure_channel_v2`]
+    /// takes.
+    ///
+    /// A server without a hybrid channel answers with an error frame, which
+    /// comes back as [`PirError::ServerError`]; the connection stays usable
+    /// for [`Self::attest`].
+    pub async fn attest_v3(
+        &mut self,
+        server_index: u8,
+        nonce: [u8; 32],
+    ) -> PirResult<crate::attest::AttestV3Verification> {
+        let conn = match server_index {
+            0 => self
+                .conn0
+                .as_mut()
+                .ok_or_else(|| PirError::Protocol("attest_v3: server0 not connected".into()))?,
+            1 => self
+                .conn1
+                .as_mut()
+                .ok_or_else(|| PirError::Protocol("attest_v3: server1 not connected".into()))?,
+            _ => {
+                return Err(PirError::Protocol(format!(
+                    "attest_v3: server_index must be 0 or 1, got {}",
+                    server_index
+                )))
+            }
+        };
+        crate::attest::attest_v3(conn.as_mut(), nonce).await
+    }
+
     /// Send REQ_ANNOUNCE to the chosen server and parse the
     /// operator-signed identity bundle. See
     /// [`crate::announce::announce`] for the verification semantics.

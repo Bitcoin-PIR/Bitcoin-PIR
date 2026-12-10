@@ -377,3 +377,396 @@ async fn establish_v2_hybrid_handshake_and_roundtrip() {
     assert_eq!(x_pub.len(), 32);
     assert_eq!(kem_ek.len(), MLKEM768_EK_LEN);
 }
+
+// ─── Clients over the hybrid channel ────────────────────────────────────────
+
+/// What a [`HybridServer`] saw, for the test to inspect afterwards.
+#[derive(Default)]
+struct HybridServerLog {
+    attest_nonce: Option<[u8; 32]>,
+    /// The client's ephemeral X25519 key and ML-KEM-768 key of the handshake.
+    handshake_keys: Option<([u8; 32], Box<[u8; MLKEM768_EK_LEN]>)>,
+    api_keys: Vec<Vec<u8>>,
+}
+
+/// A server that answers the hybrid flow: `REQ_ATTEST_V3` with a report whose
+/// REPORT_DATA binds its two static keys, `REQ_HANDSHAKE_V2`, and an API-key
+/// presentation once the session exists. Classical `REQ_ATTEST` gets a report
+/// too, as a real server answers both.
+struct HybridServer {
+    static_x25519: StaticSecret,
+    static_kem: pir_channel::ServerStaticKemKeypair,
+    session: Option<Session>,
+    log: std::sync::Arc<Mutex<HybridServerLog>>,
+}
+
+impl HybridServer {
+    fn new(seed: u8) -> (Self, std::sync::Arc<Mutex<HybridServerLog>>) {
+        let log = std::sync::Arc::new(Mutex::new(HybridServerLog::default()));
+        let server = Self {
+            static_x25519: StaticSecret::from([seed; 32]),
+            static_kem: pir_channel::ServerStaticKemKeypair::from_seed([seed ^ 0xff; 64]),
+            session: None,
+            log: log.clone(),
+        };
+        (server, log)
+    }
+
+    fn static_pub(&self) -> [u8; 32] {
+        *XPub::from(&self.static_x25519).as_bytes()
+    }
+
+    /// `RESP_ATTEST` / `RESP_ATTEST_V3` body with a report bound to `nonce`.
+    fn attest_reply(&self, nonce: [u8; 32], hybrid: bool) -> Vec<u8> {
+        use pir_core::attest::{
+            build_report_data, build_report_data_v3, SEV_SNP_REPORT_DATA_OFFSET,
+        };
+        let roots = [[0x78u8; 32]];
+        let binary_sha256 = [0x9au8; 32];
+        let git_rev = "hybrid-test";
+        let kem_ek = self.static_kem.encapsulation_key_bytes();
+        let report_data = if hybrid {
+            build_report_data_v3(
+                nonce,
+                &roots,
+                binary_sha256,
+                self.static_pub(),
+                &kem_ek,
+                git_rev,
+            )
+        } else {
+            build_report_data(nonce, &roots, binary_sha256, self.static_pub(), git_rev)
+        };
+        let mut report = vec![0u8; 1184];
+        report[SEV_SNP_REPORT_DATA_OFFSET..SEV_SNP_REPORT_DATA_OFFSET + 64]
+            .copy_from_slice(&report_data);
+
+        let mut reply = vec![if hybrid {
+            crate::attest::RESP_ATTEST_V3
+        } else {
+            crate::attest::RESP_ATTEST
+        }];
+        reply.extend_from_slice(&(report.len() as u32).to_le_bytes());
+        reply.extend_from_slice(&report);
+        reply.push(roots.len() as u8);
+        reply.extend_from_slice(&roots[0]);
+        reply.extend_from_slice(&binary_sha256);
+        reply.extend_from_slice(&self.static_pub());
+        if hybrid {
+            reply.extend_from_slice(&kem_ek);
+        }
+        reply.extend_from_slice(&(git_rev.len() as u16).to_le_bytes());
+        reply.extend_from_slice(git_rev.as_bytes());
+        // No ARK, ASK or VCEK certificate.
+        reply.extend_from_slice(&[0u8; 12]);
+        reply
+    }
+}
+
+#[async_trait]
+impl PirTransport for HybridServer {
+    async fn send(&mut self, _: Vec<u8>) -> PirResult<()> {
+        Ok(())
+    }
+    async fn recv(&mut self) -> PirResult<Vec<u8>> {
+        unimplemented!("HybridServer: tests use roundtrip()")
+    }
+    async fn roundtrip(&mut self, request: &[u8]) -> PirResult<Vec<u8>> {
+        let payload = &request[4..];
+        match payload[0] {
+            crate::attest::REQ_ATTEST => {
+                Ok(self.attest_reply(payload[1..].try_into().expect("32-byte nonce"), false))
+            }
+            crate::attest::REQ_ATTEST_V3 => {
+                let nonce: [u8; 32] = payload[1..].try_into().expect("32-byte nonce");
+                self.log.lock().unwrap().attest_nonce = Some(nonce);
+                Ok(self.attest_reply(nonce, true))
+            }
+            REQ_HANDSHAKE_V2 => {
+                assert_eq!(
+                    payload.len(),
+                    1 + 32 + MLKEM768_EK_LEN + MLKEM768_CT_LEN + 32
+                );
+                let client_x25519: [u8; 32] = payload[1..33].try_into().unwrap();
+                let client_kem_ek: [u8; MLKEM768_EK_LEN] =
+                    payload[33..33 + MLKEM768_EK_LEN].try_into().unwrap();
+                let ct_at = 33 + MLKEM768_EK_LEN;
+                let ct_static: [u8; MLKEM768_CT_LEN] =
+                    payload[ct_at..ct_at + MLKEM768_CT_LEN].try_into().unwrap();
+                let nonce: [u8; 32] = payload[ct_at + MLKEM768_CT_LEN..].try_into().unwrap();
+                let (server_eph, ct_eph, session) = pir_channel::ServerHandshakeV2::new(
+                    &self.static_x25519,
+                    &self.static_kem,
+                    [0x33u8; 32],
+                    [0x44u8; 32],
+                )
+                .complete_handshake(&client_x25519, &client_kem_ek, &ct_static, &nonce)
+                .expect("server handshake v2");
+                self.session = Some(session);
+                self.log.lock().unwrap().handshake_keys =
+                    Some((client_x25519, Box::new(client_kem_ek)));
+
+                let mut reply = vec![RESP_HANDSHAKE_V2];
+                reply.extend_from_slice(&server_eph);
+                reply.extend_from_slice(&ct_eph);
+                Ok(reply)
+            }
+            ENCRYPTED_FRAME_MAGIC => {
+                let session = self.session.as_mut().expect("session established");
+                let plain = session
+                    .open(Direction::ClientToServer, payload)
+                    .map_err(|e| PirError::Protocol(format!("server open: {e}")))?;
+                assert_eq!(plain[0], crate::credits::REQ_API_KEY);
+                self.log.lock().unwrap().api_keys.push(plain[1..].to_vec());
+                session
+                    .seal(
+                        Direction::ServerToClient,
+                        &[crate::credits::RESP_API_KEY_OK],
+                    )
+                    .map_err(|e| PirError::Protocol(format!("server seal: {e}")))
+            }
+            op => Err(PirError::Protocol(format!(
+                "hybrid server: unexpected 0x{op:02x}"
+            ))),
+        }
+    }
+    async fn close(&mut self) -> PirResult<()> {
+        Ok(())
+    }
+    fn url(&self) -> &str {
+        "mock://hybrid-server"
+    }
+}
+
+/// The client side of one hybrid session: the ephemeral seeds, and the attest
+/// nonce that commits to their public keys.
+struct HybridSeeds {
+    x25519: [u8; 32],
+    kem: [u8; MLKEM768_SEED_LEN],
+    random: [u8; 32],
+}
+
+impl HybridSeeds {
+    fn new(tag: u8) -> Self {
+        Self {
+            x25519: [tag; 32],
+            kem: [tag ^ 0x5a; MLKEM768_SEED_LEN],
+            random: [tag ^ 0xa5; 32],
+        }
+    }
+
+    fn attest_nonce(&self) -> [u8; 32] {
+        crate::attest::bound_nonce_v2_for(self.x25519, self.kem, self.random)
+    }
+}
+
+/// The server answered the attestation this client asked for, with its own
+/// keys, and the handshake then used the client keys that nonce committed to.
+fn assert_attested_and_bound(
+    attested: &crate::attest::AttestV3Verification,
+    seeds: &HybridSeeds,
+    log: &Mutex<HybridServerLog>,
+) {
+    assert_eq!(
+        attested.sev_status,
+        crate::attest::SevStatus::ReportDataMatch
+    );
+    let log = log.lock().unwrap();
+    assert_eq!(log.attest_nonce, Some(seeds.attest_nonce()));
+    let (client_x25519, client_kem_ek) = log.handshake_keys.as_ref().expect("handshake ran");
+    assert_eq!(
+        pir_core::attest::derive_attest_nonce_v2(*client_x25519, client_kem_ek, seeds.random),
+        seeds.attest_nonce(),
+    );
+}
+
+#[tokio::test]
+async fn dpf_client_attests_and_upgrades_both_servers_to_the_hybrid_channel() {
+    let (server0, log0) = HybridServer::new(0x11);
+    let (server1, log1) = HybridServer::new(0x22);
+    let mut client = crate::DpfClient::new("mock://0", "mock://1");
+    client.connect_with_transport(Box::new(server0), Box::new(server1));
+
+    let (seeds0, seeds1) = (HybridSeeds::new(1), HybridSeeds::new(2));
+    let att0 = client.attest_v3(0, seeds0.attest_nonce()).await.unwrap();
+    let att1 = client.attest_v3(1, seeds1.attest_nonce()).await.unwrap();
+    // Each attestation came from its own server.
+    assert_ne!(
+        att0.response.server_static_pub,
+        att1.response.server_static_pub
+    );
+    assert_ne!(
+        att0.response.server_static_kem_ek,
+        att1.response.server_static_kem_ek
+    );
+    assert!(client.attest_v3(2, [0u8; 32]).await.is_err());
+
+    client
+        .upgrade_to_secure_channel_v2_with_seeds(
+            att0.response.server_static_pub,
+            &att0.response.server_static_kem_ek,
+            seeds0.x25519,
+            seeds0.kem,
+            [0x71u8; MLKEM768_ENCAP_RAND_LEN],
+            [0x72u8; 32],
+            att1.response.server_static_pub,
+            &att1.response.server_static_kem_ek,
+            seeds1.x25519,
+            seeds1.kem,
+            [0x73u8; MLKEM768_ENCAP_RAND_LEN],
+            [0x74u8; 32],
+        )
+        .await
+        .unwrap();
+    assert_attested_and_bound(&att0, &seeds0, &log0);
+    assert_attested_and_bound(&att1, &seeds1, &log1);
+
+    // Traffic after the upgrade is sealed, and each server opens its own.
+    client.present_api_key(0, "key-zero").await.unwrap();
+    client.present_api_key(1, "key-one").await.unwrap();
+    assert_eq!(log0.lock().unwrap().api_keys, [b"key-zero".to_vec()]);
+    assert_eq!(log1.lock().unwrap().api_keys, [b"key-one".to_vec()]);
+}
+
+#[tokio::test]
+async fn harmony_client_attests_the_hint_and_the_query_server_for_the_hybrid_channel() {
+    let (hint, hint_log) = HybridServer::new(0x31);
+    let (query, query_log) = HybridServer::new(0x32);
+    let (hint_pub, query_pub) = (hint.static_pub(), query.static_pub());
+    let mut client = crate::HarmonyClient::new("mock://hint", "mock://query");
+    client.connect_with_transport(Box::new(hint), Box::new(query));
+
+    let (hint_seeds, query_seeds) = (HybridSeeds::new(3), HybridSeeds::new(4));
+    let hint_att = client
+        .attest_v3(0, hint_seeds.attest_nonce())
+        .await
+        .unwrap();
+    let query_att = client
+        .attest_v3(1, query_seeds.attest_nonce())
+        .await
+        .unwrap();
+    assert_eq!(hint_att.response.server_static_pub, hint_pub);
+    assert_eq!(query_att.response.server_static_pub, query_pub);
+
+    client
+        .upgrade_to_secure_channel_v2_with_seeds(
+            hint_att.response.server_static_pub,
+            &hint_att.response.server_static_kem_ek,
+            hint_seeds.x25519,
+            hint_seeds.kem,
+            [0x75u8; MLKEM768_ENCAP_RAND_LEN],
+            [0x76u8; 32],
+            query_att.response.server_static_pub,
+            &query_att.response.server_static_kem_ek,
+            query_seeds.x25519,
+            query_seeds.kem,
+            [0x77u8; MLKEM768_ENCAP_RAND_LEN],
+            [0x78u8; 32],
+        )
+        .await
+        .unwrap();
+    assert_attested_and_bound(&hint_att, &hint_seeds, &hint_log);
+    assert_attested_and_bound(&query_att, &query_seeds, &query_log);
+    client.present_api_key(1, "query-key").await.unwrap();
+    assert_eq!(query_log.lock().unwrap().api_keys, [b"query-key".to_vec()]);
+    assert!(hint_log.lock().unwrap().api_keys.is_empty());
+}
+
+#[tokio::test]
+async fn single_server_clients_attest_and_upgrade_to_the_hybrid_channel() {
+    // Direct ORAM.
+    let (server, log) = HybridServer::new(0x41);
+    let mut oram = crate::OramClient::new("mock://oram");
+    oram.connect_with_transport(Box::new(server));
+    let seeds = HybridSeeds::new(5);
+    let att = oram.attest_v3(seeds.attest_nonce()).await.unwrap();
+    oram.upgrade_to_secure_channel_v2_with_seeds(
+        att.response.server_static_pub,
+        &att.response.server_static_kem_ek,
+        seeds.x25519,
+        seeds.kem,
+        [0x79u8; MLKEM768_ENCAP_RAND_LEN],
+        [0x7au8; 32],
+    )
+    .await
+    .unwrap();
+    assert_attested_and_bound(&att, &seeds, &log);
+    oram.present_api_key("oram-key").await.unwrap();
+    assert_eq!(log.lock().unwrap().api_keys, [b"oram-key".to_vec()]);
+
+    // OnionPIR.
+    let (server, log) = HybridServer::new(0x42);
+    let mut onion = crate::OnionClient::new("mock://onion");
+    onion.connect_with_transport(Box::new(server));
+    let seeds = HybridSeeds::new(6);
+    let att = onion.attest_v3(seeds.attest_nonce()).await.unwrap();
+    onion
+        .upgrade_to_secure_channel_v2_with_seeds(
+            att.response.server_static_pub,
+            &att.response.server_static_kem_ek,
+            seeds.x25519,
+            seeds.kem,
+            [0x7bu8; MLKEM768_ENCAP_RAND_LEN],
+            [0x7cu8; 32],
+        )
+        .await
+        .unwrap();
+    assert_attested_and_bound(&att, &seeds, &log);
+    onion.present_api_key("onion-key").await.unwrap();
+    assert_eq!(log.lock().unwrap().api_keys, [b"onion-key".to_vec()]);
+}
+
+/// A server that predates the hybrid channel answers `REQ_ATTEST_V3` with an
+/// error frame and keeps the connection: the classical flow still runs on it.
+#[tokio::test]
+async fn a_server_without_the_hybrid_channel_reports_so_and_stays_usable() {
+    struct ClassicalOnlyServer(HybridServer);
+
+    #[async_trait]
+    impl PirTransport for ClassicalOnlyServer {
+        async fn send(&mut self, _: Vec<u8>) -> PirResult<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> PirResult<Vec<u8>> {
+            unimplemented!()
+        }
+        async fn roundtrip(&mut self, request: &[u8]) -> PirResult<Vec<u8>> {
+            match request[4] {
+                crate::attest::REQ_ATTEST_V3 | REQ_HANDSHAKE_V2 => {
+                    let mut reply = vec![RESP_ERROR];
+                    reply.extend_from_slice(
+                        format!("unsupported request 0x{:02x} for primary role", request[4])
+                            .as_bytes(),
+                    );
+                    Ok(reply)
+                }
+                _ => self.0.roundtrip(request).await,
+            }
+        }
+        async fn close(&mut self) -> PirResult<()> {
+            Ok(())
+        }
+        fn url(&self) -> &str {
+            "mock://classical-only"
+        }
+    }
+
+    let (server, log) = HybridServer::new(0x51);
+    let server_pub = server.static_pub();
+    let mut client = crate::OramClient::new("mock://oram");
+    client.connect_with_transport(Box::new(ClassicalOnlyServer(server)));
+
+    let refused = client.attest_v3([0x61u8; 32]).await.unwrap_err();
+    assert!(
+        matches!(refused, PirError::ServerError(ref m) if m.contains("unsupported request 0x15")),
+        "{refused}"
+    );
+    assert!(log.lock().unwrap().attest_nonce.is_none());
+
+    let classical = client.attest([0x62u8; 32]).await.unwrap();
+    assert_eq!(
+        classical.sev_status,
+        crate::attest::SevStatus::ReportDataMatch
+    );
+    assert_eq!(classical.response.server_static_pub, server_pub);
+}
