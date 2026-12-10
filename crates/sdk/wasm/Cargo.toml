@@ -104,6 +104,8 @@ console_error_panic_hook = "0.1"
 # the intent explicit and survives any future resolver shifts.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 pir-runtime-core = { version = "0.1.0", path = "../../protocol/runtime" }
+# The channel tests implement `PirTransport` for a fake server.
+async-trait = "0.1"
 # Signs the operator assertions of the `directory` tests' catalogs.
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 

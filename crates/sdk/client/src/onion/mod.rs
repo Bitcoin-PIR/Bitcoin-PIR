@@ -817,6 +817,19 @@ impl OnionClient {
         crate::attest::attest(conn.as_mut(), nonce).await
     }
 
+    /// Hybrid counterpart of [`Self::attest`] (`REQ_ATTEST_V3`). See
+    /// [`super::DpfClient::attest_v3`].
+    pub async fn attest_v3(
+        &mut self,
+        nonce: [u8; 32],
+    ) -> PirResult<crate::attest::AttestV3Verification> {
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| PirError::Protocol("attest_v3: server not connected".into()))?;
+        crate::attest::attest_v3(conn.as_mut(), nonce).await
+    }
+
     /// Send REQ_ANNOUNCE and parse the operator-signed identity bundle.
     /// See [`super::DpfClient::announce`] for full semantics.
     pub async fn announce(&mut self) -> PirResult<crate::announce::AnnounceVerification> {

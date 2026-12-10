@@ -4771,6 +4771,7 @@ dependencies = [
 name = "pir-sdk-wasm"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "console_error_panic_hook",
  "ed25519-dalek 2.2.0",
  "getrandom 0.2.17",

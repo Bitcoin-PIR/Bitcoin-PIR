@@ -31,18 +31,18 @@ import { catalogSchemaVersion, fetchServerInfoJson } from './server-info.js';
 import {
   requireSdkWasm,
   type WasmAnnounceVerification,
-  type WasmAttestVerification,
   type WasmDatabaseProof,
-  type WasmStandaloneSecureChannelV1,
 } from './sdk-bridge.js';
 import { computeParentN, ZERO_HASH } from './merkle.js';
 import {
   arkFingerprint,
   checkOperatorIdentity,
+  openStandaloneSecureChannel,
   summariseAttestation,
   verifyDatabaseProofs,
   type OperatorIdentity,
   type ServerAttestation,
+  type StandaloneSecureChannel,
 } from './verification.js';
 import type { ServerAttestPin } from './attest-pin.js';
 
@@ -733,7 +733,7 @@ interface FheKeys {
 
 export class OnionPirWebClient {
   private ws: ManagedWebSocket | null = null;
-  private secureChannel: WasmStandaloneSecureChannelV1 | null = null;
+  private secureChannel: StandaloneSecureChannel | null = null;
   /** Funds metered frames when the server requires credits (docs/CREDITS.md). */
   private credited: CreditedChannel | null = null;
   private config: OnionPirClientConfig;
@@ -1054,32 +1054,30 @@ export class OnionPirWebClient {
    * server has a channel key, then check the operator identity (when a key is
    * pinned) and enable credits. Outcomes go to the callbacks. */
   private async attestAndUpgrade(socket: ManagedWebSocket): Promise<void> {
-    const channel = new (requireSdkWasm().WasmStandaloneSecureChannelV1)();
-    let att: WasmAttestVerification | null = null;
+    const { att, channel, keyExchange } = await openStandaloneSecureChannel(
+      (frame) => socket.sendRaw(frame),
+      (attested) => {
+        this.attestation = summariseAttestation(
+          attested,
+          this.config.expectedServerPin,
+          arkFingerprint(this.config.expectedArkFingerprint),
+        );
+        this.config.onAttestation?.(this.attestation);
+      },
+      (msg, level) => this.log(`OnionPIR ${msg}`, level),
+      this.config.expectedServerPin?.requireHybridChannel === true,
+    );
     try {
-      try {
-        att = channel.verifyAttestation(await socket.sendRaw(channel.attestRequest()));
-      } catch (error) {
-        this.log(`OnionPIR attest failed: ${(error as Error)?.message ?? String(error)}`, 'error');
-      }
-      this.attestation = summariseAttestation(
-        att,
-        this.config.expectedServerPin,
-        arkFingerprint(this.config.expectedArkFingerprint),
-      );
-      this.config.onAttestation?.(this.attestation);
-      if (!att || att.serverStaticPub.every((byte) => byte === 0)) {
-        this.log('OnionPIR channel left in cleartext: no channel key', 'info');
-        return;
-      }
-
-      channel.completeHandshake(await socket.sendRaw(channel.handshakeRequest()), att.serverStaticPub);
+      if (!channel) return;
       socket.setFrameCodec({
         encode: (frame) => channel.sealFrame(frame),
         decode: (frame) => channel.openFrame(frame),
       });
       this.secureChannel = channel;
-      this.log('OnionPIR same-socket secure channel established', 'success');
+      this.log(
+        `OnionPIR same-socket secure channel established (${keyExchange === 'x25519-mlkem768' ? 'X25519 + ML-KEM-768' : 'X25519'})`,
+        'success',
+      );
 
       if (this.config.pinnedOperatorPubkey) {
         this.operatorIdentity = await checkOperatorIdentity(
@@ -1092,7 +1090,7 @@ export class OnionPirWebClient {
       }
       await this.enableCredits(socket);
     } finally {
-      if (this.secureChannel !== channel) channel.free();
+      if (channel && this.secureChannel !== channel) channel.free();
       att?.free();
     }
   }

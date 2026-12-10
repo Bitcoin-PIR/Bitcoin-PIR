@@ -25,11 +25,49 @@ use super::*;
 #[wasm_bindgen]
 pub struct WasmAttestVerification {
     pub(super) inner: AttestVerification,
+    /// The server's ML-KEM-768 encapsulation key when this is a hybrid
+    /// attestation (`REQ_ATTEST_V3`), whose REPORT_DATA binds it too.
+    server_static_kem_ek: Option<Box<[u8; MLKEM768_EK_LEN]>>,
 }
 
 impl WasmAttestVerification {
     pub(crate) fn from_inner(inner: AttestVerification) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            server_static_kem_ek: None,
+        }
+    }
+
+    /// A hybrid attestation as the same handle. `sev_status` and
+    /// `expected_report_data_hash` were computed over the V3 REPORT_DATA
+    /// layout, so every check on the report (binding status, VCEK chain,
+    /// policy, MEASUREMENT) applies unchanged, and the ML-KEM-768 key that
+    /// layout also binds rides along.
+    pub(crate) fn from_v3(verified: AttestV3Verification) -> Self {
+        let response = verified.response;
+        Self {
+            inner: AttestVerification {
+                nonce: verified.nonce,
+                response: AttestResponse {
+                    sev_snp_report: response.sev_snp_report,
+                    manifest_roots: response.manifest_roots,
+                    binary_sha256: response.binary_sha256,
+                    server_static_pub: response.server_static_pub,
+                    git_rev: response.git_rev,
+                    ark_pem: response.ark_pem,
+                    ask_pem: response.ask_pem,
+                    vcek_pem: response.vcek_pem,
+                },
+                expected_report_data_hash: verified.expected_report_data_hash,
+                sev_status: verified.sev_status,
+            },
+            server_static_kem_ek: Some(response.server_static_kem_ek),
+        }
+    }
+
+    /// The ML-KEM-768 key of a hybrid attestation.
+    pub(crate) fn kem_ek(&self) -> Option<&[u8; MLKEM768_EK_LEN]> {
+        self.server_static_kem_ek.as_deref()
     }
 }
 
@@ -71,6 +109,15 @@ impl WasmAttestVerification {
     #[wasm_bindgen(getter, js_name = serverStaticPub)]
     pub fn server_static_pub(&self) -> Uint8Array {
         Uint8Array::from(&self.inner.response.server_static_pub[..])
+    }
+
+    /// ML-KEM-768 encapsulation key of the server's hybrid channel: 1184
+    /// bytes on the result of `attestV3`, `undefined` on a classical
+    /// attestation. Pass it to `upgradeToSecureChannelV2` next to
+    /// [`Self::server_static_pub`].
+    #[wasm_bindgen(getter, js_name = serverStaticKemEk)]
+    pub fn server_static_kem_ek(&self) -> Option<Uint8Array> {
+        self.kem_ek().map(|ek| Uint8Array::from(&ek[..]))
     }
 
     /// Same data as [`Self::server_static_pub`] but hex-encoded (for

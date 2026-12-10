@@ -27,7 +27,9 @@ import {
 } from './sdk-bridge.js';
 import type { ConnectionState, QueryResult, UtxoEntry } from './types.js';
 import {
+  HYBRID_CHANNEL_REQUIRED,
   arkFingerprint,
+  attestPreferringHybrid,
   checkOperatorIdentity,
   summariseAttestation,
   verifyDatabaseProofs,
@@ -248,12 +250,7 @@ export class OramPirClientAdapter {
   }
 
   private async attestAndUpgrade(client: WasmOramClient): Promise<void> {
-    let att = null;
-    try {
-      att = await client.attest();
-    } catch (error) {
-      this.log(`ORAM attest failed: ${(error as Error)?.message ?? error}`, 'error');
-    }
+    const att = await attestPreferringHybrid(client, 'ORAM', (msg, level) => this.log(msg, level));
     try {
       this.attestation = summariseAttestation(
         att,
@@ -261,17 +258,27 @@ export class OramPirClientAdapter {
         arkFingerprint(this.config.expectedArkFingerprint),
       );
       this.config.onAttestation?.(this.attestation);
-      if (att && att.serverStaticPub.some((b) => b !== 0)) {
+      const mustBeHybrid = this.config.expectedServerPin?.requireHybridChannel === true;
+      const keyed = !!att && att.serverStaticPub.some((b) => b !== 0);
+      const kemEk = att?.serverStaticKemEk;
+      if (mustBeHybrid && !(keyed && kemEk)) throw new Error(HYBRID_CHANNEL_REQUIRED);
+      if (att && keyed) {
         try {
-          await client.upgradeToSecureChannel(att.serverStaticPub);
+          if (kemEk) {
+            await client.upgradeToSecureChannelV2(att.serverStaticPub, kemEk);
+            this.log('ORAM upgraded to the hybrid encrypted channel (X25519 + ML-KEM-768)', 'success');
+          } else {
+            await client.upgradeToSecureChannel(att.serverStaticPub);
+            this.log('ORAM upgraded to the encrypted channel (X25519)', 'success');
+          }
           this.secureChannel = true;
-          this.log('ORAM upgraded to the encrypted channel', 'success');
         } catch (error) {
-          this.log(`ORAM upgradeToSecureChannel failed: ${(error as Error)?.message ?? error}`, 'error');
+          this.log(`ORAM ${kemEk ? 'upgradeToSecureChannelV2' : 'upgradeToSecureChannel'} failed: ${(error as Error)?.message ?? error}`, 'error');
         }
       } else {
         this.log('ORAM channel left in cleartext: no channel key', 'info');
       }
+      if (mustBeHybrid && !this.secureChannel) throw new Error(HYBRID_CHANNEL_REQUIRED);
       if (this.config.pinnedOperatorPubkey) {
         this.operatorIdentity = await checkOperatorIdentity(
           () => client.announce(),

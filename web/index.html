@@ -2201,6 +2201,12 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             if (info.serverStaticPubHex) {
                 rows.push({ label: 'channel pk', value: truncate(info.serverStaticPubHex, 24), title: info.serverStaticPubHex });
             }
+            if (info.keyExchange) {
+                rows.push({
+                    label: 'key exchange',
+                    value: info.keyExchange === 'x25519-mlkem768' ? 'X25519 + ML-KEM-768 (hybrid)' : 'X25519 (classical)',
+                });
+            }
             if (info.gitRev) {
                 rows.push({ label: 'git rev', value: truncate(info.gitRev, 12), title: info.gitRev });
             }
@@ -2215,6 +2221,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 const pinLabel = info.pinStatus === 'match' ? '🔒 build-time pin matched'
                                : info.pinStatus === 'measurement-mismatch' ? `⚠ ${info.pinError || 'MEASUREMENT pin mismatch'}`
                                : info.pinStatus === 'binary-mismatch' ? `⚠ ${info.pinError || 'binary sha pin mismatch'}`
+                               : info.pinStatus === 'channel-mismatch' ? `⚠ ${info.pinError || 'hybrid channel pin mismatch'}`
                                : info.pinStatus === 'no-pin' ? '— no build-time pin configured'
                                : info.pinStatus;
                 rows.push({ label: 'pin', value: String(pinLabel), title: String(info.pinError || '') });

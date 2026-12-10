@@ -6,16 +6,14 @@
 //! TypeScript to send the resulting frames over the exact WebSocket used by
 //! the SEAL protocol. No channel key or ephemeral secret crosses into JS.
 
-use js_sys::{Array, Uint8Array};
 use pir_channel::{
     hybrid_client_eph_pubs_from_seeds, ClientHandshake, ClientHandshakeV2, Direction, Session,
     MLKEM768_CT_LEN, MLKEM768_EK_LEN, MLKEM768_ENCAP_RAND_LEN, MLKEM768_SEED_LEN,
 };
-use pir_sdk_client::attest::{AttestV3Verification, SevStatus};
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::client::WasmAttestVerification;
+use crate::client::{hybrid_attest_outcome, WasmAttestVerification};
 
 const REQ_ATTEST: u8 = 0x05;
 const REQ_ATTEST_V3: u8 = 0x15;
@@ -148,106 +146,6 @@ impl WasmStandaloneSecureChannelV1 {
     }
 }
 
-/// JS-visible result of a V3 hybrid attestation (`REQ_ATTEST_V3`).
-#[wasm_bindgen]
-pub struct WasmAttestV3Verification {
-    inner: AttestV3Verification,
-}
-
-#[wasm_bindgen]
-impl WasmAttestV3Verification {
-    #[wasm_bindgen(getter, js_name = sevStatus)]
-    pub fn sev_status(&self) -> String {
-        match self.inner.sev_status {
-            SevStatus::NoSevHost => "noSevHost",
-            SevStatus::ReportDataMatch => "reportDataMatch",
-            SevStatus::ReportDataMismatch => "reportDataMismatch",
-            SevStatus::MalformedReport => "malformedReport",
-        }
-        .to_string()
-    }
-
-    #[wasm_bindgen(getter, js_name = serverStaticPub)]
-    pub fn server_static_pub(&self) -> Uint8Array {
-        Uint8Array::from(&self.inner.response.server_static_pub[..])
-    }
-
-    #[wasm_bindgen(getter, js_name = serverStaticKemEk)]
-    pub fn server_static_kem_ek(&self) -> Uint8Array {
-        Uint8Array::from(&self.inner.response.server_static_kem_ek[..])
-    }
-
-    #[wasm_bindgen(getter, js_name = binarySha256Hex)]
-    pub fn binary_sha256_hex(&self) -> String {
-        hex_lower(&self.inner.response.binary_sha256)
-    }
-
-    #[wasm_bindgen(getter, js_name = gitRev)]
-    pub fn git_rev(&self) -> String {
-        self.inner.response.git_rev.clone()
-    }
-
-    #[wasm_bindgen(getter, js_name = manifestRootsHex)]
-    pub fn manifest_roots_hex(&self) -> Array {
-        let arr = Array::new();
-        for r in &self.inner.response.manifest_roots {
-            arr.push(&JsValue::from_str(&hex_lower(r)));
-        }
-        arr
-    }
-
-    #[wasm_bindgen(getter, js_name = expectedReportDataHashHex)]
-    pub fn expected_report_data_hash_hex(&self) -> String {
-        hex_lower(&self.inner.expected_report_data_hash)
-    }
-
-    #[wasm_bindgen(getter, js_name = hasVcekChain)]
-    pub fn has_vcek_chain(&self) -> bool {
-        !self.inner.response.ark_pem.is_empty()
-            && !self.inner.response.ask_pem.is_empty()
-            && !self.inner.response.vcek_pem.is_empty()
-    }
-
-    #[wasm_bindgen(js_name = verifyVcekChain)]
-    pub fn verify_vcek_chain(
-        &self,
-        expected_ark_fingerprint: Option<Box<[u8]>>,
-    ) -> Result<(), JsError> {
-        if !self.has_vcek_chain() {
-            return Err(JsError::new(
-                "verifyVcekChain: server didn't bundle a VCEK chain (arkPem/askPem/vcekPem empty)",
-            ));
-        }
-        let pin = match expected_ark_fingerprint {
-            None => None,
-            Some(bytes) => {
-                if bytes.len() != 32 {
-                    return Err(JsError::new(&format!(
-                        "expectedArkFingerprint must be exactly 32 bytes, got {}",
-                        bytes.len()
-                    )));
-                }
-                let mut arr = [0u8; 32];
-                arr.copy_from_slice(&bytes);
-                Some(arr)
-            }
-        };
-        pir_attest_verify::verify_chain(
-            &self.inner.response.ark_pem,
-            &self.inner.response.ask_pem,
-            &self.inner.response.vcek_pem,
-            pin,
-        )
-        .map_err(|e| JsError::new(&e.to_string()))?;
-        pir_attest_verify::verify_report_against_vcek(
-            &self.inner.response.sev_snp_report,
-            &self.inner.response.vcek_pem,
-        )
-        .map_err(|e| JsError::new(&e.to_string()))?;
-        Ok(())
-    }
-}
-
 struct HybridSeeds {
     x25519_eph_seed: Zeroizing<[u8; 32]>,
     kem_eph_seed: Zeroizing<[u8; MLKEM768_SEED_LEN]>,
@@ -263,6 +161,21 @@ pub struct WasmStandaloneSecureChannelV2 {
     handshake: Option<ClientHandshakeV2>,
     session: Option<Session>,
     attest_nonce: [u8; 32],
+}
+
+impl WasmStandaloneSecureChannelV2 {
+    /// The bridge for this randomness. The attest nonce commits to the public
+    /// halves of the two ephemeral keys in `seeds`.
+    fn from_randomness(seeds: HybridSeeds, attest_random: [u8; 32]) -> Self {
+        let (x_pub, kem_ek) =
+            hybrid_client_eph_pubs_from_seeds(*seeds.x25519_eph_seed, *seeds.kem_eph_seed);
+        Self {
+            pending_seeds: Some(seeds),
+            handshake: None,
+            session: None,
+            attest_nonce: pir_core::attest::derive_attest_nonce_v2(x_pub, &kem_ek, attest_random),
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -284,19 +197,15 @@ impl WasmStandaloneSecureChannelV2 {
             getrandom::getrandom(buf)
                 .map_err(|e| JsError::new(&format!("channel v2 entropy: {e}")))?;
         }
-        let (x_pub, kem_ek) = hybrid_client_eph_pubs_from_seeds(*x25519_eph_seed, *kem_eph_seed);
-        let attest_nonce = pir_core::attest::derive_attest_nonce_v2(x_pub, &kem_ek, attest_random);
-        Ok(Self {
-            pending_seeds: Some(HybridSeeds {
+        Ok(Self::from_randomness(
+            HybridSeeds {
                 x25519_eph_seed,
                 kem_eph_seed,
                 static_encap_rand,
                 handshake_nonce,
-            }),
-            handshake: None,
-            session: None,
-            attest_nonce,
-        })
+            },
+            attest_random,
+        ))
     }
 
     #[wasm_bindgen(js_name = attestRequest)]
@@ -304,16 +213,25 @@ impl WasmStandaloneSecureChannelV2 {
         encode_frame(REQ_ATTEST_V3, &self.attest_nonce)
     }
 
+    /// Verify a same-socket `RESP_ATTEST_V3` with the nonce bound to our
+    /// hidden X25519 and ML-KEM-768 ephemeral keys. The handle is the one the
+    /// classical bridge returns, so the AMD chain, binary-pin and policy
+    /// checks apply unchanged; its `serverStaticKemEk` is the second key
+    /// [`Self::handshake_request`] takes.
+    ///
+    /// `undefined` when the server answered with an error frame: it has no
+    /// hybrid channel, and a [`WasmStandaloneSecureChannelV1`] can run on the
+    /// same socket instead.
     #[wasm_bindgen(js_name = verifyAttestation)]
     pub fn verify_attestation(
         &self,
         response_frame: &[u8],
-    ) -> Result<WasmAttestV3Verification, JsError> {
+    ) -> Result<Option<WasmAttestVerification>, JsError> {
         let payload = exact_payload(response_frame, "attestation v3 response")?;
-        let verified =
-            pir_sdk_client::attest::verify_attest_v3_response(payload, self.attest_nonce)
-                .map_err(|error| JsError::new(&format!("attestation v3 verification: {error}")))?;
-        Ok(WasmAttestV3Verification { inner: verified })
+        let result = pir_sdk_client::attest::verify_attest_v3_response(payload, self.attest_nonce);
+        let verified = hybrid_attest_outcome(result)
+            .map_err(|error| JsError::new(&format!("attestation v3 verification: {error}")))?;
+        Ok(verified.map(WasmAttestVerification::from_v3))
     }
 
     #[wasm_bindgen(js_name = handshakeRequest)]
@@ -416,10 +334,6 @@ fn open_with_session(session: Option<&mut Session>, frame: &[u8]) -> Result<Vec<
     Ok(prefix_payload(&opened))
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn encode_frame(opcode: u8, body: &[u8]) -> Vec<u8> {
     let payload_len = 1usize
         .checked_add(body.len())
@@ -454,3 +368,8 @@ pub(crate) fn exact_payload<'a>(frame: &'a [u8], label: &str) -> Result<&'a [u8]
     }
     Ok(&frame[4..])
 }
+
+// Native-only: the tests run the bridges against `pir-runtime-core`, the
+// server side of the protocol, which does not compile to wasm32.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;

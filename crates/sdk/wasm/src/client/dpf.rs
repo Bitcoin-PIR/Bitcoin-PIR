@@ -25,6 +25,9 @@ pub struct WasmDpfClient {
     /// exact eph_pub used in the handshake. Cleared after a successful
     /// upgrade. JS callers never see these bytes.
     attest_eph_seeds: [Option<[u8; 32]>; 2],
+    /// The same cache for the hybrid channel: the ephemeral secrets of the
+    /// most recent `attestV3()` call, consumed by `upgradeToSecureChannelV2`.
+    attest_hybrid_seeds: HybridAttestSeedSlots,
 }
 
 #[wasm_bindgen]
@@ -36,6 +39,7 @@ impl WasmDpfClient {
         Self {
             inner: DpfClient::new(server0_url, server1_url),
             attest_eph_seeds: [None, None],
+            attest_hybrid_seeds: [None, None],
         }
     }
 
@@ -56,6 +60,7 @@ impl WasmDpfClient {
     pub async fn connect_iroh(&mut self, ticket0: String, ticket1: String) -> Result<(), JsError> {
         self.inner.disconnect().await.map_err(err_to_js)?;
         self.attest_eph_seeds = [None, None];
+        self.attest_hybrid_seeds = [None, None];
         let (conn0, conn1) = WasmIrohTransport::connect_pair(&ticket0, &ticket1)
             .await
             .map_err(err_to_js)?;
@@ -70,6 +75,7 @@ impl WasmDpfClient {
     #[wasm_bindgen(js_name = disconnect)]
     pub async fn disconnect(&mut self) -> Result<(), JsError> {
         self.attest_eph_seeds = [None, None];
+        self.attest_hybrid_seeds = [None, None];
         self.inner.disconnect().await.map_err(err_to_js)
     }
 
@@ -232,7 +238,11 @@ impl WasmDpfClient {
                 server_index
             )));
         }
-        begin_attest_attempt(&mut self.attest_eph_seeds, server_index as usize);
+        begin_attest_attempt(
+            &mut self.attest_eph_seeds,
+            &mut self.attest_hybrid_seeds,
+            server_index as usize,
+        );
         let mut eph_seed = [0u8; 32];
         let mut random_32 = [0u8; 32];
         getrandom::getrandom(&mut eph_seed)
@@ -250,7 +260,45 @@ impl WasmDpfClient {
         // doesn't leave a stale seed behind that a subsequent upgrade
         // would silently use.
         self.attest_eph_seeds[server_index as usize] = Some(eph_seed);
-        Ok(WasmAttestVerification { inner: v })
+        Ok(WasmAttestVerification::from_inner(v))
+    }
+
+    /// Hybrid counterpart of [`Self::attest`]: sends `REQ_ATTEST_V3`, whose
+    /// REPORT_DATA also binds the server's ML-KEM-768 key. The nonce commits
+    /// to both ephemeral keys (X25519 and ML-KEM-768) of the coming
+    /// `upgradeToSecureChannelV2`; their secrets stay in WASM.
+    ///
+    /// The result is the handle `attest` returns, with `serverStaticKemEk`
+    /// set, so the same report checks apply.
+    ///
+    /// Resolves to `undefined` when the server answers with an error frame:
+    /// it has no hybrid channel. `attest` and `upgradeToSecureChannel` still
+    /// work on the same connection. An attestation of either kind replaces
+    /// the previous one for that server.
+    #[wasm_bindgen(js_name = attestV3)]
+    pub async fn attest_v3(
+        &mut self,
+        server_index: u8,
+    ) -> Result<Option<WasmAttestVerification>, JsError> {
+        if server_index >= 2 {
+            return Err(JsError::new(&format!(
+                "attestV3: serverIndex must be 0 or 1, got {}",
+                server_index
+            )));
+        }
+        begin_attest_attempt(
+            &mut self.attest_eph_seeds,
+            &mut self.attest_hybrid_seeds,
+            server_index as usize,
+        );
+        let seeds = HybridAttestSeeds::generate()?;
+        let nonce = seeds.attest_nonce();
+        let result = self.inner.attest_v3(server_index, nonce).await;
+        let Some(verified) = hybrid_attest_outcome(result).map_err(err_to_js)? else {
+            return Ok(None);
+        };
+        self.attest_hybrid_seeds[server_index as usize] = Some(seeds);
+        Ok(Some(WasmAttestVerification::from_v3(verified)))
     }
 
     /// Send REQ_ANNOUNCE to one of the connected servers and return a
@@ -407,6 +455,56 @@ impl WasmDpfClient {
         Ok(())
     }
 
+    /// Wrap both server connections with the hybrid X25519 + ML-KEM-768
+    /// encrypted channel (`REQ_HANDSHAKE_V2`): traffic recorded today stays
+    /// sealed against an attacker who later breaks X25519.
+    ///
+    /// Each server's two keys are the `serverStaticPub` (32 bytes) and
+    /// `serverStaticKemEk` (1184 bytes) of its verified `attestV3` result.
+    /// **`attestV3(0)` and `attestV3(1)` must both have returned a result
+    /// first**: the handshake uses the ephemeral keys their nonces committed
+    /// to, once.
+    ///
+    /// On error the connections are dropped; call [`Self::connect`] again.
+    #[wasm_bindgen(js_name = upgradeToSecureChannelV2)]
+    pub async fn upgrade_to_secure_channel_v2(
+        &mut self,
+        server_static_pub_0: &[u8],
+        server_static_kem_ek_0: &[u8],
+        server_static_pub_1: &[u8],
+        server_static_kem_ek_1: &[u8],
+    ) -> Result<(), JsError> {
+        let (pub0, kem_ek_0) = hybrid_server_keys(server_static_pub_0, server_static_kem_ek_0)
+            .map_err(|e| JsError::new(&format!("upgradeToSecureChannelV2: server 0 {e}")))?;
+        let (pub1, kem_ek_1) = hybrid_server_keys(server_static_pub_1, server_static_kem_ek_1)
+            .map_err(|e| JsError::new(&format!("upgradeToSecureChannelV2: server 1 {e}")))?;
+        let seeds0 = take_hybrid_attest_seeds(&mut self.attest_hybrid_seeds, 0);
+        let seeds1 = take_hybrid_attest_seeds(&mut self.attest_hybrid_seeds, 1);
+        let (Some(seeds0), Some(seeds1)) = (seeds0, seeds1) else {
+            return Err(JsError::new(
+                "upgradeToSecureChannelV2: attestV3(0) and attestV3(1) must both return a \
+                 result first (ephemeral-key binding required)",
+            ));
+        };
+        self.inner
+            .upgrade_to_secure_channel_v2_with_seeds(
+                pub0,
+                &kem_ek_0,
+                *seeds0.x25519,
+                *seeds0.kem,
+                random_32()?,
+                random_32()?,
+                pub1,
+                &kem_ek_1,
+                *seeds1.x25519,
+                *seeds1.kem,
+                random_32()?,
+                random_32()?,
+            )
+            .await
+            .map_err(err_to_js)
+    }
+
     /// Query with inspector state: like `queryBatch`, verified the same way,
     /// but every slot is a non-null [`WasmQueryResult`] carrying the bins
     /// the query probed (`indexBins`, `chunkBins`, `matchedIndexIdx`). A
@@ -546,5 +644,22 @@ impl WasmDpfClient {
             cb: SendWrapper::new(cb),
         });
         self.inner.set_state_listener(Some(listener));
+    }
+}
+
+#[cfg(test)]
+impl WasmDpfClient {
+    /// Drive the wrapped client over injected transports.
+    pub(super) fn connect_with_transport(
+        &mut self,
+        conn0: Box<dyn pir_sdk_client::PirTransport>,
+        conn1: Box<dyn pir_sdk_client::PirTransport>,
+    ) {
+        self.inner.connect_with_transport(conn0, conn1);
+    }
+
+    /// The hybrid binding cached for `server_index`.
+    pub(super) fn hybrid_binding(&self, server_index: usize) -> Option<&HybridAttestSeeds> {
+        self.attest_hybrid_seeds[server_index].as_ref()
     }
 }

@@ -378,6 +378,31 @@ impl HarmonyClient {
         crate::attest::attest(conn.as_mut(), nonce).await
     }
 
+    /// Hybrid counterpart of [`Self::attest`] (`REQ_ATTEST_V3`; 0 = hint
+    /// server, 1 = query server). See [`super::DpfClient::attest_v3`].
+    pub async fn attest_v3(
+        &mut self,
+        server_index: u8,
+        nonce: [u8; 32],
+    ) -> PirResult<crate::attest::AttestV3Verification> {
+        let conn = match server_index {
+            0 => self
+                .hint_conn
+                .as_mut()
+                .ok_or_else(|| PirError::Protocol("attest_v3: hint server not connected".into()))?,
+            1 => self.query_conn.as_mut().ok_or_else(|| {
+                PirError::Protocol("attest_v3: query server not connected".into())
+            })?,
+            _ => {
+                return Err(PirError::Protocol(format!(
+                    "attest_v3: server_index must be 0 (hint) or 1 (query), got {}",
+                    server_index
+                )))
+            }
+        };
+        crate::attest::attest_v3(conn.as_mut(), nonce).await
+    }
+
     /// Send REQ_ANNOUNCE to the chosen server (0 = hint, 1 = query).
     /// See [`super::DpfClient::announce`] for full semantics.
     pub async fn announce(
