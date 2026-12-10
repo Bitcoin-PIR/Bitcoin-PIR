@@ -1,0 +1,56 @@
+name: Nix flake
+
+# `nix build .#unified-server` is the only place where flake.nix is actually
+# evaluated and built: the content hashes of the git dependencies
+# (cargoLock.outputHashes), the Intel HEXL derivation and the vendor path
+# that postPatch edits. It runs when the flake changes, and on demand.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/workflows/nix-flake.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/workflows/nix-flake.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-flake-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: nix build .#unified-server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+
+      # A wrong or stale entry of cargoLock.outputHashes fails here, with the
+      # hash Nix computed in the error.
+      - name: Fetch the Cargo dependencies and check their hashes
+        run: nix build --print-build-logs --no-link .#unified-server.cargoDeps
+
+      - name: Build unified_server
+        run: nix build --print-build-logs .#unified-server
+
+      - name: Report the result
+        run: |
+          ls -l result/bin
+          sha256sum result/bin/unified_server
+          nix path-info --closure-size --human-readable ./result
