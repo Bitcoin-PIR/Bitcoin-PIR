@@ -132,6 +132,8 @@ The CPU row counts the sibling rounds only. A DB V3 INDEX query also scans a lar
 
 `onion_super_root = 94ea01d9ebcd819dab9bd9c852ac3a0a9c08d9cd57a94d864f45c9fcb6413096`.
 
+A local `unified_server` (`main` at `314cf7a6`) served this database. Its gas card lists `onion_index_query=134480` and `onion_chunk_query=222319` and no `onion_sibling_query`. `pir-sdk-client`'s OnionPIR client queried two funded scripts and two absent keys, twice on one connection: every result verified against its in-bin path, the two balances equal the ones the production DB V2 servers return for the same height, no sibling round was sent, and the tree-tops were fetched once (`123,225 B` on the wire). Each batch was `4,613,408 + 2,460,488 B` up and `3,687,008 + 1,966,408 B` down, the same as on the synthetic database of §3.3.
+
 **Server cost of an OnionPIR batch.** An INDEX or CHUNK query costs CPU in proportion to the NTT bytes it scans. With the `pir1` calibration of the gas table (`7,500` and `16,100` CPU-ms per GB, `6,400` per sibling query), a DB V2 batch is `84,050 + 214,774 + 3 × 6,400 = 318,024` CPU-ms and a DB V3 batch `134,480 + 222,319 = 356,799` CPU-ms: **`+12.2%`**, not a saving. This is the gas model applied to the measured sizes; no DB V3 batch has been timed on `pir1`. Dropping the sibling rounds saves `19,200` CPU-ms; the larger INDEX table costs `50,430` (the 16-byte tag accounts for most of the growth, the in-bin paths for `+3.42%`). The halving of FHE queries and of wire traffic in the table above does not depend on table size and stands. The server also maps about `6.9 GB` more.
 
 ---
