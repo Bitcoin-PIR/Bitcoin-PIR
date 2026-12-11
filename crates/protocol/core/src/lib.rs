@@ -12,6 +12,7 @@ pub mod codec;
 pub mod cuckoo;
 pub mod hash;
 pub mod merkle;
+pub mod onion_merkle_v3;
 pub mod onion_unpack;
 pub mod params;
 pub mod pbc;
