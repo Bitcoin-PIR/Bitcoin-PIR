@@ -27,6 +27,7 @@ fn checkpoint_948454() -> DatabaseGeometry {
         onion: Some(OnionGeometry {
             index_ntt_bytes: 12_580_000_000,
             chunk_ntt_bytes: 15_510_000_000,
+            sibling_tables: true,
         }),
         oram: None,
     }
@@ -230,6 +231,7 @@ fn startup_lines_and_info_json_list_only_served_backends() {
     assert!(lines[0].starts_with("Gas meter: unit=cpu_ms_pir1 credit_sat=10 gas_per_credit=72000"));
     assert!(lines[1].starts_with("[gas db=0] dpf_index_round="));
     assert!(lines[1].contains("onion_index_query="));
+    assert!(lines[1].contains("onion_sibling_query="));
     assert!(!lines[1].contains("oram_lookup="));
     assert!(lines[2].contains("oram_lookup=512"));
     assert!(!lines[2].contains("onion_"));
@@ -242,6 +244,25 @@ fn startup_lines_and_info_json_list_only_served_backends() {
     let opens = json.matches('{').count();
     let closes = json.matches('}').count();
     assert_eq!(opens, closes);
+}
+
+#[test]
+fn a_db_v3_onion_database_lists_no_sibling_query() {
+    let mut v3 = checkpoint_948454();
+    v3.onion.as_mut().unwrap().sibling_tables = false;
+    let mut databases = BTreeMap::new();
+    databases.insert(0, v3);
+    let m = CreditMeterV1::new(GasParams::PRODUCTION_2026_09, databases);
+    let lines = m.startup_lines();
+    assert!(lines[1].contains("onion_index_query="));
+    assert!(lines[1].contains("onion_chunk_query="));
+    assert!(!lines[1].contains("onion_sibling_query="));
+    assert!(!m.info_json_fragment().contains("onion_sibling_query"));
+    let sibling = MeteredOp::OnionSiblingQuery {
+        table: TableKind::Index,
+    };
+    assert_eq!(m.admission_gas(Some((sibling, 0))), None);
+    assert_eq!(m.frame_gas(Some((sibling, 0)), 1_000_000), 0);
 }
 
 #[test]

@@ -82,6 +82,7 @@ fn onion_queries_reproduce_the_2026_12_d2_measurements() {
             onion: Some(OnionGeometry {
                 index_ntt_bytes: 11_206_659_668,
                 chunk_ntt_bytes: 13_340_016_640,
+                sibling_tables: true,
             }),
             oram: None,
         },
@@ -106,6 +107,31 @@ fn onion_queries_reproduce_the_2026_12_d2_measurements() {
         )
         .unwrap();
     within(three_siblings, 19_107, 0.01);
+}
+
+#[test]
+fn a_database_without_sibling_tables_prices_no_sibling_query() {
+    let mut databases = BTreeMap::new();
+    databases.insert(
+        0,
+        DatabaseGeometry {
+            cuckoo: None,
+            onion: Some(OnionGeometry {
+                index_ntt_bytes: 11_206_659_668,
+                chunk_ntt_bytes: 13_340_016_640,
+                sibling_tables: false,
+            }),
+            oram: None,
+        },
+    );
+    let t = GasTable::new(Calibration::PIR1_2026_12, databases);
+    for table in [TableKind::Index, TableKind::Chunk] {
+        assert_eq!(t.work_gas(0, MeteredOp::OnionSiblingQuery { table }), None);
+    }
+    assert!(t.work_gas(0, MeteredOp::OnionIndexQuery).is_some());
+    assert!(t.work_gas(0, MeteredOp::OnionChunkQuery).is_some());
+    assert_eq!(t.work_gas(0, MeteredOp::OnionRegisterKeys), Some(200));
+    assert_eq!(t.work_gas(0, MeteredOp::OnionTreeTops), Some(5));
 }
 
 #[test]

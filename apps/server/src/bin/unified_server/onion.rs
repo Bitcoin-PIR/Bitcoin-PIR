@@ -302,14 +302,19 @@ pub(crate) struct OnionPirInfo {
     /// hence what its gas is proportional to (docs/CREDITS.md).
     pub(crate) index_ntt_bytes: u64,
     pub(crate) chunk_ntt_bytes: u64,
+    /// A per-group Merkle sibling table is loaded, so the worker answers
+    /// sibling queries. A DB V3 database ships none.
+    pub(crate) sibling_tables: bool,
 }
 
 impl OnionPirInfo {
-    /// What an INDEX / CHUNK query streams through, for the gas table.
+    /// What an INDEX / CHUNK query streams through and whether sibling
+    /// queries are served, for the gas table.
     pub(crate) fn geometry(&self) -> pir_credit::gas::OnionGeometry {
         pir_credit::gas::OnionGeometry {
             index_ntt_bytes: self.index_ntt_bytes,
             chunk_ntt_bytes: self.chunk_ntt_bytes,
+            sibling_tables: self.sibling_tables,
         }
     }
 }
@@ -534,6 +539,7 @@ pub(crate) fn setup_onionpir_workers(
                     .map(|m| m.len())
                     .unwrap_or(0),
                 chunk_ntt_bytes: std::fs::metadata(&ntt_path).map(|m| m.len()).unwrap_or(0),
+                sibling_tables: index_sib_file.is_some() || data_sib_file.is_some(),
             });
 
             // Parse chunk cuckoo tables. ch.data_offset accounts for the v2
