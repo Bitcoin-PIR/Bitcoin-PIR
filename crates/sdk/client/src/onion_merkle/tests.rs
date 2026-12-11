@@ -187,6 +187,7 @@ fn test_parse_onionpir_merkle_rejects_arity_zero() {
 fn merkle_info(arity: usize, super_root: Hash256, hash: Hash256, size: usize) -> OnionMerkleInfo {
     OnionMerkleInfo {
         arity,
+        in_bin_levels: 0,
         super_root,
         tree_tops_hash: hash,
         tree_tops_size: size,
@@ -201,6 +202,7 @@ fn leaf(tree: OnionTreeKind, pbc_group: usize, bin: u32, hash: Hash256) -> Onion
         pbc_group,
         bin,
         hash,
+        path: Vec::new(),
         result_idx: 0,
     }
 }
@@ -541,4 +543,326 @@ fn response_payload_rejects_wrong_opcode_and_canonical_error() {
 fn test_onion_leaf_hash_matches_sha256() {
     let bytes = b"hello world";
     assert_eq!(onion_leaf_hash(bytes), sha256(bytes));
+}
+
+// ─── DB V3: siblings in the bins ────────────────────────────────────────────
+
+mod in_bin {
+    use super::*;
+    use crate::transport::mock::MockTransport;
+    use pir_core::onion_merkle_v3::{
+        entry_leaf_hash, index_leaf_hash, super_root, Tree, IN_BIN_LEVELS, PATH_BYTES,
+    };
+
+    const PAYLOAD: usize = 64;
+    const INDEX_K: usize = 3;
+    const BINS: usize = 300;
+    const ENTRIES: usize = 700;
+
+    fn index_payload(group: usize, bin: usize) -> [u8; PAYLOAD] {
+        [(group * 7 + bin) as u8; PAYLOAD]
+    }
+
+    fn entry_payload(entry: usize) -> [u8; PAYLOAD] {
+        [(entry * 13 + 5) as u8; PAYLOAD]
+    }
+
+    /// 3 INDEX trees of 300 bins and one CHUNK tree of 700 entries: both
+    /// kinds have several level-8 nodes.
+    struct Db {
+        index: Vec<Tree>,
+        chunk: Tree,
+        blob: Vec<u8>,
+        info: OnionMerkleInfo,
+    }
+
+    fn tree_top(blob: &mut Vec<u8>, cache_from: u8, arity: u16, levels: &[&[Hash256]]) {
+        blob.push(cache_from);
+        let total: usize = levels.iter().map(|l| l.len()).sum();
+        blob.extend_from_slice(&(total as u32).to_le_bytes());
+        blob.extend_from_slice(&arity.to_le_bytes());
+        blob.push(levels.len() as u8);
+        for level in levels {
+            blob.extend_from_slice(&(level.len() as u32).to_le_bytes());
+            for h in *level {
+                blob.extend_from_slice(h);
+            }
+        }
+    }
+
+    fn info_for(blob: &[u8], anchor: Hash256) -> OnionMerkleInfo {
+        OnionMerkleInfo {
+            arity: 2,
+            in_bin_levels: IN_BIN_LEVELS,
+            super_root: anchor,
+            tree_tops_hash: sha256(blob),
+            tree_tops_size: blob.len(),
+            index: OnionMerkleKindInfo {
+                k: INDEX_K,
+                num_pt: 0,
+            },
+            data: OnionMerkleKindInfo { k: 1, num_pt: 0 },
+        }
+    }
+
+    fn db() -> Db {
+        let index: Vec<Tree> = (0..INDEX_K)
+            .map(|g| {
+                Tree::build(
+                    (0..BINS)
+                        .map(|b| index_leaf_hash(g as u16, b as u32, &index_payload(g, b)))
+                        .collect(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let chunk = Tree::build(
+            (0..ENTRIES)
+                .map(|e| entry_leaf_hash(e as u32, &entry_payload(e)))
+                .collect(),
+        )
+        .unwrap();
+        let mut blob = ((INDEX_K + 1) as u32).to_le_bytes().to_vec();
+        for tree in index.iter().chain([&chunk]) {
+            tree_top(&mut blob, IN_BIN_LEVELS as u8, 2, &[tree.top()]);
+        }
+        let roots: Vec<Hash256> = index.iter().map(Tree::root).collect();
+        let info = info_for(&blob, super_root(&roots, &chunk.root()));
+        Db {
+            index,
+            chunk,
+            blob,
+            info,
+        }
+    }
+
+    fn index_leaf(db: &Db, group: usize, bin: usize) -> OnionMerkleLeaf {
+        let mut path = vec![0u8; PATH_BYTES];
+        db.index[group].write_path(bin, &mut path);
+        OnionMerkleLeaf {
+            tree: OnionTreeKind::Index,
+            pbc_group: group,
+            bin: bin as u32,
+            hash: index_leaf_hash(group as u16, bin as u32, &index_payload(group, bin)),
+            path,
+            result_idx: 0,
+        }
+    }
+
+    fn data_leaf(db: &Db, entry: usize) -> OnionMerkleLeaf {
+        let mut path = vec![0u8; PATH_BYTES];
+        db.chunk.write_path(entry, &mut path);
+        OnionMerkleLeaf {
+            tree: OnionTreeKind::Data,
+            pbc_group: 0,
+            bin: entry as u32,
+            hash: entry_leaf_hash(entry as u32, &entry_payload(entry)),
+            path,
+            result_idx: 0,
+        }
+    }
+
+    async fn verify(
+        conn: &mut MockTransport,
+        info: &OnionMerkleInfo,
+        leaves: &[OnionMerkleLeaf],
+        cache: &mut ConnectionTreeTops,
+    ) -> OnionMerkleVerdicts {
+        // No FHE state: a DB V3 verification makes no sibling query.
+        verify_onion_merkle_batch(conn, info, leaves, 0, &[], 0, None, cache)
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn info_json_with_in_bin_levels_parses_as_trees_without_sibling_dbs() {
+        let json = r#"{"onionpir_merkle":{"arity":2,
+            "super_root":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "tree_tops_hash":"ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+            "tree_tops_size":122000,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}}}"#;
+        let info = parse_onionpir_merkle(json).unwrap();
+        assert_eq!((info.arity, info.in_bin_levels), (2, 8));
+        assert_eq!((info.index.k, info.index.num_pt), (75, 0));
+        assert_eq!((info.data.k, info.data.num_pt), (1, 0));
+
+        // Another in-bin depth, arity or CHUNK tree count is not DB V3.
+        for bad in [
+            json.replace(r#""in_bin_levels":8"#, r#""in_bin_levels":7"#),
+            json.replace(r#""arity":2"#, r#""arity":240"#),
+            json.replace(r#""data":{"k":1}"#, r#""data":{"k":80}"#),
+        ] {
+            assert!(parse_onionpir_merkle(&bad).is_none(), "{bad}");
+        }
+        // Without in-bin levels the sibling DB sizes are required, as before.
+        assert!(parse_onionpir_merkle(&json.replace(r#""in_bin_levels":8,"#, "")).is_none());
+    }
+
+    #[tokio::test]
+    async fn leaves_verify_against_the_tree_tops_without_any_sibling_round() {
+        let db = db();
+        let mut conn = MockTransport::new("mock://in-bin");
+        let mut cache = ConnectionTreeTops::default();
+        conn.enqueue_response(tree_top_frame(&db.blob));
+
+        // Leaves under every top node of both kinds, an edge bin, and the
+        // not-found shape: two INDEX bins of one group, no DATA leaf.
+        let leaves = [
+            index_leaf(&db, 0, 0),
+            index_leaf(&db, 0, 255),
+            index_leaf(&db, 1, 256),
+            index_leaf(&db, 2, BINS - 1),
+            data_leaf(&db, 0),
+            data_leaf(&db, 300),
+            data_leaf(&db, ENTRIES - 1),
+        ];
+        let verdicts = verify(&mut conn, &db.info, &leaves, &mut cache).await;
+        assert_eq!(verdicts.len(), leaves.len());
+        assert!(verdicts.values().all(|ok| *ok), "{verdicts:?}");
+        // The tree-top fetch and nothing else.
+        assert_eq!(conn.sent.len(), 1);
+        assert_eq!(
+            conn.sent[0],
+            encode_tree_top_request(REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, 0)
+        );
+
+        // A later batch on the connection sends nothing at all.
+        let verdicts = verify(&mut conn, &db.info, &leaves[..2], &mut cache).await;
+        assert!(verdicts.values().all(|ok| *ok));
+        assert_eq!(conn.sent.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_forged_payload_path_or_position_fails_only_its_own_leaf() {
+        let db = db();
+        let mut conn = MockTransport::new("mock://in-bin");
+        let mut cache = ConnectionTreeTops::default();
+        conn.enqueue_response(tree_top_frame(&db.blob));
+
+        let good = index_leaf(&db, 1, 17);
+        // Another bin's slots served at this position.
+        let mut swapped_payload = index_leaf(&db, 1, 18);
+        swapped_payload.hash = index_leaf_hash(1, 18, &index_payload(1, 99));
+        // A real bin of another group served for group 0.
+        let mut other_group = index_leaf(&db, 2, 40);
+        other_group.pbc_group = 0;
+        // A flipped sibling.
+        let mut bad_path = index_leaf(&db, 0, 200);
+        bad_path.path[PATH_BYTES - 1] ^= 1;
+        // A path of the wrong length.
+        let mut short_path = index_leaf(&db, 0, 201);
+        short_path.path.pop();
+        // A real packed entry returned for another entry_id: the client
+        // hashes it under the id the verified INDEX slot named.
+        let mut substituted = data_leaf(&db, 500);
+        substituted.hash = entry_leaf_hash(500, &entry_payload(501));
+        // An entry_id past the tree.
+        let mut past_the_end = data_leaf(&db, 10);
+        past_the_end.bin = (ENTRIES + 300) as u32;
+        // A group that has no tree.
+        let mut no_such_tree = data_leaf(&db, 11);
+        no_such_tree.pbc_group = 1;
+        let good_data = data_leaf(&db, 12);
+
+        let leaves = [
+            good.clone(),
+            swapped_payload,
+            other_group,
+            bad_path,
+            short_path,
+            substituted,
+            past_the_end,
+            no_such_tree,
+            good_data.clone(),
+        ];
+        let verdicts = verify(&mut conn, &db.info, &leaves, &mut cache).await;
+        for leaf in &leaves {
+            let expected = (leaf.bin == good.bin
+                && leaf.tree == OnionTreeKind::Index
+                && leaf.pbc_group == good.pbc_group)
+                || (leaf.bin == good_data.bin
+                    && leaf.tree == OnionTreeKind::Data
+                    && leaf.pbc_group == 0);
+            assert_eq!(
+                verdicts[&(leaf.tree, leaf.pbc_group, leaf.bin)],
+                expected,
+                "{:?} tree {} leaf {}",
+                leaf.tree,
+                leaf.pbc_group,
+                leaf.bin
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_coordinate_probed_twice_verifies_only_if_every_probe_does() {
+        let db = db();
+        let mut conn = MockTransport::new("mock://in-bin");
+        let mut cache = ConnectionTreeTops::default();
+        conn.enqueue_response(tree_top_frame(&db.blob));
+        let good = index_leaf(&db, 1, 17);
+        let mut bad = good.clone();
+        bad.path[0] ^= 1;
+        for leaves in [[good.clone(), bad.clone()], [bad, good]] {
+            let verdicts = verify(&mut conn, &db.info, &leaves, &mut cache).await;
+            assert_eq!(verdicts[&(OnionTreeKind::Index, 1, 17)], false);
+        }
+    }
+
+    #[tokio::test]
+    async fn tree_tops_that_do_not_hash_to_the_anchor_fail_every_leaf() {
+        let db = db();
+        let roots: Vec<Hash256> = db.index.iter().map(Tree::root).collect();
+        // The DB V2 preimage (no domain, plain concatenation) over the same
+        // roots is another anchor.
+        let v2_anchor = sha256(&[roots.concat(), db.chunk.root().to_vec()].concat());
+        let mut wrong = db.info.clone();
+        wrong.super_root[0] ^= 1;
+        for info in [info_for(&db.blob, v2_anchor), wrong] {
+            let mut conn = MockTransport::new("mock://in-bin");
+            let mut cache = ConnectionTreeTops::default();
+            conn.enqueue_response(tree_top_frame(&db.blob));
+            let leaves = [index_leaf(&db, 0, 3), data_leaf(&db, 4)];
+            let verdicts = verify(&mut conn, &info, &leaves, &mut cache).await;
+            assert!(verdicts.values().all(|ok| !*ok));
+            // A rejected blob is not kept.
+            assert!(cache.get(0, &info).is_none());
+        }
+    }
+
+    #[test]
+    fn tree_tops_of_another_shape_are_refused() {
+        let db = db();
+        let roots: Vec<Hash256> = db.index.iter().map(Tree::root).collect();
+        let anchor = super_root(&roots, &db.chunk.root());
+        let trees: Vec<&Tree> = db.index.iter().chain([&db.chunk]).collect();
+        let blob_with = |cache_from: u8, arity: u16, extra_level: bool, drop_tree: bool| {
+            let n = trees.len() - usize::from(drop_tree);
+            let mut blob = (n as u32).to_le_bytes().to_vec();
+            for tree in &trees[..n] {
+                let root = [tree.root()];
+                let mut levels: Vec<&[Hash256]> = vec![tree.top()];
+                if extra_level {
+                    levels.push(&root);
+                }
+                tree_top(&mut blob, cache_from, arity, &levels);
+            }
+            blob
+        };
+        let accepts = |blob: &[u8]| {
+            let tops = parse_onion_tree_top_cache(blob).unwrap();
+            check_tree_top_anchor(&info_for(blob, anchor), blob, &tops)
+        };
+        assert!(accepts(&blob_with(8, 2, false, false)));
+        assert!(!accepts(&blob_with(7, 2, false, false)), "another level");
+        assert!(!accepts(&blob_with(8, 3, false, false)), "another arity");
+        assert!(!accepts(&blob_with(8, 2, true, false)), "two cached levels");
+        assert!(!accepts(&blob_with(8, 2, false, true)), "a missing tree");
+
+        // A tree without nodes has no root.
+        let mut empty = ((INDEX_K + 1) as u32).to_le_bytes().to_vec();
+        for tree in &trees {
+            tree_top(&mut empty, 8, 2, &[&tree.top()[..0]]);
+        }
+        assert!(!accepts(&empty));
+    }
 }

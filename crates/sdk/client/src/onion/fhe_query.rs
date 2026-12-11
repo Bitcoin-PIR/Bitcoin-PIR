@@ -300,6 +300,17 @@ impl OnionClient {
                 db_info.schema_version()
             )));
         }
+        // A DB V3 bin ends in its Merkle path; the server's Merkle metadata
+        // must describe that layout and no other.
+        if let Some(merkle) = self.onion_merkle.get(&db_info.db_id) {
+            if (merkle.in_bin_levels > 0) != (db_info.schema_version() == 3) {
+                return Err(PirError::Protocol(format!(
+                    "Onion Merkle layout (in_bin_levels={}) does not match DB schema {}",
+                    merkle.in_bin_levels,
+                    db_info.schema_version()
+                )));
+            }
+        }
 
         // Plan PBC rounds.
         let groups_per_sh: Vec<[usize; NUM_HASHES]> =
@@ -422,19 +433,31 @@ impl OnionClient {
                     // the pre-port `if len >= PACKED_ENTRY_SIZE { trim }
                     // else { full }` guard collapses to just the full
                     // slice. We hash the full bin unconditionally.
-                    let entry_for_hash: &[u8] = &entry;
+                    //
+                    // A DB V3 bin is `slots || path`: the leaf binds the
+                    // bin's position and covers the slots only.
+                    let (slots, path) = entry.split_at(onion_payload_len(db_info, entry.len())?);
                     index_traces.push(IndexBinMerkle {
                         sh_idx,
                         pbc_group: group,
                         bin: bin as u32,
-                        bin_hash: pir_core::merkle::sha256(entry_for_hash),
+                        bin_hash: if path.is_empty() {
+                            pir_core::merkle::sha256(slots)
+                        } else {
+                            pir_core::onion_merkle_v3::index_leaf_hash(
+                                group as u16,
+                                bin as u32,
+                                slots,
+                            )
+                        },
+                        path: path.to_vec(),
                     });
 
                     // Only record the first matching index result — the
                     // second probe is tracking-only for Merkle symmetry.
                     if results[sh_idx].is_none() {
                         if let Some(ir) = scan_index_bin_with_layout(
-                            &entry,
+                            slots,
                             &tag[..db_info.tag_size()],
                             params.index_slots_per_bin,
                             params.index_slot_size,
@@ -502,7 +525,7 @@ impl OnionClient {
         // entry_id → (SHA256(decrypted_bin), pbc_group, bin) — the per-group
         // OnionPIR Merkle leaf key. Populated per DATA bin fetched; later
         // fed to the per-group Merkle verifier.
-        let mut data_merkle: HashMap<u32, (Hash256, usize, u32)> = HashMap::new();
+        let mut data_merkle: HashMap<u32, DataLeaf> = HashMap::new();
 
         // 🔒 CHUNK Round-Presence Symmetry (CLAUDE.md / docs/VERIFICATION_OVERVIEW.md
         // cross-cutting invariant C.1). A genuinely empty batch (no
@@ -657,16 +680,30 @@ impl OnionClient {
                     bytes.len(),
                     pinfo.entry_size
                 );
-                let packed: &[u8] = &bytes;
+                // A DB V3 entry is `packed data || path`.
+                let (packed, path) = bytes.split_at(onion_payload_len(db_info, bytes.len())?);
                 decrypted.insert(q.entry_id, packed.to_vec());
                 // DATA Merkle trace: one leaf per fetched entry_id, keyed by
                 // `(pbc_group, bin)` for the per-group OnionPIR Merkle —
                 // `q.group` selects the per-group DATA tree, `q.bin` is the
-                // leaf index within it.
-                data_merkle.insert(
-                    q.entry_id,
-                    (pir_core::merkle::sha256(packed), q.group, q.bin as u32),
-                );
+                // leaf index within it. DB V3 has one CHUNK tree over the
+                // packed entries, whose leaf binds `entry_id`.
+                let leaf = if path.is_empty() {
+                    (
+                        pir_core::merkle::sha256(packed),
+                        q.group,
+                        q.bin as u32,
+                        Vec::new(),
+                    )
+                } else {
+                    (
+                        pir_core::onion_merkle_v3::entry_leaf_hash(q.entry_id, packed),
+                        0,
+                        q.entry_id,
+                        path.to_vec(),
+                    )
+                };
+                data_merkle.insert(q.entry_id, leaf);
             }
         }
 
