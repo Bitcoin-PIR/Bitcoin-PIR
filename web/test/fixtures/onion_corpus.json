@@ -381,14 +381,6 @@
           },
           {
             "db_id": 0,
-            "items": [],
-            "kind": "merkle_tree_tops",
-            "request_bytes": 5,
-            "response_bytes": 229689,
-            "server_id": 0
-          },
-          {
-            "db_id": 0,
             "items": [
               1,
               1,
@@ -858,14 +850,6 @@
             "level": 0,
             "request_bytes": 2306708,
             "response_bytes": 1843508,
-            "server_id": 0
-          },
-          {
-            "db_id": 0,
-            "items": [],
-            "kind": "merkle_tree_tops",
-            "request_bytes": 5,
-            "response_bytes": 229689,
             "server_id": 0
           },
           {

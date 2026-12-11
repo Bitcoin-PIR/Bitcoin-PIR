@@ -237,9 +237,18 @@ async fn test_conflicting_duplicate_rejects_whole_batch_before_io_in_any_order()
         vec![conflicting.clone(), first.clone()],
     ] {
         let mut conn = MockTransport::new("mock://duplicate-leaf");
-        let err = verify_onion_merkle_batch(&mut conn, &info, &leaves, 1, &[], 0, None)
-            .await
-            .expect_err("conflicting duplicate hash must reject the batch");
+        let err = verify_onion_merkle_batch(
+            &mut conn,
+            &info,
+            &leaves,
+            1,
+            &[],
+            0,
+            None,
+            &mut ConnectionTreeTops::default(),
+        )
+        .await
+        .expect_err("conflicting duplicate hash must reject the batch");
 
         assert!(
             matches!(err, PirError::Protocol(ref message) if message.contains("conflicting duplicate leaf hashes")),
@@ -250,6 +259,77 @@ async fn test_conflicting_duplicate_rejects_whole_batch_before_io_in_any_order()
             "conflict must be rejected before either Merkle sub-tree sends traffic",
         );
     }
+}
+
+/// The server's tree-top response frame: `[4B len][variant][blob]`.
+fn tree_top_frame(blob: &[u8]) -> Vec<u8> {
+    let mut frame = ((blob.len() + 1) as u32).to_le_bytes().to_vec();
+    frame.push(RESP_ONIONPIR_MERKLE_INDEX_TREE_TOP);
+    frame.extend_from_slice(blob);
+    frame
+}
+
+#[tokio::test]
+async fn test_tree_tops_are_fetched_once_per_connection_database_and_anchor() {
+    use crate::transport::mock::MockTransport;
+
+    let leaves: Vec<Hash256> = (0..40u8).map(h).collect();
+    let (blob, super_root) = build_blob(8, &leaves, 3, 2);
+    let info = merkle_info(8, super_root, sha256(&blob), blob.len());
+    let mut conn = MockTransport::new("mock://tree-tops");
+    let mut cache = ConnectionTreeTops::default();
+
+    conn.enqueue_response(tree_top_frame(&blob));
+    preflight_onion_tree_tops(&mut conn, &info, 0, &mut cache)
+        .await
+        .unwrap();
+    // The preflight, both sub-trees and every later batch share one fetch.
+    preflight_onion_tree_tops(&mut conn, &info, 0, &mut cache)
+        .await
+        .unwrap();
+    for tree in [OnionTreeKind::Index, OnionTreeKind::Data] {
+        let tops = bound_tree_tops(&mut conn, tree, &info, 0, None, &mut cache)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tops.len(), 5);
+    }
+    assert_eq!(conn.sent.len(), 1);
+
+    // Another anchor for the same database is fetched and checked afresh;
+    // its rejection leaves the accepted entry in place.
+    let mut other_anchor = info.clone();
+    other_anchor.super_root[0] ^= 0x01;
+    conn.enqueue_response(tree_top_frame(&blob));
+    let rejected = bound_tree_tops(
+        &mut conn,
+        OnionTreeKind::Index,
+        &other_anchor,
+        0,
+        None,
+        &mut cache,
+    )
+    .await
+    .unwrap();
+    assert!(rejected.is_none());
+    assert_eq!(conn.sent.len(), 2);
+    assert!(cache.get(0, &info).is_some());
+    assert!(cache.get(0, &other_anchor).is_none());
+
+    // Another database is not served from db 0's entry.
+    conn.enqueue_response(tree_top_frame(&blob));
+    preflight_onion_tree_tops(&mut conn, &info, 1, &mut cache)
+        .await
+        .unwrap();
+    assert_eq!(conn.sent.len(), 3);
+    assert_eq!(
+        conn.sent[2],
+        encode_tree_top_request(REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, 1)
+    );
+
+    // A new connection starts empty.
+    cache.clear();
+    assert!(cache.get(0, &info).is_none());
 }
 
 #[test]

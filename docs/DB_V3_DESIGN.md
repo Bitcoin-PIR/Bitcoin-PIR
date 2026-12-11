@@ -67,7 +67,7 @@ Under the pinned OnionPIR parameter set `CONFIG_N4096_K1_COMP` (`entry_size = 7,
 In DB V2 (`entry_size = 7,680 B`), OnionPIR builds 155 arity-240 (`7,680 / 32`) per-group Merkle trees (`75` INDEX + `80` CHUNK), caches level `1..top` publicly (`merkle_onion_tree_tops.bin`, `229,684 B`), and serves level-0 sibling rows (`19` INDEX rows/group, `69` CHUNK rows/group at height `976,083`) via dedicated OnionPIR sibling tables (`0x53` / `0x55`):
 
 - **50.0% of all FHE queries are Merkle siblings**: a constant-shape 60-address batch sends `150` INDEX (`0x51`) + `80` CHUNK (`0x52`) + `2 × 75` INDEX sibling (`0x53`, two cuckoo probes) + `80` DATA sibling (`0x55`) = **`460` FHE queries**, of which **`230` (`50.0%`)** only fetch level-0 Merkle sibling hashes.
-- **50.9% of batch wire bandwidth**: at `30,752 B`/query and `24,576 B`/response, the three sibling rounds plus two tree-top fetches (`459,378 B`) consume **`13.19 MB`** out of `25.91 MB` total per-batch traffic.
+- **50.9% of batch wire bandwidth**: at `30,752 B`/query and `24,576 B`/response, the three sibling rounds plus two tree-top fetches (`459,378 B`) consume **`13.19 MB`** out of the `25.91 MB` of a batch that fetches the tree-tops twice. Clients now fetch them once per connection and database (`229,689 B`) and send neither fetch in later batches.
 - **Server & client compute overhead**: on `pir1` (Intel Core i7-8700 + Intel HEXL 1.2.6), the three sibling rounds cost `2 × 3,993 + 11,120 = 19,107 CPU-ms` (`1.74 s` wall) per batch, while the browser WASM client performs `230` extra FHE encryptions and `230` extra decryptions.
 
 ### 3.2 Asymmetric Tree Topology: Per-Group INDEX Trees vs. Global CHUNK Entry Tree
@@ -105,8 +105,8 @@ For a DB V3 database (`schema_version == 3`), OnionPIR clients:
 | Metric (Mainnet 976,083 scale, `CONFIG_N4096_K1_COMP` `7,680 B`, 60-spk batch) | DB V2 (Sibling FHE-PIR) | Alternative `b2` (Client 52.7 MB Leaf Prefetch, Rejected) | DB V3 In-Bin Merkle (`b1`, Selected) |
 | --- | ---: | ---: | ---: |
 | FHE queries per batch (constant shape) | `460` (`230` data + `230` sib) | `230` (`-50.0%`) | **`230` (`150` INDEX + `80` CHUNK, `-50.0%`)** |
-| Per-batch wire traffic (warm tree-top cache) | `25.45 MB` (`25.91 MB` uncached) | `12.60 MB` | **`12.60 MB` (`-50.5%` warm / `-51.4%` vs uncached V2)** |
-| Cold-start metadata download per DB generation | `0.46 MB` (currently re-fetched/batch) | `52.68 MB` (all leaf hashes, uncompressible) | **`0.13 MB` (`76.8 KB + 52.7 KB`, cached)** |
+| Per-batch wire traffic (warm tree-top cache) | `25.45 MB` (`25.68 MB` on a connection's first batch) | `12.60 MB` | **`12.60 MB` (`-50.5%`)** |
+| Cold-start Merkle metadata download | `0.23 MB` (once per connection) | `52.68 MB` (all leaf hashes, uncompressible) | **`0.13 MB` (`76.8 KB + 52.7 KB`, cached)** |
 | `pir1` sibling server CPU saved per batch | baseline (`317.9 CPU-s` total) | `-19.1 CPU-s` (`-1.74 s` wall) | **`-19.1 CPU-s` (`-1.74 s` wall) + `-460` WASM FHE ops** |
 | Derived NTT sibling tables on server | `256.42 MB` | `0` (if all clients prefetch) | **`0` (eliminated from builder & `DERIVED.toml`)** |
 

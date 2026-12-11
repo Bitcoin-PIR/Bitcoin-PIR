@@ -325,8 +325,11 @@ async function runSingleScenario(mode: ScenarioMode) {
   recorder.clear();
   const results = await client.queryBatch([targetHash]);
   const profile = recorder.takeProfile('onion');
+  // A second batch on the same connection.
+  const laterResults = await client.queryBatch([targetHash]);
+  const laterProfile = recorder.takeProfile('onion');
   client.disconnect();
-  return { results, profile, sentFrames: state.sentFrames };
+  return { results, profile, laterResults, laterProfile, sentFrames: state.sentFrames };
 }
 
 afterEach(() => {
@@ -379,5 +382,23 @@ describe('OnionPirWebClient deterministic privacy invariants', () => {
     // CHUNK round-presence: at least one K_CHUNK=80 DATA sibling pass even on not-found/whale.
     expect(chunkSibRounds.length).toBeGreaterThanOrEqual(1);
     expect(chunkSibRounds.every((r) => r.items.length === K_CHUNK)).toBe(true);
+  });
+
+  it('fetches the tree-tops once per connection and verifies later batches against them', async () => {
+    const run = await runSingleScenario('found-h0');
+    const kinds = (rounds: typeof run.profile.rounds) => rounds.map((r) => r.kind);
+    const treeTops = (rounds: typeof run.profile.rounds) =>
+      rounds.filter((r) => r.kind === 'merkle_tree_tops').length;
+
+    expect(treeTops(run.profile.rounds)).toBe(1);
+    expect(treeTops(run.laterProfile.rounds)).toBe(0);
+    expect(run.sentFrames.filter((f) => f[4] === 0x54 || f[4] === 0x56).length).toBe(1);
+    // Apart from the per-connection rounds, the later batch has the first
+    // batch's rounds.
+    expect(kinds(run.laterProfile.rounds)).toEqual(
+      kinds(run.profile.rounds).filter((k) => k !== 'merkle_tree_tops' && k !== 'onion_key_register'),
+    );
+    expect(run.laterResults[0]?.merkleVerified).toBe(true);
+    expect(run.laterResults[0]?.entries.length).toBe(1);
   });
 });

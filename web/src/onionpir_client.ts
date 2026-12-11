@@ -782,6 +782,9 @@ export class OnionPirWebClient {
 
   /** Onion super-roots of verified database proofs, by dbId. */
   private provenRoots = new Map<number, string>();
+  /** Onion tree-tops fetched on this connection, by dbId, with the Merkle
+   * info (root included) `checkTreeTopAnchor` accepted them for. */
+  private treeTops = new Map<number, { info: string; tops: OnionTreeTopCache[] }>();
   private databaseProofStatuses = new Map<number, DatabaseProofStatus>();
   attestation: ServerAttestation = { state: 'unattested' };
   operatorIdentity: OperatorIdentity = { state: 'not-checked' };
@@ -805,6 +808,7 @@ export class OnionPirWebClient {
     this.fhe = null;
     this.registeredDbs.clear();
     this.provenRoots.clear();
+    this.treeTops.clear();
     this.databaseProofStatuses.clear();
     this.catalog = null;
     this.serverInfo = null;
@@ -2030,13 +2034,18 @@ export class OnionPirWebClient {
     );
   }
 
-  /** Fetch the consolidated tree-top blob for `dbId` and check it against
-   * `info.super_root`; `null` when it does not match. */
+  /** The tree-tops of `dbId` checked against `info.super_root`: this
+   * connection's cached copy, else a fetch of the consolidated blob that is
+   * cached once it matches; `null` when it does not match. Mirrors the Rust
+   * `bound_tree_tops`. */
   private async fetchTreeTops(
     dbId: number,
     treeName: 'index' | 'data',
     info: OnionPirMerkleInfoJson,
   ): Promise<OnionTreeTopCache[] | null> {
+    const infoKey = JSON.stringify(info);
+    const cached = this.treeTops.get(dbId);
+    if (cached?.info === infoKey) return cached.tops;
     const payloadLen = dbId !== 0 ? 2 : 1;
     const request = new Uint8Array(4 + payloadLen);
     new DataView(request.buffer).setUint32(0, payloadLen, true);
@@ -2060,7 +2069,9 @@ export class OnionPirWebClient {
       `[PIR-AUDIT] OnionPIR Merkle ${treeName} tree-top: ${allTops.length} ` +
       `trees parsed (arity=${info.arity})`,
     );
-    return checkTreeTopAnchor(info, blob, allTops, (m) => this.log(m, 'error')) ? allTops : null;
+    if (!checkTreeTopAnchor(info, blob, allTops, (m) => this.log(m, 'error'))) return null;
+    this.treeTops.set(dbId, { info: infoKey, tops: allTops });
+    return allTops;
   }
 
   /**
@@ -2068,8 +2079,8 @@ export class OnionPirWebClient {
    * sub-tree (INDEX or DATA). Mirrors the Rust
    * `onion_merkle::verify_sub_tree`.
    *
-   * Per-group walk: fetch + anchor-check the consolidated 155-tree
-   * tree-top blob, then for each "pass" issue one K-padded FHE sibling
+   * Per-group walk: take the anchor-checked 155-tree tree-tops (fetched
+   * once per connection), then for each "pass" issue one K-padded FHE sibling
    * round (one query per PBC group — real row for a group with a leaf,
    * random-row dummy for the rest), fold the decrypted sibling row into
    * the leaf's running hash, and walk the cached per-group tree-top to
@@ -2105,7 +2116,6 @@ export class OnionPirWebClient {
     const sibResp = treeName === 'index'
       ? RESP_ONIONPIR_MERKLE_INDEX_SIBLING : RESP_ONIONPIR_MERKLE_DATA_SIBLING;
 
-    progress('Merkle', `Fetching ${treeName} tree-top blob...`);
     const allTops = await this.fetchTreeTops(dbId, treeName, info);
     if (!allTops) {
       for (const lf of leaves) out.set(`${lf.pbcGroup}:${lf.bin}`, false);
