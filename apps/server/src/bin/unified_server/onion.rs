@@ -263,6 +263,9 @@ pub(crate) fn read_onion_index_meta(data: &[u8]) -> OnionIndexMeta {
 
 pub(crate) struct OnionPirMerkleInfo {
     pub(crate) arity: usize,
+    /// Sibling levels stored in every bin: 8 for a DB V3 database, which has
+    /// binary trees (75 INDEX, 1 CHUNK) and no sibling tables; 0 for DB V2.
+    pub(crate) in_bin_levels: usize,
     /// SHA256 of the concatenated 155 per-group roots — the §2f trust anchor.
     pub(crate) super_root_hex: String,
     /// `merkle_onion_tree_tops.bin` verbatim (75 INDEX + 80 DATA per-group
@@ -434,19 +437,20 @@ pub(crate) fn setup_onionpir_workers(
             // and to this build: serving stale tables would fail every
             // client's Merkle check.
             let t_check = Instant::now();
-            if let Err(e) = pir_runtime_core::onion_derived::OnionDerived::load_and_check(
+            let derived = match pir_runtime_core::onion_derived::OnionDerived::load_and_check(
                 db_dir,
                 derived_dir,
                 &params_id,
                 !args.onion_skip_table_hashes,
             ) {
-                panic!(
+                Ok(derived) => derived,
+                Err(e) => panic!(
                     "[OnionPIR:{db_label}] {e}\nRemove {} and run `onion_prepare {} {}`.",
                     derived_dir.display(),
                     db_dir.display(),
                     derived_dir.display()
-                );
-            }
+                ),
+            };
             println!(
                 "  Derived tables: {} ({}, {:.1?})",
                 derived_dir.display(),
@@ -485,6 +489,25 @@ pub(crate) fn setup_onionpir_workers(
             let im = read_onion_index_meta(&meta_data);
             let db = &databases[*db_id as usize];
             assert_onion_matches_db(db_label, &db.index, &db.chunk, &ch, &im);
+            // A DB V3 database carries its Merkle siblings in the last 256
+            // bytes of every bin and has no sibling tables.
+            let schema_v3 = im.schema_version == 3;
+            assert_eq!(
+                derived.schema_v3(),
+                schema_v3,
+                "[OnionPIR:{db_label}] derived tables are of another DB schema than the database",
+            );
+            if schema_v3 {
+                let payload = pir_core::onion_merkle_v3::payload_bytes(
+                    onionpir::params_info(0).entry_size as usize,
+                )
+                .expect("OnionPIR entry too small for the DB V3 Merkle path");
+                assert_eq!(
+                    im.slots_per_bin,
+                    payload / im.slot_size,
+                    "[OnionPIR:{db_label}] INDEX slots do not fill the DB V3 bin payload",
+                );
+            }
 
             println!(
                 "  Chunk: K={}, bins={}, packed={}",
@@ -624,22 +647,34 @@ pub(crate) fn setup_onionpir_workers(
                 }
             };
 
-            // A DB has OnionPIR Merkle iff the full per-group set is on
-            // disk: both consolidated sibling files plus the tree-top blob.
-            let has_merkle_data =
-                index_sib_file.is_some() && data_sib_file.is_some() && merkle_tree_tops.is_some();
-            if has_merkle_data {
-                let idx = index_sib_file.as_ref().unwrap();
-                let dat = data_sib_file.as_ref().unwrap();
-                let arity = onionpir::params_info(0).entry_size as usize / 32;
-                let super_root_hex = merkle_super_root
-                    .as_ref()
-                    .map(|r| r.iter().map(|b| format!("{:02x}", b)).collect::<String>())
-                    .unwrap_or_default();
+            // A DB V2 database has OnionPIR Merkle iff the full per-group set
+            // is on disk: both consolidated sibling files plus the tree-top
+            // blob. A DB V3 database needs the tree-top blob only.
+            let super_root_hex = merkle_super_root
+                .as_ref()
+                .map(|r| r.iter().map(|b| format!("{:02x}", b)).collect::<String>())
+                .unwrap_or_default();
+            if schema_v3 {
+                if let Some(tree_tops) = merkle_tree_tops {
+                    onionpir_merkle_per_db[*db_id as usize] = Some(OnionPirMerkleInfo {
+                        arity: 2,
+                        in_bin_levels: pir_core::onion_merkle_v3::IN_BIN_LEVELS,
+                        super_root_hex,
+                        tree_tops,
+                        index_k: im.k,
+                        index_num_pt: 0,
+                        data_k: 1,
+                        data_num_pt: 0,
+                    });
+                }
+            } else if let (Some(idx), Some(dat), Some(tree_tops)) =
+                (&index_sib_file, &data_sib_file, merkle_tree_tops)
+            {
                 onionpir_merkle_per_db[*db_id as usize] = Some(OnionPirMerkleInfo {
-                    arity,
+                    arity: onionpir::params_info(0).entry_size as usize / 32,
+                    in_bin_levels: 0,
                     super_root_hex,
-                    tree_tops: merkle_tree_tops.unwrap_or_default(),
+                    tree_tops,
                     index_k: idx.k,
                     index_num_pt: idx.num_pt,
                     data_k: dat.k,
