@@ -114,21 +114,29 @@ fn db_v3_params_evidence_and_domains() {
     );
     params.validate().unwrap();
     assert_eq!(params.encode().len(), 102);
-    // 7,424 payload bytes: 322 slots of 23 bytes and 18 bytes of padding.
+    // 7,424 payload bytes: 494 slots of 15 bytes and 14 bytes of padding.
     assert_eq!(params.onion.payload_bytes(), 7_424);
-    assert_eq!(params.onion.index_slots_per_bin, 322);
-    assert_eq!(params.onion.index_slot_size, 23);
+    assert_eq!(params.onion.index_slots_per_bin, 494);
+    assert_eq!(params.onion.index_slot_size, 15);
     assert_eq!(params.onion.merkle_arity, 2);
     assert_eq!(params.onion.in_bin_merkle_levels, 8);
-    // DB V2 geometry under the V3 slot size, and the reverse, are refused.
+    // A DB V2 Merkle layout over DB V3 bins, and the reverse, are refused,
+    // and so are DB V3 parameters around a DB V2 Onion layout.
     let mut mixed = params.onion;
     mixed.in_bin_merkle_levels = 0;
     assert!(mixed.validate().is_err());
+    assert!(BuildParamsV3::current(
+        450_000,
+        900_000,
+        OnionQueryLayoutV2::current(1_234_567, 10_452, 38_572, 7_680),
+    )
+    .validate()
+    .is_err());
     let mut mixed = params.onion;
     mixed.merkle_arity = 240;
     assert!(mixed.validate().is_err());
     let mut mixed = params.onion;
-    mixed.index_slots_per_bin = 333;
+    mixed.index_slots_per_bin = 512;
     assert!(mixed.validate().is_err());
     let mut mixed = OnionQueryLayoutV2::current(1_234_567, 10_452, 38_572, 7_680);
     mixed.in_bin_merkle_levels = 8;
@@ -207,11 +215,11 @@ fn db_v3_params_hash_matches_the_shared_golden_and_binds_every_dimension() {
     for (entry_size, expected) in [
         (
             3_328,
-            "0d9f9618ea11e3168786ab507e831d09d232080ebad65cac850441035fbed6ba",
+            "487b37b74690ab4310b1fafc5331fadd45097f18ef35dbac5d4130890b34eab0",
         ),
         (
             7_680,
-            "42b34609bd6ac2d4256c2794e9153843ab92e81a113ce47645214572d606dd65",
+            "9d7955eaad3a85531529665e8101c4839ca3c93eb0627029211a94de8ea8b301",
         ),
     ] {
         let params = BuildParamsV3::current(

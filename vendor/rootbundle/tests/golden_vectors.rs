@@ -79,13 +79,13 @@ fn v3_build_params_are_byte_stable_and_bind_the_onion_bins() {
     let params = BuildParamsV3::current(565_684, 1_064_454, 3_328, 964_962, 10_452, 38_572);
     assert_eq!(
         hex::encode(params.encode()),
-        "0300500020002000250028000100100027004b000300b4a1080004000200150014040000c000c07cba2800\
-         0150000300063e1000030002002c0015020000c000c07cba200000000d000027001700850050000800\
+        "0300500020002000250028000100080027004b000300b4a10800040002000d0014040000c000c07cba2800\
+         0150000300063e1000030002002c0015020000c000c07cba200000000d000027000f00cc0050000800\
          20000800020062b90e00d4280000ac960000"
     );
     assert_eq!(
         hex::encode(params.params_hash()),
-        "0d9f9618ea11e3168786ab507e831d09d232080ebad65cac850441035fbed6ba"
+        "487b37b74690ab4310b1fafc5331fadd45097f18ef35dbac5d4130890b34eab0"
     );
     assert_eq!(
         hex::encode(
@@ -95,7 +95,7 @@ fn v3_build_params_are_byte_stable_and_bind_the_onion_bins() {
             }
             .params_hash()
         ),
-        "42b34609bd6ac2d4256c2794e9153843ab92e81a113ce47645214572d606dd65"
+        "9d7955eaad3a85531529665e8101c4839ca3c93eb0627029211a94de8ea8b301"
     );
 
     let mut changed = [params; 6];

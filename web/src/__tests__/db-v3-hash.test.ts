@@ -17,7 +17,7 @@ describe('DB V3 hash parity', () => {
     expect(cuckooKey).toBe(0xa6bd4e9214b7a32fn);
     expect(cuckooHashV3(key, cuckooKey, 1009)).toBe(972);
     expect(bytesToHex(computeTagV3(0x0123456789abcdefn, key))).toBe(
-      '202990337bb3fdb746dabc2551bc1bbe',
+      '202990337bb3fdb7',
     );
     expect(bytesToHex(scriptHashV3(new Uint8Array()))).toBe(
       'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',

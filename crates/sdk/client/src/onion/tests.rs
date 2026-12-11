@@ -124,10 +124,10 @@ fn db_v3_roots_install_only_over_in_bin_merkle_metadata() {
             .map(|()| client.onion_params[&db.db_id].index_slots_per_bin)
     };
 
-    // 7,424 payload bytes of 23-byte slots.
+    // 7,424 payload bytes of 15-byte slots.
     assert_eq!(
         install(r#""arity":2,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}"#).unwrap(),
-        322
+        494
     );
     // The DB V2 shape for the same bins: arity-240 trees with sibling DBs.
     for shape in [
@@ -878,22 +878,40 @@ fn test_scan_index_bin_miss() {
 
 #[cfg(feature = "onion")]
 #[test]
-fn test_scan_index_bin_v3_layout() {
-    let tag = [0x42u8; 16];
-    let mut entry = vec![0u8; 23];
-    entry[..16].copy_from_slice(&tag);
-    entry[16..20].copy_from_slice(&9u32.to_le_bytes());
-    entry[20..22].copy_from_slice(&5000u16.to_le_bytes());
-    entry[22] = 2;
-    let ir = scan_index_bin_with_layout(&entry, &tag, 1, 23)
+fn test_scan_index_bin_refuses_other_widths() {
+    let wide = [0x42u8; 16];
+    let tag = &wide[..8];
+    let mut entry = vec![0u8; 15];
+    entry[..8].copy_from_slice(tag);
+    entry[8..12].copy_from_slice(&9u32.to_le_bytes());
+    entry[12..14].copy_from_slice(&5000u16.to_le_bytes());
+    entry[14] = 2;
+    let ir = scan_index_bin_with_layout(&entry, tag, 1, 15)
         .unwrap()
-        .expect("V3 hit");
+        .expect("hit");
     assert_eq!(ir.entry_id, 9);
     assert_eq!(ir.byte_offset, 5000);
     assert_eq!(ir.num_entries, 2);
-    // A tag and a slot size of different schemas is an error, not a miss.
-    assert!(scan_index_bin_with_layout(&entry, &tag, 1, 15).is_err());
-    assert!(scan_index_bin_with_layout(&entry, &tag[..8], 1, 23).is_err());
+    // A second slot with the tag and another entry is ambiguous; the same
+    // slot seen twice is not.
+    let mut two = entry.repeat(3);
+    two[15..23].fill(0x17);
+    assert_eq!(
+        scan_index_bin_with_layout(&two, tag, 3, 15)
+            .unwrap()
+            .unwrap()
+            .entry_id,
+        9
+    );
+    two[38..42].copy_from_slice(&10u32.to_le_bytes());
+    assert!(matches!(
+        scan_index_bin_with_layout(&two, tag, 3, 15),
+        Err(PirError::VerificationFailed(ref message)) if message.contains("ambiguous")
+    ));
+    // A tag or a slot of another width is an error, not a miss.
+    assert!(scan_index_bin_with_layout(&entry, &wide, 1, 15).is_err());
+    assert!(scan_index_bin_with_layout(&entry, &wide, 1, 23).is_err());
+    assert!(scan_index_bin_with_layout(&entry, tag, 1, 23).is_err());
 }
 
 /// The pre-chain-anchor CHUNK master seed.

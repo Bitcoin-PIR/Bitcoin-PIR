@@ -53,17 +53,12 @@ impl ScriptKey {
         }
     }
 
-    /// Return the slot-width tag. The V2 tag occupies the first eight bytes;
-    /// the remaining bytes are zero and must not be compared for V2 slots.
-    pub fn tag(&self, seed: u64) -> [u8; 16] {
-        let mut tag = [0u8; 16];
+    /// The 8-byte fingerprint tag of this key under `seed`.
+    pub fn tag(&self, seed: u64) -> [u8; 8] {
         match self {
-            Self::Hash160(hash) => {
-                tag[..8].copy_from_slice(&pir_core::hash::compute_tag(seed, hash).to_le_bytes());
-            }
-            Self::Sha256(hash) => tag = pir_core::hash::compute_tag_v3(seed, hash),
+            Self::Hash160(hash) => pir_core::hash::compute_tag(seed, hash).to_le_bytes(),
+            Self::Sha256(hash) => pir_core::hash::compute_tag_v3(seed, hash),
         }
-        tag
     }
 }
 
@@ -240,7 +235,7 @@ impl DatabaseInfo {
     pub fn tag_size(&self) -> usize {
         match self.schema {
             DbSchema::V2 => 8,
-            DbSchema::V3 => 16,
+            DbSchema::V3 => 8,
         }
     }
 

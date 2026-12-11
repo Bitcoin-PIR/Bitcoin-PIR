@@ -3,12 +3,12 @@ use super::*;
 #[test]
 fn db_v3_layout_sizes() {
     assert_eq!(SCRIPT_HASH_V3_SIZE, 32);
-    assert_eq!(TAG_V3_SIZE, 16);
+    assert_eq!(TAG_V3_SIZE, 8);
     assert_eq!(INDEX_RECORD_V3_SIZE, 37);
     assert_eq!(ONION_INDEX_RECORD_V3_SIZE, 39);
-    assert_eq!(INDEX_SLOT_V3_SIZE, 21);
-    assert_eq!(ONION_INDEX_SLOT_V3_SIZE, 23);
-    assert_eq!(INDEX_PARAMS_V3.bin_size(), 84);
+    assert_eq!(INDEX_SLOT_V3_SIZE, 13);
+    assert_eq!(ONION_INDEX_SLOT_V3_SIZE, 15);
+    assert_eq!(INDEX_PARAMS_V3.bin_size(), 52);
 }
 
 /// The padding the privacy argument rests on (CLAUDE.md "Privacy

@@ -1045,7 +1045,17 @@ impl DpfClient {
                         bin_content: bin_content.clone(),
                     });
 
-                    if found_info[sh_idx].is_some() {
+                    let hit = find_entry_in_index_result_with_layout(
+                        &bin_content,
+                        &my_tag[..db_info.tag_size()],
+                        db_info.index_slot_size(),
+                    )?;
+                    if let Some((start_chunk, num_chunks, _)) = found_info[sh_idx] {
+                        // The other cuckoo bin must not hold the tag with
+                        // another entry (it can be the same bin).
+                        if hit.is_some_and(|other| other != (start_chunk, num_chunks as u32)) {
+                            return Err(PirError::ambiguous_index_entry());
+                        }
                         log::info!(
                             "[PIR-AUDIT] INDEX[sh={}] extra probe at h={} (group={}, bin={}) — tracked for Merkle uniformity",
                             sh_idx, h, pbc_group, bin_index,
@@ -1053,11 +1063,7 @@ impl DpfClient {
                         continue;
                     }
 
-                    if let Some((start_chunk, num_chunks)) = find_entry_in_index_result_with_layout(
-                        &bin_content,
-                        &my_tag[..db_info.tag_size()],
-                        db_info.index_slot_size(),
-                    )? {
+                    if let Some((start_chunk, num_chunks)) = hit {
                         let is_whale = num_chunks == 0;
                         log::info!(
                             "[PIR-AUDIT] INDEX[sh={}] FOUND at h={} (group={}, bin={}): start_chunk={}, num_chunks={}, whale={}",

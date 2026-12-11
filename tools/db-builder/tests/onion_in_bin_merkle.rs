@@ -11,7 +11,7 @@ use pir_core::onion_merkle_v3::{
 use std::path::Path;
 use std::process::Command;
 
-const SLOT: usize = 23;
+const SLOT: usize = 15;
 
 /// One 80-byte DB V3 UTXO record.
 fn utxo(out: &mut Vec<u8>, script: u32, n: u32, amount: u64) {
@@ -80,22 +80,22 @@ fn db_v3_bins_carry_paths_to_the_published_tree_tops() {
     std::fs::create_dir_all(&dir).unwrap();
     let d = dir.to_str().unwrap();
 
-    // 9,000 scripts with one UTXO (two INDEX bins per group), 600 with 90
+    // 14,000 scripts with one UTXO (two INDEX bins per group), 600 with 90
     // (more than 256 packed entries, so the CHUNK tree-top has several
     // nodes), a whale, and dust.
     let mut utxos = Vec::new();
-    for script in 0..9_000u32 {
+    for script in 0..14_000u32 {
         utxo(&mut utxos, script, 0, 10_000 + script as u64);
     }
-    for script in 9_000..9_600u32 {
+    for script in 14_000..14_600u32 {
         for n in 0..90 {
             utxo(&mut utxos, script, n, 1_000_000 + n as u64 * 977);
         }
     }
     for n in 0..101 {
-        utxo(&mut utxos, 9_600, n, 5_000);
+        utxo(&mut utxos, 14_600, n, 5_000);
     }
-    utxo(&mut utxos, 9_601, 0, 500);
+    utxo(&mut utxos, 14_601, 0, 500);
     std::fs::write(dir.join("utxo_set.bin"), &utxos).unwrap();
     std::fs::write(dir.join("utxo_set.bin.schema"), b"3\n").unwrap();
     let anchor = pir_core::seeds::ChainAnchor {

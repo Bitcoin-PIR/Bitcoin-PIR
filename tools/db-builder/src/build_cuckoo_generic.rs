@@ -293,6 +293,20 @@ fn build_index_cuckoo(index_file: &str, output_file: &str, seeds: &ResolvedAncho
                 .map(|&i| &mmap[i * index_record_size..i * index_record_size + script_hash_size])
                 .collect();
 
+            // A slot is identified by its tag alone.
+            let mut tags: Vec<u64> = script_hashes
+                .iter()
+                .map(|script_hash| {
+                    if seeds.schema_v3 {
+                        u64::from_le_bytes(hash::compute_tag_v3(tag_seed, script_hash))
+                    } else {
+                        hash::compute_tag(tag_seed, script_hash)
+                    }
+                })
+                .collect();
+            build::tag_check::check_group_tags("INDEX", group_id, &mut tags, seeds.schema_v3);
+            drop(tags);
+
             let table = if seeds.schema_v3 {
                 cuckoo::build_byte_keyed_table_v3(&script_hashes, group_id, params, bins_per_table)
             } else {

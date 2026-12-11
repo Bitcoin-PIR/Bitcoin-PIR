@@ -154,12 +154,9 @@ fn script_hash_size() -> usize {
     }
 }
 
+/// Both schemas: 8-byte tag, entry id, byte offset, entry count.
 fn index_slot_size() -> usize {
-    if schema_v3() {
-        23
-    } else {
-        15
-    }
+    15
 }
 
 fn tag_size() -> usize {
@@ -414,15 +411,13 @@ fn cuckoo_hash(sh: &[u8], key: u64, num_bins: usize) -> usize {
 }
 
 #[inline]
-fn compute_tag(tag_seed: u64, sh: &[u8]) -> [u8; 16] {
+fn compute_tag(tag_seed: u64, sh: &[u8]) -> [u8; 8] {
     if schema_v3() {
         pir_core::hash::compute_tag_v3(tag_seed, sh)
     } else {
         let mut h = sh_a(sh) ^ tag_seed;
         h ^= sh_b(sh);
-        let mut tag = [0u8; 16];
-        tag[..8].copy_from_slice(&splitmix64(h ^ sh_c(sh)).to_le_bytes());
-        tag
+        splitmix64(h ^ sh_c(sh)).to_le_bytes()
     }
 }
 
@@ -709,6 +704,18 @@ fn main() {
         .into_par_iter()
         .enumerate()
         .map(|(group_id, entries)| {
+            // A slot is identified by its tag alone.
+            let mut tags: Vec<u64> = entries
+                .iter()
+                .map(|&idx| {
+                    let base = idx as usize * onion_index_record_size();
+                    let sh = &mmap_slice[base..base + script_hash_size()];
+                    u64::from_le_bytes(compute_tag(tag_seed(), sh))
+                })
+                .collect();
+            build::tag_check::check_group_tags("OnionPIR INDEX", group_id, &mut tags, schema_v3());
+            drop(tags);
+
             let (table, success) = build_index_cuckoo(
                 group_id,
                 &entries,

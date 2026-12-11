@@ -241,15 +241,17 @@ pub fn compute_tag(tag_seed: u64, script_hash: &[u8]) -> u64 {
     splitmix64(h ^ sh_c(script_hash))
 }
 
-/// Compute a 16-byte DB V3 fingerprint tag with domain-separated keyed SHA-256.
-pub fn compute_tag_v3(tag_seed: u64, script_hash: &[u8]) -> [u8; 16] {
+/// Compute an 8-byte DB V3 fingerprint tag with domain-separated keyed
+/// SHA-256. The seed is inside the hash: whether two script keys share a tag
+/// depends on the seed, which is fixed by the database's anchor block.
+pub fn compute_tag_v3(tag_seed: u64, script_hash: &[u8]) -> [u8; 8] {
     assert_eq!(script_hash.len(), 32, "DB V3 script hash must be 32 bytes");
     let mut h = Sha256::new();
     h.update(b"BitcoinPIR/tag/v3\0");
     h.update(tag_seed.to_le_bytes());
     h.update(script_hash);
     let digest = h.finalize();
-    digest[..16].try_into().unwrap()
+    digest[..8].try_into().unwrap()
 }
 
 // ─── File header reading ───────────────────────────────────────────────────

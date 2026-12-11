@@ -194,7 +194,7 @@ fn descriptor() -> DatabaseDescriptor {
 
 #[test]
 fn a_database_loads_its_tables_at_the_schema_bin_width() {
-    for (v3, index_body, slot_size) in [(false, INDEX_PARAMS, 13), (true, INDEX_PARAMS_V3, 21)] {
+    for (v3, index_body, slot_size) in [(false, INDEX_PARAMS, 13), (true, INDEX_PARAMS_V3, 13)] {
         let dir = tempfile::tempdir().unwrap();
         write_anchored_table(
             dir.path(),

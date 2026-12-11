@@ -588,7 +588,7 @@ impl WasmDatabaseProof {
     #[wasm_bindgen(getter, js_name = proofVersion)]
     pub fn proof_version(&self) -> u8 {
         match self.inner.onion_layout_v2 {
-            Some(layout) if layout.index_slot_size == 23 => 3,
+            Some(layout) if layout.in_bin_merkle_levels != 0 => 3,
             Some(_) => 2,
             None => 1,
         }

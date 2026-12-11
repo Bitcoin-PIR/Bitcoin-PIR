@@ -105,8 +105,8 @@ impl OnionQueryLayoutV2 {
         }
     }
 
-    /// DB V3: 23-byte slots in the bin's payload and binary Merkle trees
-    /// whose bottom 8 levels of siblings are stored in the bin.
+    /// DB V3: the same 15-byte slots, in the bin's payload, and binary
+    /// Merkle trees whose bottom 8 levels of siblings are stored in the bin.
     pub fn v3(
         total_packed_entries: u32,
         index_bins_per_table: u32,
@@ -118,8 +118,8 @@ impl OnionQueryLayoutV2 {
             index_bins_per_table,
             chunk_bins_per_table,
             entry_size,
-            index_slots_per_bin: (onion_v3_payload_bytes(entry_size) / 23) as u16,
-            index_slot_size: 23,
+            index_slots_per_bin: (onion_v3_payload_bytes(entry_size) / 15) as u16,
+            index_slot_size: 15,
             index_k: 75,
             chunk_k: 80,
             merkle_arity: 2,
@@ -145,22 +145,18 @@ impl OnionQueryLayoutV2 {
         if self.index_k != 75 || self.chunk_k != 80 {
             return Err(DbAttestError::Malformed("unexpected Onion K"));
         }
-        // The slot size selects the schema: DB V3 bins end in their Merkle
-        // path, DB V2 bins are all slots and their trees have one sibling row
-        // per bin.
-        let merkle_ok = match self.index_slot_size {
-            15 => {
-                self.in_bin_merkle_levels == 0
-                    && self.merkle_arity as u32 * self.merkle_hash_bytes as u32 == self.entry_size
-            }
-            23 => {
-                self.in_bin_merkle_levels == ONION_V3_IN_BIN_MERKLE_LEVELS && self.merkle_arity == 2
-            }
-            _ => {
-                return Err(DbAttestError::Malformed(
-                    "invalid Onion index slot geometry",
-                ))
-            }
+        if self.index_slot_size != 15 {
+            return Err(DbAttestError::Malformed(
+                "invalid Onion index slot geometry",
+            ));
+        }
+        // The sibling levels stored in a bin select the schema: DB V3 bins
+        // end in their Merkle path, DB V2 bins are all slots and their trees
+        // have one sibling row per bin.
+        let merkle_ok = match self.in_bin_merkle_levels {
+            0 => self.merkle_arity as u32 * self.merkle_hash_bytes as u32 == self.entry_size,
+            ONION_V3_IN_BIN_MERKLE_LEVELS => self.merkle_arity == 2,
+            _ => false,
         };
         if self.merkle_hash_bytes != 32 || !merkle_ok {
             return Err(DbAttestError::Malformed("invalid Onion Merkle geometry"));
@@ -349,14 +345,14 @@ impl BuildEvidence {
                 .onion_layout_v2
                 .ok_or(DbAttestError::Malformed("v2 evidence missing Onion layout"))?;
             layout.validate()?;
-            let expected_slot = if self.version == EVIDENCE_VERSION_V3 {
-                23
+            let expected_levels = if self.version == EVIDENCE_VERSION_V3 {
+                ONION_V3_IN_BIN_MERKLE_LEVELS
             } else {
-                15
+                0
             };
-            if layout.index_slot_size != expected_slot {
+            if layout.in_bin_merkle_levels != expected_levels {
                 return Err(DbAttestError::Malformed(
-                    "evidence version does not match Onion INDEX slot size",
+                    "evidence version does not match the Onion Merkle layout",
                 ));
             }
             if self.evidence_mode == EvidenceMode::ReattestExisting

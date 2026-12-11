@@ -25,7 +25,7 @@ import {
 import { planRounds } from './pbc.js';
 import { decodeResultData, DummyRng } from './codec.js';
 import { unpackOnionPlaintext } from './onion-unpack.js';
-import { findEntryInOnionPirIndexResult } from './scan.js';
+import { AMBIGUOUS_INDEX_ENTRY, findEntryInOnionPirIndexResult, sameOnionIndexEntry } from './scan.js';
 import { ManagedWebSocket } from './ws.js';
 import { catalogSchemaVersion, fetchServerInfoJson } from './server-info.js';
 import {
@@ -888,8 +888,8 @@ export class OnionPirWebClient {
         anchorHex: db.anchorHex,
         schemaVersion: catalogSchemaVersion(db),
         scriptHashLength: db.scriptHashLength ?? (catalogSchemaVersion(db) === 3 ? 32 : 20),
-        tagSize: db.tagSize ?? (catalogSchemaVersion(db) === 3 ? 16 : 8),
-        indexSlotSize: db.indexSlotSize ?? (catalogSchemaVersion(db) === 3 ? 21 : 13),
+        tagSize: db.tagSize ?? 8,
+        indexSlotSize: db.indexSlotSize ?? 13,
       })),
     };
     return requireSdkWasm().WasmDatabaseCatalog.fromJson(json);
@@ -962,7 +962,8 @@ export class OnionPirWebClient {
     this.indexSlotsPerBin = opi.index_slots_per_bin;
     this.indexSlotSize = opi.index_slot_size;
     this.schemaVersion = entry ? catalogSchemaVersion(entry) : 2;
-    const expectedSlotSize = this.schemaVersion === 3 ? 23 : 15;
+    // Both schemas: 8-byte tag, entry id, byte offset, entry count.
+    const expectedSlotSize = 15;
     if (this.indexSlotSize !== expectedSlotSize) {
       throw new Error(
         `Onion INDEX slot size ${this.indexSlotSize} does not match DB schema ${this.schemaVersion}`,
@@ -1298,7 +1299,7 @@ export class OnionPirWebClient {
       }
       check('onion.index_slots_per_bin', advertised.index_slots_per_bin, indexSlotsPerBin);
       check('onion.index_slot_size', advertised.index_slot_size, indexSlotSize);
-      check('proof.index_slot_size', indexSlotSize, schemaVersion === 3 ? 23 : 15);
+      check('proof.index_slot_size', indexSlotSize, 15);
       check('merkle.arity', merkle.arity, merkleArity);
       check('merkle.in_bin_levels', merkle.in_bin_levels ?? 0, inBin ? IN_BIN_LEVELS : 0);
       check('merkle.index.k', merkle.index.k, indexK);
@@ -1676,15 +1677,18 @@ export class OnionPirWebClient {
                 : { hash: binHash, pbcGroup: group, bin },
             );
 
-            // Only capture the first match; later iterations still decrypt
-            // and track their bin but don't overwrite the matched-bin record.
-            if (!foundMatch) {
-              const found = findEntryInOnionPirIndexResult(slots, addrInfos[addrIdx].tag, this.indexSlotsPerBin, this.indexSlotSize);
-              if (found) {
-                indexResults[addrIdx] = found;
-                indexBinHashes[addrIdx] = binHash;
-                foundMatch = true;
+            // One bin holds the script's slot. The other is still decrypted
+            // and tracked for the proof, and must not hold the tag with
+            // another entry (it can be the same bin).
+            const found = findEntryInOnionPirIndexResult(slots, addrInfos[addrIdx].tag, this.indexSlotsPerBin, this.indexSlotSize);
+            if (found && foundMatch) {
+              if (!sameOnionIndexEntry(indexResults[addrIdx]!, found)) {
+                throw new Error(AMBIGUOUS_INDEX_ENTRY);
               }
+            } else if (found) {
+              indexResults[addrIdx] = found;
+              indexBinHashes[addrIdx] = binHash;
+              foundMatch = true;
             }
             // Yield after every decrypt — each is ~100ms+ of WASM FHE work
             progress('Level 1', `Round ${roundNum}/${totalRounds}: decrypted ${decrypted}/${totalDecrypts}...`);

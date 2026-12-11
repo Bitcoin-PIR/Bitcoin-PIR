@@ -1,5 +1,5 @@
-//! The per-bucket Merkle leaves must cover the full INDEX bin of the table's
-//! own schema: 52 B for DB V2, 84 B for DB V3.
+//! The per-bucket Merkle leaves must cover the full INDEX bin (52 B) of a
+//! table of either schema.
 
 use build::merkle_bucket_builder::build_bucket_merkle;
 use pir_core::cuckoo::{write_header_with_anchor, write_header_with_anchor_v3, HeaderAnchor};
@@ -69,7 +69,7 @@ fn leaves_cover_the_full_bin_of_each_schema() {
         let roots = std::fs::read(dir.path().join("merkle_bucket_roots.bin")).unwrap();
         let roots: Vec<&[u8]> = roots.chunks_exact(32).collect();
         assert_eq!(roots.len(), INDEX_PARAMS.k + CHUNK_PARAMS.k);
-        let index_bin = if v3 { 84 } else { 52 };
+        let index_bin = 52;
         assert_eq!(index_params.bin_size(), index_bin);
         for group in 0..INDEX_PARAMS.k {
             assert_eq!(roots[group], group_root(&index, group, index_bin));
@@ -84,14 +84,15 @@ fn leaves_cover_the_full_bin_of_each_schema() {
 }
 
 #[test]
-#[should_panic(expected = "for DB schema V3 (84-byte bins)")]
-fn a_v3_header_over_v2_sized_bins_is_refused() {
+#[should_panic(expected = "for DB schema V3 (52-byte bins)")]
+fn a_table_that_is_not_whole_bins_is_refused() {
     let dir = tempfile::tempdir().unwrap();
+    let index = body(&INDEX_PARAMS_V3);
     write_table(
         dir.path(),
         "batch_pir_cuckoo.bin",
         &header(&INDEX_PARAMS, true),
-        &body(&INDEX_PARAMS),
+        &index[..index.len() - 1],
     );
     write_table(
         dir.path(),

@@ -215,9 +215,9 @@ fn database_proof_v3_exposes_schema_and_onion_layout() {
     assert_eq!(database_proof_json(&roots)["proofVersion"], 3);
     let proof = WasmDatabaseProof { inner: roots };
     assert_eq!(proof.proof_version(), 3);
-    assert_eq!(proof.onion_index_slot_size(), Some(23));
-    // 7,424 payload bytes of 23-byte slots; the last 256 bytes are the path.
-    assert_eq!(proof.onion_index_slots_per_bin(), Some(322));
+    assert_eq!(proof.onion_index_slot_size(), Some(15));
+    // 7,424 payload bytes of 15-byte slots; the last 256 bytes are the path.
+    assert_eq!(proof.onion_index_slots_per_bin(), Some(494));
 }
 
 #[test]

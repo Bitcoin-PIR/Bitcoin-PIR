@@ -873,7 +873,7 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
             let tuple = (data[pos], data[pos + 1], data[pos + 2]);
             pos += 3;
             match tuple {
-                (2, 20, 8) | (3, 32, 16) => {
+                (2, 20, 8) | (3, 32, 8) => {
                     entry.schema_version = tuple.0;
                     entry.script_hash_len = tuple.1;
                     entry.tag_size = tuple.2;

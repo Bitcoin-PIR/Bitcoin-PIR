@@ -674,7 +674,7 @@ mod onion_schema_tests {
     fn onion_headers(v3_magic: bool, v3_seeds: bool) -> (OnionChunkHeader, OnionIndexMeta) {
         let seeds = seeds(v3_seeds);
         let (marker, slot_size) = if v3_magic {
-            (ONION_MAGIC_V3_SNAPSHOT_XOR, 23u32)
+            (ONION_MAGIC_V3_SNAPSHOT_XOR, 15u32)
         } else {
             (ONION_MAGIC_SNAPSHOT_XOR, 15u32)
         };

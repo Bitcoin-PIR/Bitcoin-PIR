@@ -222,7 +222,7 @@ describe('computeSyncPlan', () => {
 // ignores the schema builds `v3_full -> v2_delta`.
 describe('computeSyncPlan with side-by-side schemas', () => {
   const v3 = (e: DatabaseCatalogEntry): DatabaseCatalogEntry => ({
-    ...e, schemaVersion: 3, scriptHashLength: 32, tagSize: 16, indexSlotSize: 21,
+    ...e, schemaVersion: 3, scriptHashLength: 32, tagSize: 8, indexSlotSize: 13,
   });
   const cat = catalog(
     entry({ dbId: 0, dbType: 0, name: 'v2_full', baseHeight: 0, height: 100 }),

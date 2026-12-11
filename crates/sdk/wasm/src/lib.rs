@@ -471,7 +471,7 @@ fn parse_db_schema(db: &serde_json::Value) -> Result<DbSchema, String> {
     };
     let widths = match schema {
         DbSchema::V2 => [20, 8, 13],
-        DbSchema::V3 => [32, 16, 21],
+        DbSchema::V3 => [32, 8, 13],
     };
     for (field, expected) in ["scriptHashLength", "tagSize", "indexSlotSize"]
         .into_iter()

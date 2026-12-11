@@ -243,6 +243,19 @@ pub enum PirError {
 }
 
 impl PirError {
+    /// Two INDEX slots among the bins probed for one script carry that
+    /// script's fingerprint tag and point to different data. A slot holds no
+    /// script key, so a client cannot tell which is the script's and refuses
+    /// the batch instead of taking the first. (The two cuckoo bins of a
+    /// script can be one bin; the same slot seen twice is not ambiguous.) A
+    /// database build refuses two keys with one tag
+    /// (`tools/db-builder/src/tag_check.rs`).
+    pub fn ambiguous_index_entry() -> Self {
+        Self::VerificationFailed(
+            "two INDEX slots carry the queried fingerprint tag; the entry is ambiguous".into(),
+        )
+    }
+
     /// Classify this error into a categorical [`ErrorKind`].
     ///
     /// This is the primary entry point for retry logic and UI decisions

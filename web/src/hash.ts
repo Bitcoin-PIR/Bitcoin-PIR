@@ -57,7 +57,8 @@ export function computeTag(tagSeed: bigint, scriptHash: Uint8Array): bigint {
   return h;
 }
 
-/** DB V3: 16-byte domain-separated keyed SHA-256 fingerprint. */
+/** DB V3: 8-byte domain-separated keyed SHA-256 fingerprint. The seed is
+ * inside the hash, so which script keys share a tag depends on the seed. */
 export function computeTagV3(tagSeed: bigint, scriptHash: Uint8Array): Uint8Array {
   if (scriptHash.length !== 32) {
     throw new Error(`DB V3 script hash must be 32 bytes, got ${scriptHash.length}`);
@@ -67,7 +68,7 @@ export function computeTagV3(tagSeed: bigint, scriptHash: Uint8Array): Uint8Arra
   preimage.set(domain);
   new DataView(preimage.buffer).setBigUint64(domain.length, tagSeed & MASK64, true);
   preimage.set(scriptHash, domain.length + 8);
-  return sha256(preimage).slice(0, 16);
+  return sha256(preimage).slice(0, 8);
 }
 
 // ─── Index-level group assignment ──────────────────────────────────────────

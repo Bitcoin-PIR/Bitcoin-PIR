@@ -192,7 +192,7 @@ impl Front {
                     has_bucket_merkle: db.has_bucket_merkle(),
                     schema_version: db.index.schema_version,
                     script_hash_len: if db.index.schema_version == 3 { 32 } else { 20 },
-                    tag_size: if db.index.schema_version == 3 { 16 } else { 8 },
+                    tag_size: 8,
                     index_master_seed: db.index.master_seed,
                     chunk_master_seed: db.chunk.master_seed,
                     anchor: db.index.anchor,
