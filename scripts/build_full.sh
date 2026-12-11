@@ -22,7 +22,7 @@
 # Example:
 #   ./scripts/build_full.sh /Volumes/Bitcoin/snapshots/utxo_948454.dat 948454
 #
-# Layout:
+# Layout (under DATA_DIR, default /Volumes/Bitcoin/data):
 #   /Volumes/Bitcoin/data/intermediate/full_<H>/   — raw UTXO + chunks + index (large; safe to delete after build)
 #   /Volumes/Bitcoin/data/checkpoints/<H>/         — final artifacts the server consumes
 #   /Volumes/Bitcoin/data/checkpoints/<H>.onion-derived/ — NTT-form OnionPIR tables (~25 GB)
@@ -52,7 +52,9 @@ if [[ ! -f "$SNAPSHOT" ]]; then
     exit 1
 fi
 
-DATA_DIR="/Volumes/Bitcoin/data"
+# DATA_DIR=<dir> builds somewhere else, e.g. a trial build that must not land
+# beside the production checkpoints.
+DATA_DIR="${DATA_DIR:-/Volumes/Bitcoin/data}"
 INTERMEDIATE_DIR="$DATA_DIR/intermediate/full_${HEIGHT}"
 CHECKPOINT_DIR="$DATA_DIR/checkpoints/${HEIGHT}"
 ORAM_DIRECT_INPUT_DIR="${ORAM_DIRECT_INPUT_DIR:-$DATA_DIR/oram-inputs/checkpoints/${HEIGHT}}"
@@ -75,6 +77,8 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # stage checks the schema marker of its input, so the pipeline cannot mix
 # schemas.
 DB_SCHEMA="${DB_SCHEMA:-2}"
+# An empty array is expanded as ${a[@]+"${a[@]}"}: under `set -u`, bash 3.2
+# (macOS) rejects a plain "${a[@]}" of an empty array as unbound.
 case "$DB_SCHEMA" in
     2) SCHEMA_FLAG=() ;;
     3) SCHEMA_FLAG=(--schema-v3) ;;
@@ -114,7 +118,7 @@ echo ""
 echo "[1/11] gen_0_extract_utxo_set — reading dumptxoutset..."
 ./target/release/gen_0_extract_utxo_set "$SNAPSHOT" \
     --data-dir "$INTERMEDIATE_DIR" \
-    --anchor-height "$HEIGHT" "${SCHEMA_FLAG[@]}"
+    --anchor-height "$HEIGHT" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 # Stage chain_anchor.bin into the checkpoint dir so gen_2_onion / gen_3_onion
 # (--data-dir $CHECKPOINT_DIR) auto-detect it. build_cuckoo_generic below
 # reads it from $INTERMEDIATE_DIR explicitly.
@@ -123,7 +127,7 @@ echo ""
 
 # ── Step 2: pack into 80B chunks + 25B index ────────────────────────────────
 echo "[2/11] gen_1_build_utxo_chunks — packing into chunks + index..."
-./target/release/gen_1_build_utxo_chunks --data-dir "$INTERMEDIATE_DIR" "${SCHEMA_FLAG[@]}"
+./target/release/gen_1_build_utxo_chunks --data-dir "$INTERMEDIATE_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
     echo "[2/11] Preserving direct ORAM inputs..."
     mkdir -p "$ORAM_DIRECT_INPUT_DIR"
@@ -144,13 +148,13 @@ echo ""
 # ── Step 3: INDEX cuckoo (DPF/HarmonyPIR) ───────────────────────────────────
 echo "[3/11] build_cuckoo_generic index — building INDEX cuckoo..."
 ./target/release/build_cuckoo_generic index "$INDEX_INPUT" "$INDEX_CUCKOO_OUT" \
-    --anchor "$INTERMEDIATE_DIR/chain_anchor.bin" "${SCHEMA_FLAG[@]}"
+    --anchor "$INTERMEDIATE_DIR/chain_anchor.bin" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 4: CHUNK cuckoo (DPF/HarmonyPIR) ───────────────────────────────────
 echo "[4/11] build_cuckoo_generic chunk — building CHUNK cuckoo..."
 ./target/release/build_cuckoo_generic chunk "$CHUNKS_INPUT" "$INDEX_INPUT" "$CHUNK_CUCKOO_OUT" \
-    --anchor "$INTERMEDIATE_DIR/chain_anchor.bin" "${SCHEMA_FLAG[@]}"
+    --anchor "$INTERMEDIATE_DIR/chain_anchor.bin" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 5: per-bucket bin Merkle for DPF/Harmony ──────────────────────────
@@ -160,7 +164,7 @@ echo ""
 
 # ── Step 6: pack UTXOs into OnionPIR entries ───────────────────────────────
 echo "[6/11] gen_1_onion — packing into OnionPIR entries..."
-./target/release/gen_1_onion --data-dir "$INTERMEDIATE_DIR" "${SCHEMA_FLAG[@]}"
+./target/release/gen_1_onion --data-dir "$INTERMEDIATE_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 7: stage onion_packed_entries.bin + onion_index.bin into checkpoint dir ──
@@ -176,17 +180,17 @@ echo ""
 
 # ── Step 8: chunk cuckoo + DATA bin hashes ─────────────────────────────────
 echo "[8/11] gen_2_onion — chunk cuckoo..."
-./target/release/gen_2_onion --data-dir "$CHECKPOINT_DIR" "${SCHEMA_FLAG[@]}"
+./target/release/gen_2_onion --data-dir "$CHECKPOINT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 9: raw INDEX bins + INDEX bin hashes ──────────────────────────────
 echo "[9/11] gen_3_onion — INDEX bins..."
-./target/release/gen_3_onion --data-dir "$CHECKPOINT_DIR" "${SCHEMA_FLAG[@]}"
+./target/release/gen_3_onion --data-dir "$CHECKPOINT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 10: per-group Merkle for OnionPIR (INDEX + DATA) ──────────────────
 echo "[10/11] gen_4_build_merkle_onion — per-group Merkle..."
-./target/release/gen_4_build_merkle_onion --data-dir "$CHECKPOINT_DIR" "${SCHEMA_FLAG[@]}"
+./target/release/gen_4_build_merkle_onion --data-dir "$CHECKPOINT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # The 27B index records are an input of gen_3_onion only. The raw tables
@@ -207,10 +211,10 @@ if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
         --direct-index-hash-fns "$DIRECT_ORAM_INDEX_HASH_FNS"
         --direct-index-load-factor-ppb "$DIRECT_ORAM_INDEX_LOAD_FACTOR_PPB"
         --direct-index-seed "$DIRECT_ORAM_INDEX_SEED"
-        "${SCHEMA_FLAG[@]}"
+        ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
     )
 fi
-"$SCRIPT_DIR/build_db_manifest.sh" "$CHECKPOINT_DIR" "${manifest_direct_args[@]}"
+"$SCRIPT_DIR/build_db_manifest.sh" "$CHECKPOINT_DIR" ${manifest_direct_args[@]+"${manifest_direct_args[@]}"}
 
 # ── Step 11: NTT-form OnionPIR tables for the server ───────────────────────
 # onion_prepare refuses a directory that is not empty, so tables derived from
