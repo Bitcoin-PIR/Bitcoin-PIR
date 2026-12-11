@@ -215,6 +215,7 @@ export {
   isSdkWasmReady,
 } from './sdk-bridge.js';
 
+export { deploymentBoundV1 } from './verification.js';
 export { renderSecurityBadgeTextRowsV1 } from './security-badge.js';
 export type { SecurityBadgeTextRowV1 } from './security-badge.js';
 export { type HarmonyHintCacheBindingV1 } from './harmonypir_hint_db.js';
