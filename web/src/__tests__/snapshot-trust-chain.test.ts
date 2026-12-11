@@ -3,11 +3,13 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 const { requireSdkWasm } = vi.hoisted(() => ({ requireSdkWasm: vi.fn() }));
 vi.mock('../sdk-bridge.js', () => ({ requireSdkWasm }));
-import { PRODUCTION_ORAM_DB_PROOF_V2_PINS } from '../attest-pin.js';
+import { PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS } from '../attest-pin.js';
 import { trustChainManifestPathForDatabase, verifyProductionTrustChain } from '../trust-chain-proof.js';
 
 const pin = PRODUCTION_ORAM_DB_PROOF_V2_PINS[0];
+const onionPin = PRODUCTION_ONION_DB_PROOF_V2_PINS[0];
 const manifestPath = '/proofs/trust-chain/snapshot_976083.json';
+const onionManifestPath = '/proofs/trust-chain/snapshot_976083_7680.json';
 async function load(path: string): Promise<Uint8Array> {
   return new Uint8Array(await readFile(new URL(`../../public/${path.replace(/^\//, '')}`, import.meta.url)));
 }
@@ -29,6 +31,22 @@ describe('published snapshot Bitcoin anchor', () => {
     expect(status.verified?.leaf.height).toBe(976083);
     expect(status.verified?.leaf.coreMuhashDisplayHex).toBe(pin.muhashHex);
     expect(status.verified?.fromLeaf).toBeUndefined();
+    expect(status.checks).toContainEqual({ name: 'BHTM AMD VCEK/report signature verified', state: 'verified' });
+  });
+
+  it('verifies the 976083 7680-byte OnionPIR D2 snapshot trust chain against PRODUCTION_ONION_DB_PROOF_V2_PINS', async () => {
+    expect(trustChainManifestPathForDatabase(onionPin)).toBe(onionManifestPath);
+    const status = await verifyProductionTrustChain({
+      manifestPath: onionManifestPath,
+      artifactLoader: load,
+      expectedDbPin: onionPin,
+    });
+    expect(status.error).toBeUndefined();
+    expect(status.mismatches).toEqual([]);
+    expect(status.state).toBe('verified');
+    expect(status.manifestPath).toBe(onionManifestPath);
+    expect(status.verified?.leaf.height).toBe(976083);
+    expect(status.verified?.leaf.coreMuhashDisplayHex).toBe(onionPin.muhashHex);
     expect(status.checks).toContainEqual({ name: 'BHTM AMD VCEK/report signature verified', state: 'verified' });
   });
 

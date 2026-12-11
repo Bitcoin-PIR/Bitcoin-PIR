@@ -212,18 +212,16 @@ export const PIR2_MACBOOK_PIN: ServerAttestPin = {
  */
 export const PIR1_PIN: ServerAttestPin = {
   // No measurementHex — Hetzner has no SEV.
-  // unified_server from the pir1 Flow D build of main 17dedad0 (#502 free DPF
-  // queries wait for a shared scan outside the free-lane pool, #503 response
-  // write timeout, #504 hint records wait for the connection off the pool),
-  // `--locked --release` + strip --strip-debug, rustc 1.94.1. Switched on
-  // 2026-11-30 (128 s to Listening); public attest matches this build.
-  // Access policy --require-credits --access dpf=best-effort:2 --access
-  // harmony=best-effort:1:1500000 --access onion=best-effort:1:3000000:
-  // DPF is free while pir1 has room, HarmonyPIR hints are free up to 1.5M
-  // gas per hour, OnionPIR one lookup at a time up to 3M gas per hour.
+  // unified_server from the pir1 Flow D build of 38d2e098 (OnionPIR D2 N=4096
+  // 7680-byte bins, Intel HEXL 1.2.6 statically linked, host-derived NTT
+  // tables, 4-term min-cost shape policy, short-batch validation, PIR1_2026_12
+  // gas calibration), `--locked --release` + strip --strip-debug, rustc 1.94.1.
+  // transitionBinarySha256Hex retains the 17dedad0 build during the switch.
   binarySha256Hex:
+    '2775380c0f9e337f03a561a7401c65beba930defc1e0c7f12c35605572e678f4',
+  transitionBinarySha256Hex:
     '6e92e37ebc7f0dcf84e729656882a4ef5f8a29964628087dcc3929a3d13c7a03',
-  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server 17dedad0: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR best-effort free up to 3M gas/hour; operator API keys)',
+  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server 38d2e098 + Intel HEXL 1.2.6: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
 };
 
 /**
@@ -324,8 +322,33 @@ const MAINNET_976083_DB_PROOF_V2_PIN: DatabaseProofPin = {
   description: 'mainnet_976083 native full-build v2 snapshot',
 };
 
-/** Singleton catalog for OnionPIR, DPF and Harmony. */
-export const PRODUCTION_ONION_DB_PROOF_V2_PINS: DatabaseProofPin[] = [MAINNET_976083_DB_PROOF_V2_PIN];
+/** Native 7680-byte OnionPIR D2 snapshot served by pir1 (`mainnet_976083_d2_7680_da75f16_20261211`). */
+const MAINNET_976083_7680_DB_PROOF_V2_PIN: DatabaseProofPin = {
+  dbId: 0,
+  buildKind: 'snapshot',
+  fromHeight: 0,
+  height: 976083,
+  fromBlockHashHex: '0000000000000000000000000000000000000000000000000000000000000000',
+  blockHashHex: '000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161',
+  muhashHex: '0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f',
+  bucketSuperRootHex: '07ddba5b2d7944232253010ad69ee26860ea80a902dcbae2f10e9748739b7b0e',
+  onionSuperRootHex: '55dd99922d035fb9270d14ba04e4b2758e3789b691cd746a3cb07a71a8237287',
+  paramsHashHex: 'b364277a0e6651fff69941a3f38fa0ab25cd45764f1310714306adcef3099c3d',
+  networkMagicHex: 'f9beb4d9',
+  builderBinarySha256Hex: '88be00e3d349d58716be78b64f6715ad88d0a9dbddc7b5454b463082e1f047e6',
+  builderGitCommit: 'da75f1612387dc89e155ec723e664989c31a0b6d',
+  onionEntrySize: 7_680,
+  proofVersion: 2,
+  onionTotalPackedEntries: 407_104,
+  onionIndexBinsPerTable: 4_512,
+  onionChunkBinsPerTable: 16_348,
+  onionIndexSlotsPerBin: 512,
+  onionIndexSlotSize: 15,
+  description: 'mainnet_976083 native full-build v2 snapshot (7680-byte OnionPIR bins)',
+};
 
-/** VPSBG's snapshot-only catalog uses the same native generation. */
+/** Singleton catalog for OnionPIR, DPF and Harmony (7680-byte D2 generation on pir1). */
+export const PRODUCTION_ONION_DB_PROOF_V2_PINS: DatabaseProofPin[] = [MAINNET_976083_7680_DB_PROOF_V2_PIN];
+
+/** VPSBG's snapshot-only Direct ORAM catalog retains its serving 976083 generation. */
 export const PRODUCTION_ORAM_DB_PROOF_V2_PINS: DatabaseProofPin[] = [MAINNET_976083_DB_PROOF_V2_PIN];
