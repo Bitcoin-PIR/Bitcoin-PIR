@@ -216,11 +216,8 @@ export const PIR1_PIN: ServerAttestPin = {
   // 7680-byte bins, Intel HEXL 1.2.6 statically linked, host-derived NTT
   // tables, 4-term min-cost shape policy, short-batch validation, PIR1_2026_12
   // gas calibration), `--locked --release` + strip --strip-debug, rustc 1.94.1.
-  // transitionBinarySha256Hex retains the 17dedad0 build during the switch.
   binarySha256Hex:
     '2775380c0f9e337f03a561a7401c65beba930defc1e0c7f12c35605572e678f4',
-  transitionBinarySha256Hex:
-    '6e92e37ebc7f0dcf84e729656882a4ef5f8a29964628087dcc3929a3d13c7a03',
   description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server 38d2e098 + Intel HEXL 1.2.6: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
 };
 
