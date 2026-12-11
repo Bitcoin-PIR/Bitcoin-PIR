@@ -346,7 +346,7 @@ pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
             }
             db.schema = match (data[pos], data[pos + 1], data[pos + 2]) {
                 (2, 20, 8) => DbSchema::V2,
-                (3, 32, 16) => DbSchema::V3,
+                (3, 32, 8) => DbSchema::V3,
                 tuple => {
                     return Err(PirError::Decode(format!(
                         "invalid catalog schema tuple {tuple:?}"
