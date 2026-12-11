@@ -66,6 +66,17 @@ pub const OUTPUT_FILENAMES: [&str; 4] = [
     SHARED_NTT_FILENAME,
 ];
 
+/// The raw files and derived tables of a database, as `(inputs, outputs)`.
+/// A DB V3 database has no Merkle sibling rows or tables: its siblings are
+/// stored in the bins.
+pub fn file_sets(schema_v3: bool) -> (&'static [&'static str], &'static [&'static str]) {
+    if schema_v3 {
+        (&INPUT_FILENAMES[2..], &OUTPUT_FILENAMES[2..])
+    } else {
+        (&INPUT_FILENAMES, &OUTPUT_FILENAMES)
+    }
+}
+
 /// Default derived directory of a database directory: `<dir>.onion-derived`
 /// next to it.
 pub fn default_derived_dir(db_dir: &Path) -> PathBuf {
@@ -97,11 +108,17 @@ pub struct DerivedMeta {
 }
 
 impl OnionDerived {
-    /// The sidecar for `params_id`, hashing the five raw files in `db_dir`
-    /// and the four derived files in `derived_dir`.
-    pub fn describe(db_dir: &Path, derived_dir: &Path, params_id: &str) -> Result<Self, String> {
-        let inputs = INPUT_FILENAMES.iter().map(|name| db_dir.join(name));
-        let outputs = OUTPUT_FILENAMES.iter().map(|name| derived_dir.join(name));
+    /// The sidecar for `params_id`, hashing the raw files in `db_dir` and
+    /// the derived files in `derived_dir` (see [`file_sets`]).
+    pub fn describe(
+        db_dir: &Path,
+        derived_dir: &Path,
+        params_id: &str,
+        schema_v3: bool,
+    ) -> Result<Self, String> {
+        let (input_names, output_names) = file_sets(schema_v3);
+        let inputs = input_names.iter().map(|name| db_dir.join(name));
+        let outputs = output_names.iter().map(|name| derived_dir.join(name));
         let mut hashes = hash_files(&inputs.chain(outputs).collect::<Vec<_>>()).into_iter();
         let mut section = |names: &[&str]| -> Result<BTreeMap<String, String>, String> {
             names
@@ -114,9 +131,14 @@ impl OnionDerived {
                 version: SUPPORTED_VERSION,
                 params_id: params_id.to_owned(),
             },
-            inputs: section(&INPUT_FILENAMES)?,
-            outputs: section(&OUTPUT_FILENAMES)?,
+            inputs: section(input_names)?,
+            outputs: section(output_names)?,
         })
+    }
+
+    /// Whether the tables are those of a DB V3 database: no sibling tables.
+    pub fn schema_v3(&self) -> bool {
+        !self.outputs.contains_key(SIB_INDEX_FILENAME)
     }
 
     /// The exact bytes of the sidecar: keys sorted, one per line.
@@ -146,9 +168,10 @@ impl OnionDerived {
                 parsed.derived.version
             ));
         }
+        let (input_names, output_names) = file_sets(parsed.schema_v3());
         for (section, files, names) in [
-            ("inputs", &parsed.inputs, &INPUT_FILENAMES[..]),
-            ("outputs", &parsed.outputs, &OUTPUT_FILENAMES[..]),
+            ("inputs", &parsed.inputs, input_names),
+            ("outputs", &parsed.outputs, output_names),
         ] {
             let listed: Vec<&str> = files.keys().map(String::as_str).collect();
             let mut expected = names.to_vec();

@@ -113,9 +113,26 @@ fn db_v3_params_evidence_and_domains() {
         OnionQueryLayoutV2::v3(1_234_567, 10_452, 38_572, 7_680),
     );
     params.validate().unwrap();
-    assert_eq!(params.encode().len(), 100);
-    assert_eq!(params.onion.index_slots_per_bin, 333);
+    assert_eq!(params.encode().len(), 102);
+    // 7,424 payload bytes: 322 slots of 23 bytes and 18 bytes of padding.
+    assert_eq!(params.onion.payload_bytes(), 7_424);
+    assert_eq!(params.onion.index_slots_per_bin, 322);
     assert_eq!(params.onion.index_slot_size, 23);
+    assert_eq!(params.onion.merkle_arity, 2);
+    assert_eq!(params.onion.in_bin_merkle_levels, 8);
+    // DB V2 geometry under the V3 slot size, and the reverse, are refused.
+    let mut mixed = params.onion;
+    mixed.in_bin_merkle_levels = 0;
+    assert!(mixed.validate().is_err());
+    let mut mixed = params.onion;
+    mixed.merkle_arity = 240;
+    assert!(mixed.validate().is_err());
+    let mut mixed = params.onion;
+    mixed.index_slots_per_bin = 333;
+    assert!(mixed.validate().is_err());
+    let mut mixed = OnionQueryLayoutV2::current(1_234_567, 10_452, 38_572, 7_680);
+    mixed.in_bin_merkle_levels = 8;
+    assert!(mixed.validate().is_err());
     assert_eq!(params.onion_index_record_bytes, 39);
     let producer =
         rootbundle::BuildParamsV3::current(450_000, 900_000, 7_680, 1_234_567, 10_452, 38_572);
@@ -190,11 +207,11 @@ fn db_v3_params_hash_matches_the_shared_golden_and_binds_every_dimension() {
     for (entry_size, expected) in [
         (
             3_328,
-            "2ec5767f55baec207f21db23f8e76f5fbcc92989168b177af9aa1f7a9e17669f",
+            "0d9f9618ea11e3168786ab507e831d09d232080ebad65cac850441035fbed6ba",
         ),
         (
             7_680,
-            "5e50352b5779faa906655c77560247cab8fb33b914f92c7db41db0cf94f1e759",
+            "42b34609bd6ac2d4256c2794e9153843ab92e81a113ce47645214572d606dd65",
         ),
     ] {
         let params = BuildParamsV3::current(
@@ -225,8 +242,9 @@ fn db_v3_params_hash_matches_the_shared_golden_and_binds_every_dimension() {
 }
 
 /// The Onion trailer keeps the V2 slot order: CHUNK groups, bucket Merkle
-/// arity, Merkle hash size, CHUNK Merkle item pad. Only the record and slot
-/// sizes in front of them are DB V3 values.
+/// arity, Merkle hash size. The record and slot sizes in front of them are
+/// DB V3 values, and V2's zero pad gives way to the Onion Merkle geometry:
+/// sibling levels stored in each bin, then the arity.
 #[test]
 fn db_v3_params_keep_the_v2_onion_trailer_slots() {
     let v2 = BuildParamsV2 {
@@ -242,8 +260,12 @@ fn db_v3_params_keep_the_v2_onion_trailer_slots() {
     )
     .encode();
     // V3 has two more u16 header fields, so its trailer starts 4 bytes later.
-    assert_eq!(v3[80..88], v2[76..84]);
+    assert_eq!(v3[80..86], v2[76..82]);
     assert_eq!(v3[82..84], 8u16.to_le_bytes());
+    assert_eq!(v2[82..84], 0u16.to_le_bytes());
+    assert_eq!(v3[86..88], 8u16.to_le_bytes());
+    assert_eq!(v3[88..90], 2u16.to_le_bytes());
+    assert_eq!(v3.len(), 102);
 }
 
 #[test]

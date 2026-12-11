@@ -80,12 +80,12 @@ fn v3_build_params_are_byte_stable_and_bind_the_onion_bins() {
     assert_eq!(
         hex::encode(params.encode()),
         "0300500020002000250028000100100027004b000300b4a1080004000200150014040000c000c07cba2800\
-         0150000300063e1000030002002c0015020000c000c07cba200000000d000027001700900050000800\
-         2000000062b90e00d4280000ac960000"
+         0150000300063e1000030002002c0015020000c000c07cba200000000d000027001700850050000800\
+         20000800020062b90e00d4280000ac960000"
     );
     assert_eq!(
         hex::encode(params.params_hash()),
-        "2ec5767f55baec207f21db23f8e76f5fbcc92989168b177af9aa1f7a9e17669f"
+        "0d9f9618ea11e3168786ab507e831d09d232080ebad65cac850441035fbed6ba"
     );
     assert_eq!(
         hex::encode(
@@ -95,7 +95,7 @@ fn v3_build_params_are_byte_stable_and_bind_the_onion_bins() {
             }
             .params_hash()
         ),
-        "5e50352b5779faa906655c77560247cab8fb33b914f92c7db41db0cf94f1e759"
+        "42b34609bd6ac2d4256c2794e9153843ab92e81a113ce47645214572d606dd65"
     );
 
     let mut changed = [params; 6];

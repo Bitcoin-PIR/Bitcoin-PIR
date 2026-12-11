@@ -14,6 +14,7 @@
 //! Output:
 //!   - onion_index_bins.bin: K groups of `bins_per_table` raw bins, no header
 //!   - onion_index_bin_hashes.bin: SHA-256 of every bin, the Merkle leaves
+//!     (DB V2 only)
 //!   - onion_index_meta.bin: header with parameters for the server to load
 //!
 //! Usage:
@@ -310,8 +311,21 @@ fn onionpir_entry_size() -> usize {
     onionpir::params_info(0).entry_size as usize
 }
 
+/// Bytes of a bin that hold slots: all of it in DB V2; in DB V3 the last
+/// 256 bytes are left zero for the Merkle path `gen_4_build_merkle_onion`
+/// writes.
+fn bin_payload_size() -> usize {
+    let entry_size = onionpir_entry_size();
+    if schema_v3() {
+        pir_core::onion_merkle_v3::payload_bytes(entry_size)
+            .expect("OnionPIR entry too small for the DB V3 Merkle path")
+    } else {
+        entry_size
+    }
+}
+
 fn slots_per_bin() -> usize {
-    onionpir_entry_size() / index_slot_size()
+    bin_payload_size() / index_slot_size()
 }
 
 const FLAG_WHALE: u8 = 0x40;
@@ -575,12 +589,12 @@ fn main() {
     let onionpir_entry_size = onionpir_entry_size();
     let slots_per_bin = slots_per_bin();
     assert!(
-        slots_per_bin * index_slot_size() <= onionpir_entry_size,
-        "slots_per_bin * slot_size must fit within OnionPIR entry size ({}*{}={} > {})",
+        slots_per_bin * index_slot_size() <= bin_payload_size(),
+        "slots_per_bin * slot_size must fit within the bin payload ({}*{}={} > {})",
         slots_per_bin,
         index_slot_size(),
         slots_per_bin * index_slot_size(),
-        onionpir_entry_size,
+        bin_payload_size(),
     );
 
     println!("=== gen_3_onion: Build OnionPIR Index Database ===\n");
@@ -610,7 +624,9 @@ fn main() {
     println!("  Input index:     {}", index_file_path);
     println!("  Output bins:     {}", index_bins_file);
     println!("  Output meta:     {}", meta_file);
-    println!("  Output hashes:   {}", bin_hashes_file);
+    if !gen_args.schema_v3 {
+        println!("  Output hashes:   {}", bin_hashes_file);
+    }
     println!("  master_seed:     0x{:016x}", master_seed());
     println!("  tag_seed:        0x{:016x}", tag_seed());
     println!();
@@ -723,8 +739,10 @@ fn main() {
 
     // ── 4. Write raw bins and their hashes ──────────────────────────────
     //
-    // Every bin is `entry_size` bytes, group after group. The SHA-256 of a
-    // bin is its Merkle leaf (no domain prefix), in the same order.
+    // Every bin is `entry_size` bytes, group after group. In DB V2 the
+    // SHA-256 of a bin is its Merkle leaf (no domain prefix), in the same
+    // order. DB V3 leaves bind the bin's position and cover its payload only;
+    // `gen_4_build_merkle_onion --schema-v3` computes them from the bins.
     println!(
         "\n[4] Writing {} x {} raw bins to {}...",
         K, bins_per_table, index_bins_file
@@ -736,13 +754,14 @@ fn main() {
             16 * 1024 * 1024,
             File::create(index_bins_file).expect("create index bins file"),
         );
-        let mut hashes_w =
-            BufWriter::new(File::create(bin_hashes_file).expect("create bin hashes file"));
-        // Header: [4B K][4B bins_per_table]
-        hashes_w.write_all(&(K as u32).to_le_bytes()).unwrap();
-        hashes_w
-            .write_all(&(bins_per_table as u32).to_le_bytes())
-            .unwrap();
+        let mut hashes_w = (!gen_args.schema_v3).then(|| {
+            let mut w =
+                BufWriter::new(File::create(bin_hashes_file).expect("create bin hashes file"));
+            // Header: [4B K][4B bins_per_table]
+            w.write_all(&(K as u32).to_le_bytes()).unwrap();
+            w.write_all(&(bins_per_table as u32).to_le_bytes()).unwrap();
+            w
+        });
         for groups in cuckoo_results.chunks(GROUPS_PER_WRITE) {
             let serialized: Vec<(Vec<u8>, Vec<u8>)> = groups
                 .par_iter()
@@ -752,7 +771,9 @@ fn main() {
                     for bin in 0..bins_per_table {
                         let entry_bytes =
                             serialize_cuckoo_bin(table, bin, mmap_slice, slots_per_bin, entry_size);
-                        hashes.extend_from_slice(&pir_core::merkle::sha256(&entry_bytes));
+                        if !gen_args.schema_v3 {
+                            hashes.extend_from_slice(&pir_core::merkle::sha256(&entry_bytes));
+                        }
                         bins.extend_from_slice(&entry_bytes);
                     }
                     (bins, hashes)
@@ -760,18 +781,21 @@ fn main() {
                 .collect();
             for (bins, hashes) in &serialized {
                 bins_w.write_all(bins).unwrap();
-                hashes_w.write_all(hashes).unwrap();
+                if let Some(w) = hashes_w.as_mut() {
+                    w.write_all(hashes).unwrap();
+                }
             }
         }
         bins_w.flush().unwrap();
-        hashes_w.flush().unwrap();
+        if let Some(mut w) = hashes_w {
+            w.flush().unwrap();
+        }
     }
     let total_bins = K * bins_per_table;
     println!(
-        "  Wrote {} bins ({}) and {} bin hashes in {:.2?}",
+        "  Wrote {} bins ({}) in {:.2?}",
         total_bins,
         format_bytes((total_bins * entry_size) as u64),
-        total_bins,
         t_bins.elapsed()
     );
 

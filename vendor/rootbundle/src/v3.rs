@@ -35,7 +35,7 @@ impl BuildParamsV3 {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(100);
+        let mut out = Vec::with_capacity(102);
         put_u16(&mut out, 3);
         for n in [80u16, 32, 32, 37, 40, 1, 16, 39] {
             put_u16(&mut out, n);
@@ -43,10 +43,13 @@ impl BuildParamsV3 {
         encode_table(&mut out, 75, self.index_bins_per_table, 4, 21, true);
         encode_table(&mut out, 80, self.chunk_bins_per_table, 3, 44, false);
         put_u32(&mut out, self.onion_entry_size);
-        let slots = (self.onion_entry_size / 23) as u16;
+        // An Onion bin ends in 8 levels of binary Merkle siblings; the slots
+        // fill what is left.
+        let slots = (self.onion_entry_size.saturating_sub(8 * 32) / 23) as u16;
         // The V2 trailer order: record size, slot size, slots per bin, CHUNK
-        // groups, bucket Merkle arity, Merkle hash size, CHUNK Merkle item pad.
-        for n in [39u16, 23, slots, 80, 8, 32, 0] {
+        // groups, bucket Merkle arity, Merkle hash size; then the Onion
+        // Merkle sibling levels stored in each bin, and the Onion Merkle arity.
+        for n in [39u16, 23, slots, 80, 8, 32, 8, 2] {
             put_u16(&mut out, n);
         }
         put_u32(&mut out, self.onion_total_packed_entries);

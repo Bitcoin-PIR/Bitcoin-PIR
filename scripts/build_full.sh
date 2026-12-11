@@ -186,13 +186,15 @@ echo ""
 
 # ── Step 10: per-group Merkle for OnionPIR (INDEX + DATA) ──────────────────
 echo "[10/11] gen_4_build_merkle_onion — per-group Merkle..."
-./target/release/gen_4_build_merkle_onion --data-dir "$CHECKPOINT_DIR"
+./target/release/gen_4_build_merkle_onion --data-dir "$CHECKPOINT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # The 27B index records are an input of gen_3_onion only. The raw tables
 # (onion_packed_entries.bin, onion_index_bins.bin, merkle_onion_sib_rows_*)
 # stay: they are part of the database, as in an attested server-db/, and
-# what onion_prepare derives the server's tables from.
+# what onion_prepare derives the server's tables from. A DB V3 build has no
+# sibling rows: step 10 wrote the Merkle paths into the first two files, so
+# they are hashed and derived only from here on.
 rm -f "$CHECKPOINT_DIR/onion_index.bin" \
       "$CHECKPOINT_DIR/onion_index.bin.schema"
 

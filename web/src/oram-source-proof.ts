@@ -478,11 +478,14 @@ export function paramsHashV3ForAttestedBuildEvidence(
   for (const value of [
     39,
     23,
-    Math.floor(evidence.onionEntrySize / 23),
+    // An Onion bin ends in 8 levels of binary Merkle siblings (256 bytes);
+    // the slots fill what is left.
+    Math.floor(Math.max(evidence.onionEntrySize - 256, 0) / 23),
     80,
     8, // bucket Merkle arity, in the slot it has in V2
     32,
-    0,
+    8, // Onion Merkle sibling levels stored in each bin
+    2, // Onion Merkle arity
   ]) {
     appendU16Le(out, value);
   }
