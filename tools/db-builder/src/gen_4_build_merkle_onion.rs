@@ -444,7 +444,7 @@ fn build_v3(data_dir: &str) {
     let packed_path = format!("{}/onion_packed_entries.bin", data_dir);
     let mut packed = map_read_write(&packed_path);
     assert!(
-        !packed.is_empty() && packed.len() % entry_size == 0,
+        !packed.is_empty() && packed.len().is_multiple_of(entry_size),
         "{} is not a whole number of entries",
         packed_path
     );

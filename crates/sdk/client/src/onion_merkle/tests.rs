@@ -804,7 +804,7 @@ mod in_bin {
         bad.path[0] ^= 1;
         for leaves in [[good.clone(), bad.clone()], [bad, good]] {
             let verdicts = verify(&mut conn, &db.info, &leaves, &mut cache).await;
-            assert_eq!(verdicts[&(OnionTreeKind::Index, 1, 17)], false);
+            assert!(!verdicts[&(OnionTreeKind::Index, 1, 17)]);
         }
     }
 
