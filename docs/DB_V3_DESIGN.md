@@ -119,7 +119,7 @@ For a DB V3 database (`schema_version == 3`), OnionPIR clients:
 The CPU row counts the sibling rounds only. A DB V3 query also scans slightly larger tables; §3.4 has the measured sizes and the net effect.
 
 ### 3.4 Mainnet Trial Build (Height `976,083`)
-`DB_SCHEMA=3 scripts/build_full.sh` on the production snapshot (`txoutset_976083.dat`, `9,314,184,426 B`), with the 8-byte tag (PRNUM), Apple M2 Ultra, snapshot and output on one external volume. The build took `458 s` wall (`1,148 s` user), of which `onion_prepare` `75 s`, with a peak resident set of `19.8 GB` (mapped files included). No PBC group had two keys with one tag. The output is a development database: no evidence was minted for it.
+`DB_SCHEMA=3 scripts/build_full.sh` on the production snapshot (`txoutset_976083.dat`, `9,314,184,426 B`), with the 8-byte tag (`#542`), Apple M2 Ultra, snapshot and output on one external volume. The build took `458 s` wall (`1,148 s` user), of which `onion_prepare` `75 s`, with a peak resident set of `19.8 GB` (mapped files included). No PBC group had two keys with one tag. The output is a development database: no evidence was minted for it.
 
 | Value | DB V2 (production) | DB V3 (measured) |
 | --- | ---: | ---: |
