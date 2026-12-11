@@ -113,12 +113,12 @@ echo ""
 
 # ── Step 1: compute the grouped delta ───────────────────────────────────────
 echo "[1/5] delta_gen_0 — computing grouped delta..."
-./target/release/delta_gen_0 "$SNAPSHOT" "$BITCOIN_DIR" "$START_HEIGHT" "$END_HEIGHT" "${SCHEMA_FLAG[@]}"
+./target/release/delta_gen_0 "$SNAPSHOT" "$BITCOIN_DIR" "$START_HEIGHT" "$END_HEIGHT" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 2: pack into chunks + index ────────────────────────────────────────
 echo "[2/5] delta_gen_1 — packing into chunks + index..."
-./target/release/delta_gen_1 "$START_HEIGHT" "$END_HEIGHT" "${SCHEMA_FLAG[@]}"
+./target/release/delta_gen_1 "$START_HEIGHT" "$END_HEIGHT" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
     echo "[2/5] Preserving direct ORAM inputs..."
     mkdir -p "$ORAM_DIRECT_INPUT_DIR"
@@ -147,12 +147,12 @@ fi
 
 # ── Step 3: build INDEX cuckoo for the delta ────────────────────────────────
 echo "[3/5] build_cuckoo_generic index — building delta INDEX cuckoo..."
-./target/release/build_cuckoo_generic index "$DELTA_INDEX_FILE" "$INDEX_CUCKOO_OUT" "${ANCHOR_FLAG[@]}" "${SCHEMA_FLAG[@]}"
+./target/release/build_cuckoo_generic index "$DELTA_INDEX_FILE" "$INDEX_CUCKOO_OUT" ${ANCHOR_FLAG[@]+"${ANCHOR_FLAG[@]}"} ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 4: build CHUNK cuckoo for the delta ────────────────────────────────
 echo "[4/5] build_cuckoo_generic chunk — building delta CHUNK cuckoo..."
-./target/release/build_cuckoo_generic chunk "$DELTA_CHUNKS_FILE" "$DELTA_INDEX_FILE" "$CHUNK_CUCKOO_OUT" "${ANCHOR_FLAG[@]}" "${SCHEMA_FLAG[@]}"
+./target/release/build_cuckoo_generic chunk "$DELTA_CHUNKS_FILE" "$DELTA_INDEX_FILE" "$CHUNK_CUCKOO_OUT" ${ANCHOR_FLAG[@]+"${ANCHOR_FLAG[@]}"} ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 5: build per-bucket bin Merkle for the delta dir ───────────────────
@@ -169,10 +169,10 @@ if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
         --direct-index-hash-fns "$DIRECT_ORAM_INDEX_HASH_FNS"
         --direct-index-load-factor-ppb "$DIRECT_ORAM_INDEX_LOAD_FACTOR_PPB"
         --direct-index-seed "$DIRECT_ORAM_INDEX_SEED"
-        "${SCHEMA_FLAG[@]}"
+        ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
     )
 fi
-"$SCRIPT_DIR/build_db_manifest.sh" "$DELTA_OUT_DIR" "${manifest_direct_args[@]}"
+"$SCRIPT_DIR/build_db_manifest.sh" "$DELTA_OUT_DIR" ${manifest_direct_args[@]+"${manifest_direct_args[@]}"}
 
 echo "========================================"
 echo "Delta build complete."

@@ -76,11 +76,11 @@ INDEX and CHUNK tables have fundamentally different physical layouts in OnionPIR
 1. **INDEX (`75` independent per-group bin arrays) -> `75` per-group binary Merkle trees**:
    - INDEX must authenticate **both hits and non-membership** (proving that neither of the two deterministic cuckoo bins in the assigned PBC group contains the queried 16-byte tag, including empty or partially filled bins).
    - Every INDEX bin `(g, b)` reserves its trailing **`256 B`** (`[7424..7680)`) for the bottom $$d_{\text{in}} = 8$$ binary Merkle sibling hashes (`8 × 32 B`), leaving **`7,424 B`** (`[0..7424)`) for slots (`⌊7,424 / 23⌋ = 322` slots × `23 B = 7,406 B`, plus `18 B` zero padding in `[7406..7424)`).
-   - Compared to `⌊7,680 / 23⌋ = 333` slots/bin without in-bin paths, `index_bins_per_table` grows by only `333 / 322 - 1 = +3.42%` (at mainnet `976,083` scale: `~4,512 × 512 / 322 ≈ 7,175` bins/group, binary tree height $$\lceil \log_2(7,175) \rceil = 13$$).
+   - Compared to `⌊7,680 / 23⌋ = 333` slots/bin without in-bin paths, `index_bins_per_table` grows by only `333 / 322 - 1 = +3.42%` (measured on mainnet `976,083`: `7,173` bins/group, binary tree height $$\lceil \log_2(7,173) \rceil = 13$$). Against DB V2 the count grows by `+59.0%` (`4,512 -> 7,173`), nearly all of it from the wider slot (`15 B -> 23 B`, `512 -> 333` slots/bin); see §3.4 for what that costs.
    - **Domain-separated leaf hash (over payload slice `[0..7424)` only)**:
      $$\text{leaf}_{\text{index}}(g, b) = \text{SHA-256}(\texttt{"BPIR\_ONION\_INDEX\_V3\textbackslash0"} \parallel \text{le16}(g) \parallel \text{le32}(b) \parallel \text{bin}_{g,b}[0..7424])$$
      Hashing `[0..7424)` rather than `[0..7680)` avoids circular dependency with the sibling hashes written into `[7424..7680)` while binding the exact group and bin index.
-   - **Public INDEX tree-tops**: the tree-top of a group is its level-8 nodes, $$\lceil \text{bins} / 256 \rceil$$ hashes: `29` (`928 B`) at `~7,175` bins/group, **`69,600 B` (`69.6 KB`)** across all 75 groups (at `2×` mainnet growth to `~14,350` bins/group the tree-tops are `136.8 KB` while the in-bin suffix stays fixed at `256 B`). A client recomputes each root from the level-8 nodes.
+   - **Public INDEX tree-tops**: the tree-top of a group is its level-8 nodes, $$\lceil \text{bins} / 256 \rceil$$ hashes: `29` (`928 B`) at `7,173` bins/group, **`69,600 B` (`69.6 KB`)** across all 75 groups (at `2×` mainnet growth to `~14,350` bins/group the tree-tops are `136.8 KB` while the in-bin suffix stays fixed at `256 B`). A client recomputes each root from the level-8 nodes.
 
 2. **CHUNK (deduplicated physical entry pool shared across `80` PBC groups) -> `1` global `entry_id`-bound binary Merkle tree**:
    - **Why per-group bin trees fail for in-bin CHUNK paths**: in [`gen_2_onion.rs`](../tools/db-builder/src/gen_2_onion.rs) and `unified_server/onion.rs`, each packed physical record `entry_id ∈ [0, E)` is placed into 3 different PBC groups at 3 independent cuckoo bin indices (which would require `3 × 256 = 768 B` of distinct group sibling paths), and every empty cuckoo bin across all `80 × chunk_bins_per_table` slots aliases a single shared all-zero NTT entry (`zero_entry` at index `E`), which cannot carry `80 × chunk_bins_per_table` distinct per-bin Merkle paths.
@@ -89,17 +89,17 @@ INDEX and CHUNK tables have fundamentally different physical layouts in OnionPIR
    - **Domain-separated leaf hash binding `entry_id`**:
      $$\text{leaf}_{\text{chunk}}(e) = \text{SHA-256}(\texttt{"BPIR\_ONION\_ENTRY\_V3\textbackslash0"} \parallel \text{le32}(e) \parallel \text{entry}_e[0..7424])$$
      Binding `le32(e)` in the leaf hash prevents a malicious server from substituting another valid physical entry without consuming 4 payload bytes inside the plaintext (the client already knows target `e` from the verified INDEX slot).
-   - **Public CHUNK tree-top**: shrinking CHUNK payload from `7,680 B` to `7,424 B` (`-3.33%`) increases `total_packed_entries` on mainnet `976,083` from `407,104` to `E' ≈ 421,200` (`chunk_bins_per_table` `16,348 -> ~16,914`, tree height $$\lceil \log_2(421,200) \rceil = 19$$). Caching the level-8 subtree roots requires $$\lceil 421,200 / 256 \rceil = 1,646$$ hashes = **`52,672 B` (`~52.7 KB`)**.
+   - **Public CHUNK tree-top**: shrinking CHUNK payload from `7,680 B` to `7,424 B` (`-3.33%`) increases `total_packed_entries` on mainnet `976,083` from `407,104` to `E' = 421,405` (`+3.51%`; `chunk_bins_per_table` `16,348 -> 16,909`, tree height $$\lceil \log_2(421,405) \rceil = 19$$). Caching the level-8 subtree roots requires $$\lceil 421,405 / 256 \rceil = 1,647$$ hashes = **`52,704 B` (`~52.7 KB`)**.
 
 3. **Internal nodes, `onion_super_root`, and `onion_prepare` pipeline**:
    - An internal node is `SHA-256(left ‖ right)` (`merkle::compute_parent_n`); a node without a right-hand sibling, at the boundary of `index_bins_per_table` or `total_packed_entries`, is paired with `ZERO_HASH`. Every tree has at least 8 levels above its leaves, so a tree of 256 leaves or fewer still gives each leaf a full path, and its tree-top is its root. Leaves are told from internal nodes by their domain prefix and length. The shared implementation is `pir_core::onion_merkle_v3`, mirrored by `web/src/onion-merkle-v3.ts` against the same test vectors.
    - `onion_super_root` commits to the `75` INDEX roots followed by the `1` global CHUNK root (`76 × 32 = 2,432 B`):
      $$\text{onion\_super\_root} = \text{SHA-256}(\texttt{"BPIR\_ONION\_SUPER\_ROOT\_V3\textbackslash0"} \parallel r_{\text{idx},0} \parallel \cdots \parallel r_{\text{idx},74} \parallel r_{\text{chunk}})$$
-   - `gen_4_build_merkle_onion --schema-v3` computes the `75 + 1` binary trees from the `[0..7424)` payloads, populates `[7424..7680)` in `onion_index_bins.bin` and `onion_packed_entries.bin` in place before `MANIFEST.toml` / `root-bundle-payload.bin` hashing, and writes `merkle_onion_tree_tops.bin` (the level-8 nodes of the 76 trees, `~123 KB`) + `merkle_onion_roots.bin` + `merkle_onion_root.bin`. Neither `onion_{index,data}_bin_hashes.bin` nor `merkle_onion_sib_rows_{index,data}.bin` is emitted, and `onion_prepare` derives only `onion_shared_ntt.bin` and `onion_index_all.bin` over the full `7,680 B` (`payload || path`) plaintexts.
+   - `gen_4_build_merkle_onion --schema-v3` computes the `75 + 1` binary trees from the `[0..7424)` payloads, populates `[7424..7680)` in `onion_index_bins.bin` and `onion_packed_entries.bin` in place before `MANIFEST.toml` / `root-bundle-payload.bin` hashing, and writes `merkle_onion_tree_tops.bin` (the level-8 nodes of the 76 trees, `123,220 B` at height `976,083`) + `merkle_onion_roots.bin` + `merkle_onion_root.bin`. Neither `onion_{index,data}_bin_hashes.bin` nor `merkle_onion_sib_rows_{index,data}.bin` is emitted, and `onion_prepare` derives only `onion_shared_ntt.bin` and `onion_index_all.bin` over the full `7,680 B` (`payload || path`) plaintexts.
 
 ### 3.3 Wire Protocol & Quantitative Comparison
 For a DB V3 database (`schema_version == 3`), OnionPIR clients:
-1. Fetch `merkle_onion_tree_tops.bin` (`~123 KB`) **once** per `(server, db_id, onion_super_root)` session cache and verify that its `75 + 1` roots hash to the attested `onion_super_root`.
+1. Fetch `merkle_onion_tree_tops.bin` (`123,220 B` at height `976,083`) **once** per `(server, db_id, onion_super_root)` session cache and verify that its `75 + 1` roots hash to the attested `onion_super_root`.
 2. Execute only `REQ_ONIONPIR_INDEX_QUERY` (`0x51`, `150` FHE queries) and `REQ_ONIONPIR_CHUNK_QUERY` (`0x52`, `80` FHE queries), verifying each decrypted bin's `[0..7424)` payload against its `[7424..7680)` 8-level path up to the cached level-8 tree-top node. `0x53` and `0x55` are never sent on DB V3 databases (servers keep `0x53`/`0x55` enabled only for side-by-side DB V2 databases).
 
 | Metric (Mainnet 976,083 scale, `CONFIG_N4096_K1_COMP` `7,680 B`, 60-spk batch) | DB V2 (Sibling FHE-PIR) | Alternative `b2` (Client 52.7 MB Leaf Prefetch, Rejected) | DB V3 In-Bin Merkle (`b1`, Selected) |
@@ -109,6 +109,30 @@ For a DB V3 database (`schema_version == 3`), OnionPIR clients:
 | Cold-start Merkle metadata download | `0.23 MB` (once per connection) | `52.68 MB` (all leaf hashes, uncompressible) | **`0.12 MB` (`69.6 KB + 52.7 KB`, cached)** |
 | `pir1` sibling server CPU saved per batch | baseline (`317.9 CPU-s` total) | `-19.1 CPU-s` (`-1.74 s` wall) | **`-19.1 CPU-s` (`-1.74 s` wall) + `-460` WASM FHE ops** |
 | Derived NTT sibling tables on server | `256.42 MB` | `0` (if all clients prefetch) | **`0` (eliminated from builder & `DERIVED.toml`)** |
+
+The CPU row counts the sibling rounds only. A DB V3 INDEX query also scans a larger table; §3.4 has the measured sizes and the net effect.
+
+### 3.4 Mainnet Trial Build (Height `976,083`)
+`DB_SCHEMA=3 scripts/build_full.sh` on the production snapshot (`txoutset_976083.dat`, `9,314,184,426 B`), `main` at `07f59b3f`, Apple M2 Ultra, snapshot and output on one external volume. The build took `498 s` wall (`1,011 s` user), of which `onion_prepare` `99 s`, with a peak resident set of `28.2 GB` (mapped files included). A second run gave the same `onion_super_root`. The output is a development database: no evidence was minted for it.
+
+| Value | DB V2 (production) | DB V3 (measured) |
+| --- | ---: | ---: |
+| OnionPIR `index_bins_per_table` (75 groups) | `4,512` | `7,173` (`+59.0%`) |
+| OnionPIR `total_packed_entries` | `407,104` | `421,405` (`+3.51%`) |
+| OnionPIR `chunk_bins_per_table` (80 groups) | `16,348` | `16,909` |
+| `onion_index_bins.bin` | | `4,131,648,000 B` |
+| `onion_packed_entries.bin` | | `3,236,390,400 B` |
+| `merkle_onion_tree_tops.bin` | `229,684 B` | `123,220 B` |
+| `onion_index_all.bin` (NTT form) | `11,206,659,668 B` | `17,930,653,268 B` (`+60.0%`) |
+| `onion_shared_ntt.bin` (NTT form) | `13,340,016,640 B` | `13,808,631,808 B` (`+3.51%`) |
+| Derived tables in total | `~24.8 GB` (with `256.42 MB` of sibling tables) | `31.74 GB` |
+| DPF / Harmony `index_bins_per_table` | `577,442` (`52 B` bins) | `577,384` (`84 B` bins) |
+| DPF / Harmony `chunk_bins_per_table` | `1,085,476` | `1,085,476` |
+| Database directory / derived / intermediates | | `27.26 GB` / `31.74 GB` / `18.41 GB` |
+
+`onion_super_root = 94ea01d9ebcd819dab9bd9c852ac3a0a9c08d9cd57a94d864f45c9fcb6413096`.
+
+**Server cost of an OnionPIR batch.** An INDEX or CHUNK query costs CPU in proportion to the NTT bytes it scans. With the `pir1` calibration of the gas table (`7,500` and `16,100` CPU-ms per GB, `6,400` per sibling query), a DB V2 batch is `84,050 + 214,774 + 3 × 6,400 = 318,024` CPU-ms and a DB V3 batch `134,480 + 222,319 = 356,799` CPU-ms: **`+12.2%`**, not a saving. This is the gas model applied to the measured sizes; no DB V3 batch has been timed on `pir1`. Dropping the sibling rounds saves `19,200` CPU-ms; the larger INDEX table costs `50,430` (the 16-byte tag accounts for most of the growth, the in-bin paths for `+3.42%`). The halving of FHE queries and of wire traffic in the table above does not depend on table size and stands. The server also maps about `6.9 GB` more.
 
 ---
 
@@ -142,7 +166,7 @@ In [`crates/trust/db-attest/src/lib.rs`](../crates/trust/db-attest/src/lib.rs) a
   1. `OnionQueryLayoutV2::v3` and `BuildParamsV3` in `crates/trust/db-attest` commit to `in_bin_merkle_levels = 8`, `merkle_arity = 2`, and `322` slots/bin (`7,424 B` payload).
   2. `gen_1_onion`, `delta_gen_1_onion` and `gen_3_onion` pack `7,424 B` payloads under `--schema-v3`; `gen_4_build_merkle_onion --schema-v3` computes the `75` INDEX + `1` global CHUNK binary trees and writes the `256 B` level-0..7 sibling paths into `[7424..7680)`; `onion_prepare` derives no sibling tables for a DB V3 database, and `DERIVED.toml` lists none.
   3. `unified_server` serves a DB V3 database without sibling tables and refuses `0x53`/`0x55` on it; `pir-sdk-client` and `OnionPirWebClient` verify the in-bin paths against the cached tree-top (`0x51` + `0x52` only) whenever the database is DB V3.
-- **Not done, and needed before a production DB V3 snapshot**: no DB V3 evidence has been minted. The attested builder (outside this repository) has to adopt this `BuildParamsV3` encoding of `vendor/rootbundle` and run `gen_4_build_merkle_onion --schema-v3` before it hashes `onion_index_bins.bin` and `onion_packed_entries.bin`; the Tier-3 measured scripts (`scripts/dracut`) still build DB V2 only.
+- **Not done, and needed before a production DB V3 snapshot**: no DB V3 evidence has been minted. The attested builder (outside this repository) has this `BuildParamsV3` encoding of `vendor/rootbundle` (`attested-builder#14`) and nothing else of DB V3. It does not run `tools/db-builder`: its `dbpipeline` and `utxosnapshot` crates are an independent implementation of every stage and produce DB V2 only (20-byte `HASH160` keys, 8-byte tags, sibling rows). It needs the DB V3 form of each stage (32-byte keys and `80 B` flat records, 16-byte keyed tags, the V3 hash, seed domain and header magics, `7,424 B` Onion payloads, the in-bin Merkle of §3.2 written before `onion_index_bins.bin` and `onion_packed_entries.bin` are hashed, 32-byte Direct ORAM keys), a V3 BuildEvidence, and byte-for-byte agreement with `DB_SCHEMA=3 scripts/build_full.sh` (the files of §3.4 are a reference). The Tier-3 measured scripts (`scripts/dracut`) still build DB V2 only.
 
 ### 5.2 Four-Phase Rollout
 1. **Phase 1 — Dual-Schema Client, Server & Verifier Rollout**:

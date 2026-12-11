@@ -112,22 +112,22 @@ echo ""
 # ── Step 1: pack delta into OnionPIR entries + 27B index ───────────────────
 echo "[1/5] delta_gen_1_onion — packing delta into OnionPIR entries..."
 ./target/release/delta_gen_1_onion "$START_HEIGHT" "$END_HEIGHT" \
-    --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
+    --data-dir "$DELTA_OUT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 2: chunk cuckoo + DATA bin hashes ─────────────────────────────────
 echo "[2/5] gen_2_onion — building chunk cuckoo..."
-./target/release/gen_2_onion --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
+./target/release/gen_2_onion --data-dir "$DELTA_OUT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 3: raw INDEX bins + INDEX bin hashes ──────────────────────────────
 echo "[3/5] gen_3_onion — building INDEX bins..."
-./target/release/gen_3_onion --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
+./target/release/gen_3_onion --data-dir "$DELTA_OUT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 4: per-group Merkle trees (INDEX + DATA) ──────────────────────────
 echo "[4/5] gen_4_build_merkle_onion — building per-group Merkle trees..."
-./target/release/gen_4_build_merkle_onion --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
+./target/release/gen_4_build_merkle_onion --data-dir "$DELTA_OUT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
 echo ""
 
 # ── Step 5: NTT-form tables for the server ─────────────────────────────────
