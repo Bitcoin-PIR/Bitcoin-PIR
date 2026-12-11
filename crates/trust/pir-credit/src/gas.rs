@@ -106,6 +106,9 @@ pub struct CuckooGeometry {
 pub struct OnionGeometry {
     pub index_ntt_bytes: u64,
     pub chunk_ntt_bytes: u64,
+    /// The server answers Merkle sibling queries for this database. A DB V3
+    /// database has no sibling tables: its sibling hashes travel in the bins.
+    pub sibling_tables: bool,
 }
 
 /// Direct ORAM request shape.
@@ -250,7 +253,9 @@ impl GasTable {
                 db.onion.as_ref()?.chunk_ntt_bytes as f64 / 1e9 * c.onion_chunk_ms_per_gb
             }
             MeteredOp::OnionSiblingQuery { .. } => {
-                db.onion.as_ref()?;
+                if !db.onion.as_ref()?.sibling_tables {
+                    return None;
+                }
                 c.onion_sibling_query_ms
             }
             MeteredOp::OnionTreeTops => {
@@ -349,6 +354,7 @@ pub(crate) mod fixtures {
             onion: Some(OnionGeometry {
                 index_ntt_bytes: 12_580_000_000,
                 chunk_ntt_bytes: 15_510_000_000,
+                sibling_tables: true,
             }),
             oram: Some(OramGeometry {
                 slots_per_lookup: 1,
