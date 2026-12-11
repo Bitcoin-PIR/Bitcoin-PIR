@@ -6,18 +6,24 @@ const PARAMS: &str = "onionpir;wire=2;N=4096;test";
 /// A database directory with the five raw files and a derived directory with
 /// the four tables and their sidecar.
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    fixture_for(false)
+}
+
+/// The same for a DB V3 database when `schema_v3`: three raw files, two tables.
+fn fixture_for(schema_v3: bool) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (input_names, output_names) = file_sets(schema_v3);
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("server-db");
     let derived = default_derived_dir(&db);
     fs::create_dir_all(&db).unwrap();
     fs::create_dir_all(&derived).unwrap();
-    for name in INPUT_FILENAMES {
+    for name in input_names {
         fs::write(db.join(name), format!("raw {name}")).unwrap();
     }
-    for name in OUTPUT_FILENAMES {
+    for name in output_names {
         fs::write(derived.join(name), format!("ntt {name}")).unwrap();
     }
-    let sidecar = OnionDerived::describe(&db, &derived, PARAMS).unwrap();
+    let sidecar = OnionDerived::describe(&db, &derived, PARAMS, schema_v3).unwrap();
     fs::write(derived.join(DERIVED_FILENAME), sidecar.to_toml()).unwrap();
     (root, db, derived)
 }
@@ -36,11 +42,46 @@ fn a_fresh_directory_loads_and_round_trips() {
     let loaded = OnionDerived::load_and_check(&db, &derived, PARAMS, true).unwrap();
     assert_eq!(
         loaded,
-        OnionDerived::describe(&db, &derived, PARAMS).unwrap()
+        OnionDerived::describe(&db, &derived, PARAMS, false).unwrap()
     );
     assert_eq!(OnionDerived::parse(&loaded.to_toml()).unwrap(), loaded);
     assert_eq!(loaded.inputs.len(), INPUT_FILENAMES.len());
     assert_eq!(loaded.outputs.len(), OUTPUT_FILENAMES.len());
+    assert!(!loaded.schema_v3());
+}
+
+#[test]
+fn a_db_v3_directory_has_no_sibling_files_and_does_not_mix_with_db_v2() {
+    let (_root, db, derived) = fixture_for(true);
+    let loaded = OnionDerived::load_and_check(&db, &derived, PARAMS, true).unwrap();
+    assert!(loaded.schema_v3());
+    assert_eq!(
+        loaded.inputs.keys().collect::<Vec<_>>(),
+        [
+            INDEX_BINS_FILENAME,
+            INDEX_META_FILENAME,
+            PACKED_ENTRIES_FILENAME
+        ]
+    );
+    assert_eq!(
+        loaded.outputs.keys().collect::<Vec<_>>(),
+        [INDEX_ALL_FILENAME, SHARED_NTT_FILENAME]
+    );
+    assert_eq!(OnionDerived::parse(&loaded.to_toml()).unwrap(), loaded);
+
+    // DB V3 tables listed with DB V2 raw files, and the reverse, are refused.
+    let (_root2, db2, derived2) = fixture_for(false);
+    let v2 = OnionDerived::load_and_check(&db2, &derived2, PARAMS, false).unwrap();
+    let mut mixed = loaded.clone();
+    mixed.inputs = v2.inputs.clone();
+    assert!(OnionDerived::parse(&mixed.to_toml())
+        .unwrap_err()
+        .contains("[inputs] lists"));
+    let mut mixed = v2;
+    mixed.inputs = loaded.inputs.clone();
+    assert!(OnionDerived::parse(&mixed.to_toml())
+        .unwrap_err()
+        .contains("[inputs] lists"));
 }
 
 #[test]

@@ -63,21 +63,23 @@ struct Packer {
     entry_count: u64,
     total_padding: u64,
     total_data: u64,
-    /// Per-instance OnionPIR plaintext byte size, captured at ctor time
-    /// (matches `gen_1_onion::Packer::entry_size`).
+    /// Bytes of one packed entry that hold data (matches
+    /// `gen_1_onion::Packer::entry_size`): the whole entry in DB V2, all but
+    /// the trailing 256-byte Merkle path in DB V3.
     entry_size: usize,
 }
 
 impl Packer {
-    fn new(file: File, entry_size: usize) -> Self {
+    fn new(file: File, record_size: usize, payload_size: usize) -> Self {
+        assert!(payload_size > 0 && payload_size <= record_size);
         Packer {
             writer: BufWriter::with_capacity(1024 * 1024, file),
-            current_entry: vec![0u8; entry_size],
+            current_entry: vec![0u8; record_size],
             current_pos: 0,
             entry_count: 0,
             total_padding: 0,
             total_data: 0,
-            entry_size,
+            entry_size: payload_size,
         }
     }
 
@@ -264,6 +266,12 @@ fn main() {
     // OnionPIRv2 port (commit 5b extension): pull entry size from the
     // linked onionpir crate (3328 default post-port, was 3840 pre-port).
     let packed_entry_size = onion_entry_size();
+    let payload_size = if cli.schema_v3 {
+        pir_core::onion_merkle_v3::payload_bytes(packed_entry_size)
+            .expect("OnionPIR entry too small for the DB V3 Merkle path")
+    } else {
+        packed_entry_size
+    };
 
     println!(
         "=== delta_gen_1_onion: Pack Delta into OnionPIR {}-byte Entries ===",
@@ -279,6 +287,7 @@ fn main() {
         "  Entry size:         {} bytes (from onionpir::params_info(0))",
         packed_entry_size
     );
+    println!("  Entry payload:      {} bytes", payload_size);
     println!("  Index record size:  {} bytes", onion_index_record_size);
     println!("  Input (grouped):    {}", input_path);
     println!("  Output packed:      {}", packed_path);
@@ -310,7 +319,7 @@ fn main() {
     // ── 2. Open output files ───────────────────────────────────────────────
     println!("[2] Opening output files...");
     let packed_file = File::create(&packed_path).expect("create packed entries file");
-    let mut packer = Packer::new(packed_file, packed_entry_size);
+    let mut packer = Packer::new(packed_file, packed_entry_size, payload_size);
     let index_file = File::create(&index_path).expect("create index file");
     let mut index_writer = BufWriter::with_capacity(1024 * 1024, index_file);
     println!("  Done");
@@ -335,7 +344,7 @@ fn main() {
         }
 
         // Whale: drop entries that would span > 255 packed entries.
-        let num_blocks_if_packed = data_len.div_ceil(packed_entry_size);
+        let num_blocks_if_packed = data_len.div_ceil(payload_size);
         if num_blocks_if_packed > 255 {
             index_writer.write_all(&script_hash).unwrap();
             index_writer.write_all(&0u32.to_le_bytes()).unwrap();
@@ -357,7 +366,7 @@ fn main() {
             size_histogram[3] += 1;
         } else if data_len <= 2000 {
             size_histogram[4] += 1;
-        } else if data_len <= packed_entry_size {
+        } else if data_len <= payload_size {
             size_histogram[5] += 1;
         } else {
             size_histogram[6] += 1;

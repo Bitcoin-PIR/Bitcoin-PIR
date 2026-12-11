@@ -55,6 +55,18 @@
 //!   INDEX leaves per query (both probed cuckoo positions), regardless of
 //!   outcome (CLAUDE.md "Merkle INDEX item-count symmetry").
 //!
+//! # DB V3: siblings in the bins
+//!
+//! A DB V3 database (`in_bin_levels = 8` in its `onionpir_merkle` section)
+//! has no sibling tables. Every decrypted INDEX bin and packed CHUNK entry
+//! ends in the sibling hashes of the bottom 8 levels of a binary tree —
+//! 75 INDEX trees, one per PBC group, and one CHUNK tree over all packed
+//! entries, whose leaves bind `entry_id` — and the tree-top blob holds the
+//! level-8 nodes of the 76 trees (`pir_core::onion_merkle_v3`,
+//! docs/DB_V3_DESIGN.md §3). [`verify_onion_merkle_batch`] then sends no
+//! sibling round at all: it folds each leaf's path and compares the result
+//! with the tree-top the connection already holds.
+//!
 //! The module is only compiled under the `onion` feature flag because it
 //! creates an FHE client (`onionpir::Client`) for sibling decryption.
 
@@ -64,6 +76,7 @@ use crate::merkle_verify::SimpleRng;
 use crate::protocol::reject_error_response;
 use crate::transport::PirTransport;
 use pir_core::merkle::{compute_parent_n, sha256, Hash256, ZERO_HASH};
+use pir_core::onion_merkle_v3;
 use pir_sdk::{LeakageRecorder, PirError, PirResult, RoundKind, RoundProfile};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -182,8 +195,13 @@ pub struct OnionMerkleKindInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OnionMerkleInfo {
     /// Merkle arity (children per internal node) — `≈ entry_size / 32`,
-    /// same for every per-group tree.
+    /// same for every per-group tree; 2 for a DB V3 database.
     pub arity: usize,
+    /// Sibling levels stored in every bin: 8 for a DB V3 database, 0 for a
+    /// DB V2 database, whose leaf-level siblings are fetched by PIR. With
+    /// in-bin levels, `index.k` and `data.k` count trees (75 and 1) and
+    /// `num_pt` is 0: there is no sibling DB.
+    pub in_bin_levels: usize,
     /// The verification anchor — `SHA256` of the 155 concatenated
     /// per-group roots (MERKLE_COLOCATION_REVIEW.md §2f). Advisory callers
     /// keep the value parsed from server info, which proves only internal
@@ -218,14 +236,20 @@ impl OnionMerkleInfo {
 pub struct OnionMerkleLeaf {
     /// Which tree kind this leaf lives in.
     pub tree: OnionTreeKind,
-    /// PBC group index (`0..k`) — selects the per-group tree.
+    /// PBC group index (`0..k`) — selects the per-group tree. 0 for a DB V3
+    /// DATA leaf: there is one CHUNK tree.
     pub pbc_group: usize,
     /// Cuckoo bin index within the group = the leaf index in that group's
-    /// per-group Merkle tree.
+    /// per-group Merkle tree. For a DB V3 DATA leaf, the `entry_id`.
     pub bin: u32,
     /// `SHA256(decrypted_bin_bytes)` — the leaf hash the server committed to
-    /// (OnionPIR's no-prefix leaf hash, §2e).
+    /// (OnionPIR's no-prefix leaf hash, §2e). For DB V3, the
+    /// position-binding hash of the bin's payload
+    /// (`onion_merkle_v3::{index,entry}_leaf_hash`).
     pub hash: Hash256,
+    /// DB V3: the sibling hashes the bin carried after its payload. Empty for
+    /// DB V2.
+    pub path: Vec<u8>,
     /// Back-reference to the query this leaf belongs to, so callers can
     /// aggregate per-query verification verdicts.
     pub result_idx: usize,
@@ -311,11 +335,22 @@ pub fn parse_onionpir_merkle(json: &str) -> Option<OnionMerkleInfo> {
     let tree_tops_hash = json_hex32(section, "tree_tops_hash")?;
     let tree_tops_size = json_u64(section, "tree_tops_size")? as usize;
 
-    let index = parse_kind_info(extract_json_object(section, "index")?)?;
-    let data = parse_kind_info(extract_json_object(section, "data")?)?;
+    // Absent for DB V2. Any other in-bin geometry than DB V3's is unknown to
+    // this client: no anchor ⇒ no verification.
+    let in_bin_levels = json_u64(section, "in_bin_levels").unwrap_or(0) as usize;
+    let in_bin = in_bin_levels > 0;
+    if in_bin && (in_bin_levels != onion_merkle_v3::IN_BIN_LEVELS || arity != 2) {
+        return None;
+    }
+    let index = parse_kind_info(extract_json_object(section, "index")?, in_bin)?;
+    let data = parse_kind_info(extract_json_object(section, "data")?, in_bin)?;
+    if in_bin && data.k != 1 {
+        return None;
+    }
 
     Some(OnionMerkleInfo {
         arity,
+        in_bin_levels,
         super_root,
         tree_tops_hash,
         tree_tops_size,
@@ -324,8 +359,12 @@ pub fn parse_onionpir_merkle(json: &str) -> Option<OnionMerkleInfo> {
     })
 }
 
-fn parse_kind_info(section: &str) -> Option<OnionMerkleKindInfo> {
+fn parse_kind_info(section: &str, in_bin: bool) -> Option<OnionMerkleKindInfo> {
     let k = json_u64(section, "k")? as usize;
+    if in_bin {
+        // Trees without a sibling DB.
+        return (k > 0).then_some(OnionMerkleKindInfo { k, num_pt: 0 });
+    }
     let num_pt = json_u64(section, "num_pt")? as usize;
     if k == 0 || num_pt == 0 {
         // A degenerate / broken sibling DB — fail safe to "skip".
@@ -689,6 +728,10 @@ fn check_tree_top_anchor(
         return false;
     }
 
+    if info.in_bin_levels > 0 {
+        return check_in_bin_tree_tops(info, all_tops);
+    }
+
     // Per-tree arity must match the JSON arity (build/JSON drift guard).
     for (t, top) in all_tops.iter().enumerate() {
         if top.arity != info.arity {
@@ -785,6 +828,104 @@ async fn bound_tree_tops(
     let all_tops = Arc::new(all_tops);
     cache.0.insert(db_id, (info.clone(), all_tops.clone()));
     Ok(Some(all_tops))
+}
+
+/// The DB V3 half of [`check_tree_top_anchor`]: every tree-top is the single
+/// level-8 node list of a binary tree, and the roots computed from them —
+/// the INDEX roots, then the CHUNK root — hash to the selected `super_root`
+/// under the DB V3 domain.
+fn check_in_bin_tree_tops(info: &OnionMerkleInfo, all_tops: &[OnionTreeTopCache]) -> bool {
+    let mut roots = Vec::with_capacity(all_tops.len());
+    for (t, top) in all_tops.iter().enumerate() {
+        let root = match top.levels.as_slice() {
+            [level] if top.arity == 2 && top.cache_from_level == onion_merkle_v3::IN_BIN_LEVELS => {
+                onion_merkle_v3::root_of_top(level)
+            }
+            _ => None,
+        };
+        match root {
+            Some(root) => roots.push(root),
+            None => {
+                log::error!(
+                    "[PIR-AUDIT] OnionPIR Merkle: tree-top {} is not the level-{} \
+                     nodes of a binary tree — REJECTING ALL LEAVES",
+                    t,
+                    onion_merkle_v3::IN_BIN_LEVELS,
+                );
+                return false;
+            }
+        }
+    }
+    // `data.k == 1` (parse_onionpir_merkle), and the tree count was checked.
+    let (index_roots, chunk_root) = roots.split_at(info.index.k);
+    if chunk_root.len() != 1
+        || onion_merkle_v3::super_root(index_roots, &chunk_root[0]) != info.super_root
+    {
+        log::error!(
+            "[PIR-AUDIT] OnionPIR Merkle: DB V3 SUPER-ROOT MISMATCH over {} \
+             tree-tops — REJECTING ALL LEAVES",
+            all_tops.len(),
+        );
+        return false;
+    }
+    true
+}
+
+/// Verify DB V3 leaves against the connection's tree-tops: no sibling round.
+///
+/// A leaf verifies iff its in-bin path leads from its hash to the level-8
+/// node of its tree at `bin >> 8`. One coordinate may be probed more than
+/// once in a batch; it verifies iff every probe does.
+async fn verify_in_bin(
+    conn: &mut dyn PirTransport,
+    info: &OnionMerkleInfo,
+    leaves: &[OnionMerkleLeaf],
+    db_id: u8,
+    leakage_recorder: Option<&Arc<dyn LeakageRecorder>>,
+    tree_tops: &mut ConnectionTreeTops,
+) -> PirResult<OnionMerkleVerdicts> {
+    let all_tops = bound_tree_tops(
+        conn,
+        OnionTreeKind::Index,
+        info,
+        db_id,
+        leakage_recorder,
+        tree_tops,
+    )
+    .await?;
+    let mut verdicts: OnionMerkleVerdicts = HashMap::new();
+    for leaf in leaves {
+        let top_idx = match leaf.tree {
+            OnionTreeKind::Index => leaf.pbc_group,
+            OnionTreeKind::Data => info.index.k + leaf.pbc_group,
+        };
+        let in_kind = leaf.pbc_group < info.kind(leaf.tree).k;
+        let ok = in_kind
+            && all_tops
+                .as_ref()
+                .and_then(|tops| tops.get(top_idx))
+                .is_some_and(|top| {
+                    onion_merkle_v3::verify_path(leaf.hash, leaf.bin, &leaf.path, &top.levels[0])
+                });
+        if !ok {
+            log::warn!(
+                "[PIR-AUDIT] OnionPIR Merkle {} tree {} leaf {}: in-bin path does not \
+                 lead to the tree-top",
+                leaf.tree.name(),
+                leaf.pbc_group,
+                leaf.bin,
+            );
+        }
+        *verdicts
+            .entry((leaf.tree, leaf.pbc_group, leaf.bin))
+            .or_insert(true) &= ok;
+    }
+    log::info!(
+        "[PIR-AUDIT] OnionPIR Merkle (in-bin): {}/{} leaves verified",
+        verdicts.values().filter(|ok| **ok).count(),
+        verdicts.len(),
+    );
+    Ok(verdicts)
 }
 
 /// Fetch and bind the consolidated tree-top blob before any address query.
@@ -896,7 +1037,8 @@ fn validate_duplicate_leaf_hashes(leaves: &[OnionMerkleLeaf]) -> PirResult<()> {
 ///   coordinate appears with different hashes, the whole batch is rejected
 ///   before any verification request is sent.
 /// * `client_id`, `secret_key` — FHE state from the `OnionClient`'s
-///   `FheState`. The sibling FHE client is created from these.
+///   `FheState`. The sibling FHE client is created from these. Unused for a
+///   DB V3 database, whose leaves carry their siblings (`info.in_bin_levels`).
 /// * `db_id` — DB under verification.
 /// * `tree_tops` — the connection's tree-top cache; the blob is fetched
 ///   only when it holds none bound to `info`.
@@ -923,6 +1065,18 @@ pub async fn verify_onion_merkle_batch(
     // tree-top request. A contradictory duplicate in DATA must not allow the
     // INDEX half to run first, and vice versa.
     validate_duplicate_leaf_hashes(leaves)?;
+
+    if info.in_bin_levels > 0 {
+        return verify_in_bin(
+            conn,
+            info,
+            leaves,
+            db_id,
+            leakage_recorder.as_ref(),
+            tree_tops,
+        )
+        .await;
+    }
 
     let mut verdicts: OnionMerkleVerdicts = HashMap::new();
 

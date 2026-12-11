@@ -96,6 +96,46 @@ fn tables_are_derived_verified_and_reproducible() {
     );
 }
 
+/// A DB V3 database has its Merkle siblings in the bins: there are no sibling
+/// rows to read and no sibling tables to derive.
+#[test]
+fn a_db_v3_database_derives_no_sibling_tables() {
+    let (root, db) = raw_database(1);
+    for name in [SIB_ROWS_INDEX_FILENAME, SIB_ROWS_DATA_FILENAME] {
+        std::fs::remove_file(db.join(name)).unwrap();
+    }
+    // The DB V3 snapshot header: V3 magic, 23-byte slots, the chain anchor.
+    let mut meta = std::fs::read(db.join(INDEX_META_FILENAME)).unwrap();
+    meta[0..8].copy_from_slice(&(INDEX_META_MAGIC ^ ANCHOR_MAGIC_V3_SNAPSHOT_XOR).to_le_bytes());
+    meta[40..44].copy_from_slice(&23u32.to_le_bytes());
+    meta.extend_from_slice(&[0x5a; CHAIN_ANCHOR_BYTES]);
+    std::fs::write(db.join(INDEX_META_FILENAME), meta).unwrap();
+
+    let derived = root.path().join("derived");
+    let report = prepare(&db, &derived, true).unwrap();
+    assert_eq!(
+        (
+            report.sibling_rows_index,
+            report.sibling_rows_data,
+            report.sib_index_bytes,
+            report.sib_data_bytes
+        ),
+        (0, 0, 0, 0)
+    );
+    // The shared store and the INDEX tables only.
+    assert_eq!(report.verified_queries, 4 + 4);
+    assert!(!derived.join(SIB_INDEX_FILENAME).exists());
+    assert!(!derived.join(SIB_DATA_FILENAME).exists());
+    let sidecar =
+        OnionDerived::load_and_check(&db, &derived, &onionpir::params_id(), true).unwrap();
+    assert!(sidecar.schema_v3());
+    let index_all = std::fs::read(derived.join(INDEX_ALL_FILENAME)).unwrap();
+    assert_eq!(
+        u64_at(&index_all, 0),
+        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_V3_SNAPSHOT_XOR
+    );
+}
+
 /// A tree over a single bin has no sibling rows: its table is a header.
 #[test]
 fn a_sibling_file_without_rows_becomes_a_header() {

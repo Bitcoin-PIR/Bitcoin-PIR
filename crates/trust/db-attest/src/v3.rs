@@ -55,7 +55,7 @@ impl BuildParamsV3 {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(104);
+        let mut out = Vec::with_capacity(102);
         put_u16(&mut out, 3);
         for n in [
             self.utxo_entry_bytes,
@@ -89,7 +89,10 @@ impl BuildParamsV3 {
             // Bucket Merkle arity, in the slot it has in V2.
             8,
             self.onion.merkle_hash_bytes,
-            0,
+            // The Onion Merkle trees: sibling levels stored in each bin, and
+            // the arity.
+            self.onion.in_bin_merkle_levels,
+            self.onion.merkle_arity,
         ] {
             put_u16(&mut out, n);
         }

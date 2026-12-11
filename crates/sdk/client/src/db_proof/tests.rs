@@ -612,7 +612,9 @@ fn v3_proof_verifies_for_snapshot_and_delta() {
             verify_database_proof_v2(&db_info, &bundle, &DatabaseProofPolicy::mainnet()).unwrap();
         let layout = verified.onion_layout_v2.unwrap();
         assert_eq!(layout.index_slot_size, 23);
-        assert_eq!(layout.index_slots_per_bin, 144);
+        // 3,328-byte bins: 3,072 payload bytes hold 133 slots, 256 the path.
+        assert_eq!(layout.index_slots_per_bin, 133);
+        assert_eq!((layout.merkle_arity, layout.in_bin_merkle_levels), (2, 8));
         assert_eq!(
             (layout.index_bins_per_table, layout.chunk_bins_per_table),
             (965, 4_792)

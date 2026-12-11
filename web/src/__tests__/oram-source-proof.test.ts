@@ -110,9 +110,9 @@ describe('DB V3 build params hash', () => {
   it('matches the Rust golden and binds every Onion dimension', () => {
     const base = evidence(3_328);
     const hash = paramsHashV3ForAttestedBuildEvidence(base);
-    expect(hash).toBe('2ec5767f55baec207f21db23f8e76f5fbcc92989168b177af9aa1f7a9e17669f');
+    expect(hash).toBe('0d9f9618ea11e3168786ab507e831d09d232080ebad65cac850441035fbed6ba');
     expect(paramsHashV3ForAttestedBuildEvidence(evidence(7_680))).toBe(
-      '5e50352b5779faa906655c77560247cab8fb33b914f92c7db41db0cf94f1e759',
+      '42b34609bd6ac2d4256c2794e9153843ab92e81a113ce47645214572d606dd65',
     );
     for (const key of ['totalPackedEntries', 'indexBinsPerTable', 'chunkBinsPerTable'] as const) {
       const onionLayoutV2 = { ...base.onionLayoutV2!, [key]: base.onionLayoutV2![key] + 1 };

@@ -151,6 +151,11 @@ databases **[measured]** (§7):
 | `merkle_onion_sib_rows_{index,data}.bin` | per group, the rows of sibling hashes |
 | `merkle_onion_tree_tops.bin`, `merkle_onion_roots.bin`, `merkle_onion_root.bin` | tree-tops, per-group roots, super-root |
 
+A DB V3 database (`--schema-v3`) has neither bin hashes nor sibling rows:
+the last 256 bytes of every INDEX bin and packed entry hold its Merkle path,
+and `onion_prepare` derives the first two tables below only
+([`DB_V3_DESIGN.md`](./DB_V3_DESIGN.md) §3).
+
 **Derived tables** are the NTT form a server reads. They are a deterministic
 function of the raw tables and of the FHE parameters, clients verify every
 answer against the attested Merkle root, and an OnionPIR server is not a

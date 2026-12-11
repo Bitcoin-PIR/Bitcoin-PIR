@@ -738,3 +738,66 @@ mod onion_schema_tests {
         assert_onion_matches_db("db", &index, &chunk, &ch, &im);
     }
 }
+
+mod onion_merkle_info_tests {
+    //! What the info JSON says about a database's OnionPIR Merkle trees, and
+    //! what a sibling request gets from a database without sibling tables.
+    use super::*;
+    use crate::onion::{validate_onion_batch_query_count, OnionPirMerkleInfo};
+
+    fn info(in_bin_levels: usize) -> OnionPirMerkleInfo {
+        OnionPirMerkleInfo {
+            arity: if in_bin_levels > 0 { 2 } else { 240 },
+            in_bin_levels,
+            super_root_hex: "ab".repeat(32),
+            tree_tops: vec![1, 2, 3],
+            index_k: 75,
+            index_num_pt: if in_bin_levels > 0 { 0 } else { 19 },
+            data_k: if in_bin_levels > 0 { 1 } else { 80 },
+            data_num_pt: if in_bin_levels > 0 { 0 } else { 69 },
+        }
+    }
+
+    #[test]
+    fn a_db_v3_database_advertises_in_bin_levels_and_tree_counts() {
+        let mut json = String::new();
+        UnifiedServerData::append_onionpir_merkle_json(&mut json, "", &info(8));
+        assert!(
+            json.starts_with(r#"{"arity":2,"super_root":"abab"#),
+            "{json}"
+        );
+        assert!(
+            json.ends_with(
+                r#""tree_tops_size":3,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}}"#
+            ),
+            "{json}"
+        );
+
+        let mut json = String::new();
+        UnifiedServerData::append_onionpir_merkle_json(&mut json, "", &info(0));
+        assert!(
+            json.ends_with(
+                r#""tree_tops_size":3,"index":{"k":75,"num_pt":19},"data":{"k":80,"num_pt":69}}"#
+            ),
+            "{json}"
+        );
+        assert!(!json.contains("in_bin_levels"));
+    }
+
+    /// A DB V3 worker has no sibling servers: `0x53` / `0x55` get an error.
+    #[test]
+    fn sibling_queries_are_refused_without_sibling_tables() {
+        for level in [10u8, 11] {
+            let err = validate_onion_batch_query_count(level, 75, 75, 80, 0, 0).unwrap_err();
+            assert!(err.contains("not available"), "{err}");
+        }
+        assert_eq!(
+            validate_onion_batch_query_count(0, 150, 75, 80, 0, 0),
+            Ok("index")
+        );
+        assert_eq!(
+            validate_onion_batch_query_count(1, 80, 75, 80, 0, 0),
+            Ok("chunk")
+        );
+    }
+}

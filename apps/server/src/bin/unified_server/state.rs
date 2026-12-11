@@ -156,7 +156,9 @@ impl UnifiedServerData {
     /// Append a single `OnionPirMerkleInfo` object to `json` preceded by
     /// `prefix`. Per-group schema (Phase 3): `arity`, `super_root`, the
     /// shared 155-tree tree-top blob's hash/size, and per-kind `{k,num_pt}`
-    /// for the INDEX and DATA per-group sibling DBs.
+    /// for the INDEX and DATA per-group sibling DBs. A DB V3 database has
+    /// `in_bin_levels` instead of sibling DBs: per kind, `k` is its number
+    /// of trees.
     pub(crate) fn append_onionpir_merkle_json(
         json: &mut String,
         prefix: &str,
@@ -174,6 +176,13 @@ impl UnifiedServerData {
                 .collect::<String>(),
             om.tree_tops.len(),
         ));
+        if om.in_bin_levels > 0 {
+            json.push_str(&format!(
+                r#","in_bin_levels":{},"index":{{"k":{}}},"data":{{"k":{}}}}}"#,
+                om.in_bin_levels, om.index_k, om.data_k,
+            ));
+            return;
+        }
         json.push_str(&format!(
             r#","index":{{"k":{},"num_pt":{}}},"data":{{"k":{},"num_pt":{}}}}}"#,
             om.index_k, om.index_num_pt, om.data_k, om.data_num_pt,

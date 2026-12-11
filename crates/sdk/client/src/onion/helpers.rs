@@ -28,8 +28,26 @@ pub(super) struct IndexBinMerkle {
     pub(super) pbc_group: usize,
     /// Cuckoo bin within the group = leaf index in that group's per-group tree.
     pub(super) bin: u32,
-    /// `SHA256(decrypted_bin)` — OnionPIR's no-prefix leaf hash (§2e).
+    /// `SHA256(decrypted_bin)` — OnionPIR's no-prefix leaf hash (§2e). For a
+    /// DB V3 bin, `onion_merkle_v3::index_leaf_hash` of its payload.
     pub(super) bin_hash: Hash256,
+    /// DB V3: the Merkle path the bin carried after its payload. Empty for
+    /// DB V2.
+    pub(super) path: Vec<u8>,
+}
+
+/// Bytes of a decrypted bin of `bin_len` bytes that hold slots or packed
+/// data: all of it in DB V2, all but the trailing Merkle path in DB V3.
+#[cfg(feature = "onion")]
+pub(super) fn onion_payload_len(db_info: &DatabaseInfo, bin_len: usize) -> PirResult<usize> {
+    if db_info.schema_version() != 3 {
+        return Ok(bin_len);
+    }
+    pir_core::onion_merkle_v3::payload_bytes(bin_len).ok_or_else(|| {
+        PirError::Protocol(format!(
+            "a {bin_len}-byte Onion bin has no room for the DB V3 Merkle path"
+        ))
+    })
 }
 
 /// `num_entries` byte the OnionPIR builder writes for a whale (more than

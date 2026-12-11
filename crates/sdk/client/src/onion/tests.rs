@@ -91,6 +91,58 @@ fn proof_test_roots(height: u32) -> VerifiedDatabaseRoots {
     }
 }
 
+/// A DB V3 proof installs only over Merkle metadata that describes in-bin
+/// siblings: binary trees, 75 INDEX trees and one CHUNK tree, no sibling DB.
+#[cfg(feature = "onion")]
+#[test]
+fn db_v3_roots_install_only_over_in_bin_merkle_metadata() {
+    let mut db = proof_test_db(10_273, 20_547, 948_454);
+    db.schema = pir_sdk::DbSchema::V3;
+    let mut roots = proof_test_roots(db.height);
+    roots.onion_entry_size = 7_680;
+    roots.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2::v3(
+        1_000, 10_273, 20_547, 7_680,
+    ));
+    let merkle_json = |shape: &str| {
+        format!(
+            r#"{{"onionpir_merkle":{{"super_root":"{}","tree_tops_hash":"{}","tree_tops_size":1,{shape}}}}}"#,
+            "00".repeat(32),
+            "11".repeat(32),
+        )
+    };
+    let install = |shape: &str| {
+        let mut client = OnionClient::new("wss://mock-onion");
+        let catalog = DatabaseCatalog {
+            databases: vec![db.clone()],
+        };
+        client.catalog = Some(catalog.clone());
+        client.proof_catalog = Some(catalog);
+        client.onion_merkle = parse_onion_merkle_per_db(&merkle_json(shape));
+        assert_eq!(client.onion_merkle.len(), 1, "{shape}");
+        client
+            .install_verified_database_roots(roots.clone())
+            .map(|()| client.onion_params[&db.db_id].index_slots_per_bin)
+    };
+
+    // 7,424 payload bytes of 23-byte slots.
+    assert_eq!(
+        install(r#""arity":2,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}"#).unwrap(),
+        322
+    );
+    // The DB V2 shape for the same bins: arity-240 trees with sibling DBs.
+    for shape in [
+        r#""arity":240,"index":{"k":75,"num_pt":43},"data":{"k":80,"num_pt":86}"#,
+        r#""arity":2,"index":{"k":75,"num_pt":43},"data":{"k":1,"num_pt":86}"#,
+        r#""arity":2,"in_bin_levels":8,"index":{"k":74},"data":{"k":1}"#,
+    ] {
+        let err = install(shape).unwrap_err();
+        assert!(
+            err.to_string().contains("Merkle geometry disagrees"),
+            "{shape}: {err}"
+        );
+    }
+}
+
 fn seed_test_session_bindings(client: &mut OnionClient, db: &DatabaseInfo) {
     let catalog = DatabaseCatalog {
         databases: vec![db.clone()],

@@ -66,13 +66,26 @@ export interface QueryResult {
    * per the INDEX item-count symmetry invariant). `pbcGroup` selects
    * the per-group INDEX tree; `bin` is the leaf index within it.
    */
-  indexBinLeaves?: { hash: Uint8Array; pbcGroup: number; bin: number }[];
+  indexBinLeaves?: OnionMerkleLeaf[];
   /**
    * Each fetched DATA bin as a per-group Merkle leaf — one per real
    * chunk entry_id (so 0 for not-found / whale). `pbcGroup` selects the
    * per-group DATA tree; `bin` is the leaf index within it.
    */
-  dataBinLeaves?: { hash: Uint8Array; pbcGroup: number; bin: number }[];
+  dataBinLeaves?: OnionMerkleLeaf[];
+}
+
+/**
+ * One OnionPIR Merkle leaf. In DB V3 `hash` is the position-binding hash of
+ * the bin's payload and `path` the sibling hashes the bin carried after it;
+ * a DATA leaf then has `pbcGroup = 0` and `bin = entry_id` (one CHUNK tree
+ * over the packed entries).
+ */
+export interface OnionMerkleLeaf {
+  hash: Uint8Array;
+  pbcGroup: number;
+  bin: number;
+  path?: Uint8Array;
 }
 
 // ─── Connection state ───────────────────────────────────────────────────────

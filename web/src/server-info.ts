@@ -104,7 +104,11 @@ export interface BucketMerkleInfoJson {
  * each per-group sibling DB. Mirrors the Rust `OnionMerkleKindInfo`.
  */
 export interface OnionPirMerkleKindInfo {
+  /** Number of trees: the PBC groups in DB V2; in DB V3, 75 for INDEX and
+   * 1 for DATA. */
   k: number;
+  /** Plaintexts of each per-group sibling DB. 0 in DB V3, which has no
+   * sibling DB. */
   num_pt: number;
 }
 
@@ -120,6 +124,9 @@ export interface OnionPirMerkleKindInfo {
 export interface OnionPirMerkleInfoJson {
   /** Merkle arity (children per internal node) — same for every tree. */
   arity: number;
+  /** Sibling levels stored at the end of every bin: 8 for a DB V3 database
+   * (binary trees, no sibling DB), absent for DB V2. */
+  in_bin_levels?: number;
   /** SHA256 of the 155 concatenated per-group roots — the pinned anchor. */
   super_root: string;
   /** SHA256 of the whole 155-tree tree-top blob (belt-and-suspenders). */
@@ -209,6 +216,7 @@ export function parseServerInfoJson(jsonStr: string): ServerInfoJson {
       super_root: om.super_root ?? '',
       tree_tops_hash: om.tree_tops_hash ?? '',
       tree_tops_size: om.tree_tops_size ?? 0,
+      ...(om.in_bin_levels ? { in_bin_levels: om.in_bin_levels } : {}),
       index: parseKind(om.index ?? {}),
       data: parseKind(om.data ?? {}),
     };

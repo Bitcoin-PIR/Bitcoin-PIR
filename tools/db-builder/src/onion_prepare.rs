@@ -64,7 +64,8 @@ pub struct Report {
     pub index_bins_per_group: u32,
     pub sibling_rows_index: u32,
     pub sibling_rows_data: u32,
-    /// Bytes of the four derived tables, in `OUTPUT_FILENAMES` order.
+    /// Bytes of the four derived tables, in `OUTPUT_FILENAMES` order. A DB V3
+    /// database has no sibling rows or tables: those four fields are 0.
     pub shared_ntt_bytes: u64,
     pub index_all_bytes: u64,
     pub sib_index_bytes: u64,
@@ -268,8 +269,20 @@ struct IndexMeta {
     anchor: Vec<u8>,
 }
 
-const ANCHOR_MAGIC_SNAPSHOT_XOR: u64 = 0x0000_0001_0000_0000;
-const ANCHOR_MAGIC_DELTA_XOR: u64 = 0x0000_0002_0000_0000;
+impl IndexMeta {
+    /// A DB V3 database: Merkle siblings in the bins, no sibling tables.
+    fn schema_v3(&self) -> bool {
+        matches!(
+            self.magic_xor,
+            ANCHOR_MAGIC_V3_SNAPSHOT_XOR | ANCHOR_MAGIC_V3_DELTA_XOR
+        )
+    }
+}
+
+use pir_core::cuckoo::{
+    ANCHOR_MAGIC_DELTA_XOR, ANCHOR_MAGIC_SNAPSHOT_XOR, ANCHOR_MAGIC_V3_DELTA_XOR,
+    ANCHOR_MAGIC_V3_SNAPSHOT_XOR,
+};
 const CHAIN_ANCHOR_BYTES: usize = 36;
 const DELTA_ANCHOR_BYTES: usize = 72;
 
@@ -282,8 +295,8 @@ fn read_index_meta(path: &Path) -> Result<IndexMeta, String> {
     let magic_xor = magic ^ INDEX_META_MAGIC;
     let expected_anchor_len = match magic_xor {
         0 => 0,
-        ANCHOR_MAGIC_SNAPSHOT_XOR => CHAIN_ANCHOR_BYTES,
-        ANCHOR_MAGIC_DELTA_XOR => DELTA_ANCHOR_BYTES,
+        ANCHOR_MAGIC_SNAPSHOT_XOR | ANCHOR_MAGIC_V3_SNAPSHOT_XOR => CHAIN_ANCHOR_BYTES,
+        ANCHOR_MAGIC_DELTA_XOR | ANCHOR_MAGIC_V3_DELTA_XOR => DELTA_ANCHOR_BYTES,
         _ => {
             return Err(format!(
                 "{} has unknown magic 0x{magic:016x}",
@@ -528,10 +541,15 @@ fn verify(db_dir: &Path, derived_dir: &Path, entry_size: usize) -> Result<usize,
             meta.bins,
         )?;
     }
-    for (rows_name, db_name) in [
-        (SIB_ROWS_INDEX_FILENAME, SIB_INDEX_FILENAME),
-        (SIB_ROWS_DATA_FILENAME, SIB_DATA_FILENAME),
-    ] {
+    let sibling_tables: &[(&str, &str)] = if meta.schema_v3() {
+        &[]
+    } else {
+        &[
+            (SIB_ROWS_INDEX_FILENAME, SIB_INDEX_FILENAME),
+            (SIB_ROWS_DATA_FILENAME, SIB_DATA_FILENAME),
+        ]
+    };
+    for &(rows_name, db_name) in sibling_tables {
         let rows_file = map_read(&db_dir.join(rows_name))?;
         let db_file = map_read(&derived_dir.join(db_name))?;
         let (k, rows) = (
@@ -598,22 +616,24 @@ pub fn prepare(db_dir: &Path, derived_dir: &Path, verify_queries: bool) -> Resul
     )?;
     step(INDEX_ALL_FILENAME, started, index_all_bytes);
 
-    let started = Instant::now();
-    let (sibling_rows_index, sib_index_bytes) = prepare_sibling_db(
-        &db_dir.join(SIB_ROWS_INDEX_FILENAME),
-        &derived_dir.join(SIB_INDEX_FILENAME),
-        true,
-        entry_size,
-    )?;
-    step(SIB_INDEX_FILENAME, started, sib_index_bytes);
-    let started = Instant::now();
-    let (sibling_rows_data, sib_data_bytes) = prepare_sibling_db(
-        &db_dir.join(SIB_ROWS_DATA_FILENAME),
-        &derived_dir.join(SIB_DATA_FILENAME),
-        false,
-        entry_size,
-    )?;
-    step(SIB_DATA_FILENAME, started, sib_data_bytes);
+    // A DB V3 database carries its Merkle siblings in the bins derived above.
+    let mut siblings = [(0u32, 0u64); 2];
+    if !meta.schema_v3() {
+        for (slot, rows_name, db_name, index) in [
+            (0, SIB_ROWS_INDEX_FILENAME, SIB_INDEX_FILENAME, true),
+            (1, SIB_ROWS_DATA_FILENAME, SIB_DATA_FILENAME, false),
+        ] {
+            let started = Instant::now();
+            siblings[slot] = prepare_sibling_db(
+                &db_dir.join(rows_name),
+                &derived_dir.join(db_name),
+                index,
+                entry_size,
+            )?;
+            step(db_name, started, siblings[slot].1);
+        }
+    }
+    let [(sibling_rows_index, sib_index_bytes), (sibling_rows_data, sib_data_bytes)] = siblings;
 
     let verified_queries = if verify_queries {
         let started = Instant::now();
@@ -628,7 +648,12 @@ pub fn prepare(db_dir: &Path, derived_dir: &Path, verify_queries: bool) -> Resul
     };
 
     let started = Instant::now();
-    let sidecar = OnionDerived::describe(db_dir, derived_dir, &onionpir::params_id())?;
+    let sidecar = OnionDerived::describe(
+        db_dir,
+        derived_dir,
+        &onionpir::params_id(),
+        meta.schema_v3(),
+    )?;
     let tmp_sidecar = derived_dir.join(format!(".{DERIVED_FILENAME}.tmp"));
     let final_sidecar = derived_dir.join(DERIVED_FILENAME);
     {

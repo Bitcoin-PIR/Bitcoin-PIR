@@ -70,7 +70,18 @@ pub struct OnionQueryLayoutV2 {
     pub chunk_k: u16,
     pub merkle_arity: u16,
     pub merkle_hash_bytes: u16,
+    /// Levels of Merkle siblings stored at the end of every bin: 8 in DB V3,
+    /// where they take the last 256 bytes; 0 in DB V2, whose siblings are
+    /// fetched from the arity-`merkle_arity` sibling tables.
+    pub in_bin_merkle_levels: u16,
 }
+
+/// Bytes of an Onion bin left for slots or packed UTXO data in DB V3.
+pub const fn onion_v3_payload_bytes(entry_size: u32) -> u32 {
+    entry_size.saturating_sub(ONION_V3_IN_BIN_MERKLE_LEVELS as u32 * 32)
+}
+
+pub const ONION_V3_IN_BIN_MERKLE_LEVELS: u16 = 8;
 
 impl OnionQueryLayoutV2 {
     pub fn current(
@@ -90,9 +101,12 @@ impl OnionQueryLayoutV2 {
             chunk_k: 80,
             merkle_arity: (entry_size / 32) as u16,
             merkle_hash_bytes: 32,
+            in_bin_merkle_levels: 0,
         }
     }
 
+    /// DB V3: 23-byte slots in the bin's payload and binary Merkle trees
+    /// whose bottom 8 levels of siblings are stored in the bin.
     pub fn v3(
         total_packed_entries: u32,
         index_bins_per_table: u32,
@@ -104,13 +118,20 @@ impl OnionQueryLayoutV2 {
             index_bins_per_table,
             chunk_bins_per_table,
             entry_size,
-            index_slots_per_bin: (entry_size / 23) as u16,
+            index_slots_per_bin: (onion_v3_payload_bytes(entry_size) / 23) as u16,
             index_slot_size: 23,
             index_k: 75,
             chunk_k: 80,
-            merkle_arity: (entry_size / 32) as u16,
+            merkle_arity: 2,
             merkle_hash_bytes: 32,
+            in_bin_merkle_levels: ONION_V3_IN_BIN_MERKLE_LEVELS,
         }
+    }
+
+    /// Bytes of a bin that hold slots (INDEX) or packed UTXO data (CHUNK).
+    pub fn payload_bytes(&self) -> u32 {
+        self.entry_size
+            .saturating_sub(self.in_bin_merkle_levels as u32 * self.merkle_hash_bytes as u32)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -124,18 +145,34 @@ impl OnionQueryLayoutV2 {
         if self.index_k != 75 || self.chunk_k != 80 {
             return Err(DbAttestError::Malformed("unexpected Onion K"));
         }
-        if !matches!(self.index_slot_size, 15 | 23)
-            || self.index_slots_per_bin as u32 * self.index_slot_size as u32 > self.entry_size
-            || self.index_slots_per_bin as u32 != self.entry_size / self.index_slot_size as u32
+        // The slot size selects the schema: DB V3 bins end in their Merkle
+        // path, DB V2 bins are all slots and their trees have one sibling row
+        // per bin.
+        let merkle_ok = match self.index_slot_size {
+            15 => {
+                self.in_bin_merkle_levels == 0
+                    && self.merkle_arity as u32 * self.merkle_hash_bytes as u32 == self.entry_size
+            }
+            23 => {
+                self.in_bin_merkle_levels == ONION_V3_IN_BIN_MERKLE_LEVELS && self.merkle_arity == 2
+            }
+            _ => {
+                return Err(DbAttestError::Malformed(
+                    "invalid Onion index slot geometry",
+                ))
+            }
+        };
+        if self.merkle_hash_bytes != 32 || !merkle_ok {
+            return Err(DbAttestError::Malformed("invalid Onion Merkle geometry"));
+        }
+        let payload = self.payload_bytes();
+        if payload == 0
+            || self.index_slots_per_bin == 0
+            || self.index_slots_per_bin as u32 != payload / self.index_slot_size as u32
         {
             return Err(DbAttestError::Malformed(
                 "invalid Onion index slot geometry",
             ));
-        }
-        if self.merkle_hash_bytes != 32
-            || self.merkle_arity as u32 * self.merkle_hash_bytes as u32 != self.entry_size
-        {
-            return Err(DbAttestError::Malformed("invalid Onion Merkle geometry"));
         }
         Ok(())
     }

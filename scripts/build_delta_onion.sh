@@ -32,6 +32,8 @@
 #   onion_index_meta.bin
 #   onion_index_bin_hashes.bin
 #   merkle_onion_sib_rows_{index,data}.bin — raw Merkle sibling rows
+#   (DB_SCHEMA=3 writes neither the bin hashes nor the sibling rows: the
+#   Merkle paths are in onion_packed_entries.bin and onion_index_bins.bin)
 #   merkle_onion_tree_tops.bin
 #   merkle_onion_roots.bin
 #   merkle_onion_root.bin
@@ -125,7 +127,7 @@ echo ""
 
 # ── Step 4: per-group Merkle trees (INDEX + DATA) ──────────────────────────
 echo "[4/5] gen_4_build_merkle_onion — building per-group Merkle trees..."
-./target/release/gen_4_build_merkle_onion --data-dir "$DELTA_OUT_DIR"
+./target/release/gen_4_build_merkle_onion --data-dir "$DELTA_OUT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 5: NTT-form tables for the server ─────────────────────────────────

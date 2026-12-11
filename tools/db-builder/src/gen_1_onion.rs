@@ -143,22 +143,25 @@ struct Packer {
     entry_count: u64,
     total_padding: u64,
     total_data: u64,
-    /// Byte size of one packed entry. Equals `onionpir::params_info(0).entry_size`
-    /// at the time the `Packer` was constructed. Captured per-instance so
-    /// the OnionPIR linker step doesn't have to run on every `pack` call.
+    /// Bytes of one packed entry that hold UTXO data. The whole entry in DB
+    /// V2; in DB V3 the entry's last 256 bytes are left zero here for the
+    /// Merkle path `gen_4_build_merkle_onion` writes.
     entry_size: usize,
 }
 
 impl Packer {
-    fn new(file: File, entry_size: usize) -> Self {
+    /// `record_size` is the size of an entry on disk (one OnionPIR
+    /// plaintext), `payload_size` the part of it that data is packed into.
+    fn new(file: File, record_size: usize, payload_size: usize) -> Self {
+        assert!(payload_size > 0 && payload_size <= record_size);
         Packer {
             writer: BufWriter::with_capacity(1024 * 1024, file),
-            current_entry: vec![0u8; entry_size],
+            current_entry: vec![0u8; record_size],
             current_pos: 0,
             entry_count: 0,
             total_padding: 0,
             total_data: 0,
-            entry_size,
+            entry_size: payload_size,
         }
     }
 
@@ -288,6 +291,12 @@ fn main() {
     println!();
 
     let (num_partitions, data_dir, schema_v3) = parse_cli();
+    let payload_size = if schema_v3 {
+        pir_core::onion_merkle_v3::payload_bytes(packed_entry_size)
+            .expect("OnionPIR entry too small for the DB V3 Merkle path")
+    } else {
+        packed_entry_size
+    };
     let entry_size_raw = if schema_v3 { 80 } else { 68 };
     let script_hash_size = if schema_v3 { 32 } else { 20 };
     let onion_index_record_size = script_hash_size + 7;
@@ -301,6 +310,7 @@ fn main() {
         "  OnionPIR entry size: {} bytes (from onionpir::params_info(0))",
         packed_entry_size
     );
+    println!("  Entry payload:       {} bytes", payload_size);
     println!("  Index entry size:    {} bytes", onion_index_record_size);
     println!("  Partitions:          {}", num_partitions);
     println!("  Dust threshold:      {} sats", DUST_THRESHOLD);
@@ -330,7 +340,7 @@ fn main() {
     // ── 2. Open output files ───────────────────────────────────────────
     println!("[2] Opening output files...");
     let packed_file = File::create(&packed_path).expect("create packed entries file");
-    let mut packer = Packer::new(packed_file, packed_entry_size);
+    let mut packer = Packer::new(packed_file, packed_entry_size, payload_size);
     let index_file = File::create(&onion_index_path).expect("create index file");
     let mut index_writer = BufWriter::with_capacity(1024 * 1024, index_file);
     println!("  Done");
@@ -466,7 +476,7 @@ fn main() {
                 size_histogram[3] += 1;
             } else if data_len <= 2000 {
                 size_histogram[4] += 1;
-            } else if data_len <= packed_entry_size {
+            } else if data_len <= payload_size {
                 size_histogram[5] += 1;
             } else {
                 size_histogram[6] += 1;
@@ -603,7 +613,7 @@ fn main() {
     if packer.entry_count > u32::MAX as u64 {
         println!("WARNING: entry_count {} overflows u32!", packer.entry_count);
     }
-    if max_serialized_len > 255 * packed_entry_size {
+    if max_serialized_len > 255 * payload_size {
         println!(
             "WARNING: max serialized length {} exceeds u8 num_entries capacity!",
             max_serialized_len

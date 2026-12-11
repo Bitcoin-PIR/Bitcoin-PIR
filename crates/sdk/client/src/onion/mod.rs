@@ -165,14 +165,16 @@ use pir_core::merkle::Hash256;
 #[cfg(feature = "onion")]
 use std::collections::{HashMap, HashSet};
 
-/// `query_chunk_level` output: decrypted chunk bytes and the DATA Merkle leaf
-/// `(hash, group, bin)` per entry id, plus each query's owned entry ids.
+/// DATA Merkle leaf of one fetched entry: `(hash, group, bin, path)`. For a
+/// DB V3 database the leaf is `(entry leaf hash, 0, entry_id, in-bin path)`:
+/// one CHUNK tree over the packed entries.
 #[cfg(feature = "onion")]
-type ChunkLevelOutput = (
-    HashMap<u32, Vec<u8>>,
-    HashMap<u32, (Hash256, usize, u32)>,
-    Vec<Vec<u32>>,
-);
+type DataLeaf = (Hash256, usize, u32, Vec<u8>);
+
+/// `query_chunk_level` output: decrypted chunk payloads and the DATA Merkle
+/// leaf per entry id, plus each query's owned entry ids.
+#[cfg(feature = "onion")]
+type ChunkLevelOutput = (HashMap<u32, Vec<u8>>, HashMap<u32, DataLeaf>, Vec<Vec<u32>>);
 
 // ─── Protocol wire codes ────────────────────────────────────────────────────
 
@@ -601,13 +603,24 @@ impl OnionClient {
                         "db_id {db_id} has no OnionPIR Merkle metadata"
                     ))
                 })?;
-                let expected_index_rows =
-                    (layout.index_bins_per_table as usize).div_ceil(layout.merkle_arity as usize);
-                let expected_chunk_rows =
-                    (layout.chunk_bins_per_table as usize).div_ceil(layout.merkle_arity as usize);
+                // DB V3: one tree per INDEX group and one CHUNK tree, siblings
+                // in the bins, no sibling DB. DB V2: one tree and one sibling
+                // DB per group of either kind.
+                let in_bin = layout.in_bin_merkle_levels > 0;
+                let (data_trees, expected_index_rows, expected_chunk_rows) = if in_bin {
+                    (1, 0, 0)
+                } else {
+                    let arity = layout.merkle_arity as usize;
+                    (
+                        layout.chunk_k as usize,
+                        (layout.index_bins_per_table as usize).div_ceil(arity),
+                        (layout.chunk_bins_per_table as usize).div_ceil(arity),
+                    )
+                };
                 if merkle.arity != layout.merkle_arity as usize
+                    || merkle.in_bin_levels != layout.in_bin_merkle_levels as usize
                     || merkle.index.k != layout.index_k as usize
-                    || merkle.data.k != layout.chunk_k as usize
+                    || merkle.data.k != data_trees
                     || merkle.index.num_pt != expected_index_rows
                     || merkle.data.num_pt != expected_chunk_rows
                 {
@@ -1272,7 +1285,7 @@ impl OnionClient {
         results: &mut [Option<QueryResult>],
         index_traces: &[IndexBinMerkle],
         _index_results: &[Option<IndexResult>],
-        data_merkle: &HashMap<u32, (Hash256, usize, u32)>,
+        data_merkle: &HashMap<u32, DataLeaf>,
         chunk_owned_per_query: &[Vec<u32>],
         db_info: &DatabaseInfo,
     ) -> PirResult<()> {
@@ -1294,6 +1307,7 @@ impl OnionClient {
                 pbc_group: it.pbc_group,
                 bin: it.bin,
                 hash: it.bin_hash,
+                path: it.path.clone(),
                 result_idx: it.sh_idx,
             });
         }
@@ -1315,7 +1329,7 @@ impl OnionClient {
             }
         }
 
-        for (eid, &(hash, pbc_group, bin)) in data_merkle {
+        for (eid, (hash, pbc_group, bin, path)) in data_merkle {
             let owners = match entry_id_to_result.get(eid) {
                 Some(o) => o,
                 None => continue, // entry fetched but no owning query — shouldn't happen
@@ -1323,9 +1337,10 @@ impl OnionClient {
             for &owner in owners {
                 leaves.push(OnionMerkleLeaf {
                     tree: OnionTreeKind::Data,
-                    pbc_group,
-                    bin,
-                    hash,
+                    pbc_group: *pbc_group,
+                    bin: *bin,
+                    hash: *hash,
+                    path: path.clone(),
                     result_idx: owner,
                 });
             }

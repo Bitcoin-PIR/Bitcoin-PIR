@@ -21,6 +21,8 @@
 //!
 //! `--schema-v3` builds for DB V3: the CHUNK cuckoo seed comes from the
 //! `seed/v2` domain and the header carries the V3 magic. Requires an anchor.
+//! No bin hashes are written: the DB V3 CHUNK Merkle tree is over the packed
+//! entries, and `gen_4_build_merkle_onion --schema-v3` hashes them itself.
 
 use build::onion_schema;
 use memmap2::Mmap;
@@ -372,7 +374,9 @@ fn main() {
     println!("Paths:");
     println!("  Input packed:    {}", packed_file_path);
     println!("  Output cuckoo:   {}", cuckoo_file);
-    println!("  Output hashes:   {}", bin_hashes_file);
+    if !paths.schema_v3 {
+        println!("  Output hashes:   {}", bin_hashes_file);
+    }
     println!("  CHUNK master_seed: 0x{:016x}", chunk_master_seed());
     println!();
 
@@ -531,9 +535,11 @@ fn main() {
     );
 
     // ── 7. Compute and write DATA bin hashes (for per-bin Merkle) ──────
-    println!("\n[7] Computing DATA bin hashes for per-bin Merkle...");
-    let t_hash = Instant::now();
-    {
+    if paths.schema_v3 {
+        println!("\n[7] DB V3: no DATA bin hashes (the Merkle tree is over the packed entries)");
+    } else {
+        println!("\n[7] Computing DATA bin hashes for per-bin Merkle...");
+        let t_hash = Instant::now();
         // OnionPIRv2 port (commit 5b): zero_entry is `packed_entry_size`
         // bytes (was a fixed `[u8; 3840]` array pre-port).
         let zero_entry = vec![0u8; packed_entry_size];
