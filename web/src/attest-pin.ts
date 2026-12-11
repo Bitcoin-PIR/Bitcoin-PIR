@@ -179,6 +179,7 @@ export const PIR2_TIER3_PIN: ServerAttestPin = {
     '893717b5ec01d8c62b8b341a2e2cced7c5ec689c777d5160799025e7aee113f1aaae83177672aef9cdc2ef26baefddcc',
   binarySha256Hex:
     '587c86bce164ba67f7b109a151fc3ea4fd3532e98ccd0cab7644f4f12076e926',
+  requireHybridChannel: true,
   description: 'weikeng2.bitcoinpir.org (VPSBG server 26939, AMD Milan SEV-SNP, base 976083: Direct ORAM only, best-effort free)',
 };
 
@@ -201,6 +202,7 @@ export const PIR2_MACBOOK_PIN: ServerAttestPin = {
   // harmony=best-effort:2 (unchanged).
   binarySha256Hex:
     '9db379f1812152ffcd85366b21f138ee19a3a66708b9f0215d958fc266022f96',
+  requireHybridChannel: true,
   description: 'bitcoin-pir-weikeng-laptop.chenweikeng.com (MacBook, no TEE: DPF server 1 + HarmonyPIR query, DPF and HarmonyPIR best-effort free; operator API keys)',
 };
 
@@ -220,6 +222,7 @@ export const PIR1_PIN: ServerAttestPin = {
   // gas calibration), `--locked --release` + strip --strip-debug, rustc 1.94.1.
   binarySha256Hex:
     '2775380c0f9e337f03a561a7401c65beba930defc1e0c7f12c35605572e678f4',
+  requireHybridChannel: true,
   description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server 38d2e098 + Intel HEXL 1.2.6: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
 };
 
