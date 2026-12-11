@@ -251,6 +251,9 @@ pub fn classify_payload(variant: u8, body: &[u8]) -> Option<(MeteredOp, u8)> {
 /// follow-up refused. Sized from the checkpoint-948454 corpora
 /// (docs/CREDITS.md "Measurements") with headroom; a connection replaces
 /// them with what it observed once a response of the same kind arrived.
+/// The OnionPIR query estimates are exact sizes rounded up: every answer is
+/// 24,576 bytes plus 4 of framing, 150 per INDEX frame, 80 per CHUNK frame
+/// and 75 or 80 per sibling frame.
 pub fn expected_response_bytes(op: MeteredOp) -> u64 {
     const KB: u64 = 1024;
     const MB: u64 = 1024 * 1024;
@@ -260,9 +263,9 @@ pub fn expected_response_bytes(op: MeteredOp) -> u64 {
         MeteredOp::DpfSiblingPass { .. } => 32 * KB,
         MeteredOp::TreeTops => 12 * MB,
         MeteredOp::OnionRegisterKeys => KB,
-        MeteredOp::OnionIndexQuery => 2 * MB,
-        MeteredOp::OnionChunkQuery => MB,
-        MeteredOp::OnionSiblingQuery { .. } => MB,
+        MeteredOp::OnionIndexQuery => 4 * MB,
+        MeteredOp::OnionChunkQuery => 2 * MB,
+        MeteredOp::OnionSiblingQuery { .. } => 2 * MB,
         MeteredOp::OnionTreeTops => 2 * MB,
         MeteredOp::HarmonyPoolEntry => 20 * MB,
         MeteredOp::HarmonyContinuation => 16 * MB,

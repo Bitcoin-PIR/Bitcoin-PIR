@@ -8,11 +8,13 @@
 #   3. build_cuckoo_generic index  — build INDEX cuckoo (DPF/HarmonyPIR)
 #   4. build_cuckoo_generic chunk  — build CHUNK cuckoo (DPF/HarmonyPIR)
 #   5. gen_4_build_merkle_bucket   — per-bucket bin Merkle for INDEX + CHUNK
-#   6. gen_1_onion                 — pack UTXOs into 3840B OnionPIR entries
+#   6. gen_1_onion                 — pack UTXOs into OnionPIR entries
 #   7. (move onion_packed_entries.bin + onion_index.bin into checkpoint dir)
-#   8. gen_2_onion --data-dir      — NTT store + chunk cuckoo + DATA bin hashes
-#   9. gen_3_onion --data-dir      — per-group INDEX PIR DBs, consolidated to onion_index_all.bin
-#  10. gen_4_build_merkle_onion    — per-bin Merkle for OnionPIR (INDEX + DATA)
+#   8. gen_2_onion --data-dir      — chunk cuckoo + DATA bin hashes
+#   9. gen_3_onion --data-dir      — raw INDEX bins + INDEX bin hashes
+#  10. gen_4_build_merkle_onion    — per-group Merkle for OnionPIR (INDEX + DATA)
+#  11. onion_prepare               — NTT-form OnionPIR tables for the server, derived
+#                                    from the raw tables into <checkpoint>.onion-derived
 #
 # Usage:
 #   ./scripts/build_full.sh <dumptxoutset_file> <height>
@@ -22,7 +24,8 @@
 #
 # Layout:
 #   /Volumes/Bitcoin/data/intermediate/full_<H>/   — raw UTXO + chunks + index (large; safe to delete after build)
-#   /Volumes/Bitcoin/data/checkpoints/<H>/         — final artifacts the server consumes (~40 GB)
+#   /Volumes/Bitcoin/data/checkpoints/<H>/         — final artifacts the server consumes
+#   /Volumes/Bitcoin/data/checkpoints/<H>.onion-derived/ — NTT-form OnionPIR tables (~25 GB)
 #
 # Optional ORAM direct-input preservation:
 #   KEEP_ORAM_DIRECT_INPUTS=1 copies the direct INDEX+CHUNK source tables into
@@ -103,11 +106,12 @@ cargo build --release -p build \
     --bin gen_1_onion \
     --bin gen_2_onion \
     --bin gen_3_onion \
-    --bin gen_4_build_merkle_onion
+    --bin gen_4_build_merkle_onion \
+    --bin onion_prepare
 echo ""
 
 # ── Step 1: extract flat UTXO set ───────────────────────────────────────────
-echo "[1/10] gen_0_extract_utxo_set — reading dumptxoutset..."
+echo "[1/11] gen_0_extract_utxo_set — reading dumptxoutset..."
 ./target/release/gen_0_extract_utxo_set "$SNAPSHOT" \
     --data-dir "$INTERMEDIATE_DIR" \
     --anchor-height "$HEIGHT" "${SCHEMA_FLAG[@]}"
@@ -118,10 +122,10 @@ cp -f "$INTERMEDIATE_DIR/chain_anchor.bin" "$CHECKPOINT_DIR/chain_anchor.bin"
 echo ""
 
 # ── Step 2: pack into 80B chunks + 25B index ────────────────────────────────
-echo "[2/10] gen_1_build_utxo_chunks — packing into chunks + index..."
+echo "[2/11] gen_1_build_utxo_chunks — packing into chunks + index..."
 ./target/release/gen_1_build_utxo_chunks --data-dir "$INTERMEDIATE_DIR" "${SCHEMA_FLAG[@]}"
 if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
-    echo "[2/10] Preserving direct ORAM inputs..."
+    echo "[2/11] Preserving direct ORAM inputs..."
     mkdir -p "$ORAM_DIRECT_INPUT_DIR"
     cp -f "$INDEX_INPUT" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin"
     cp -f "$CHUNKS_INPUT" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_nodust.bin"
@@ -138,29 +142,29 @@ fi
 echo ""
 
 # ── Step 3: INDEX cuckoo (DPF/HarmonyPIR) ───────────────────────────────────
-echo "[3/10] build_cuckoo_generic index — building INDEX cuckoo..."
+echo "[3/11] build_cuckoo_generic index — building INDEX cuckoo..."
 ./target/release/build_cuckoo_generic index "$INDEX_INPUT" "$INDEX_CUCKOO_OUT" \
     --anchor "$INTERMEDIATE_DIR/chain_anchor.bin" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 4: CHUNK cuckoo (DPF/HarmonyPIR) ───────────────────────────────────
-echo "[4/10] build_cuckoo_generic chunk — building CHUNK cuckoo..."
+echo "[4/11] build_cuckoo_generic chunk — building CHUNK cuckoo..."
 ./target/release/build_cuckoo_generic chunk "$CHUNKS_INPUT" "$INDEX_INPUT" "$CHUNK_CUCKOO_OUT" \
     --anchor "$INTERMEDIATE_DIR/chain_anchor.bin" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 5: per-bucket bin Merkle for DPF/Harmony ──────────────────────────
-echo "[5/10] gen_4_build_merkle_bucket — per-bucket bin Merkle..."
+echo "[5/11] gen_4_build_merkle_bucket — per-bucket bin Merkle..."
 ./target/release/gen_4_build_merkle_bucket --data-dir "$CHECKPOINT_DIR"
 echo ""
 
-# ── Step 6: pack UTXOs into 3840B OnionPIR entries ─────────────────────────
-echo "[6/10] gen_1_onion — packing into OnionPIR 3840B entries..."
+# ── Step 6: pack UTXOs into OnionPIR entries ───────────────────────────────
+echo "[6/11] gen_1_onion — packing into OnionPIR entries..."
 ./target/release/gen_1_onion --data-dir "$INTERMEDIATE_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
 # ── Step 7: stage onion_packed_entries.bin + onion_index.bin into checkpoint dir ──
-echo "[7/10] Staging OnionPIR inputs into checkpoint dir..."
+echo "[7/11] Staging OnionPIR inputs into checkpoint dir..."
 mv -f "$INTERMEDIATE_DIR/onion_packed_entries.bin" "$CHECKPOINT_DIR/onion_packed_entries.bin"
 mv -f "$INTERMEDIATE_DIR/onion_index.bin"          "$CHECKPOINT_DIR/onion_index.bin"
 # The DB V3 schema marker travels with the records it describes.
@@ -170,27 +174,26 @@ if [[ -f "$INTERMEDIATE_DIR/onion_index.bin.schema" ]]; then
 fi
 echo ""
 
-# ── Step 8: NTT store + chunk cuckoo + DATA bin hashes ─────────────────────
-echo "[8/10] gen_2_onion — NTT store + chunk cuckoo..."
+# ── Step 8: chunk cuckoo + DATA bin hashes ─────────────────────────────────
+echo "[8/11] gen_2_onion — chunk cuckoo..."
 ./target/release/gen_2_onion --data-dir "$CHECKPOINT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
-# ── Step 9: per-group index PIR databases + INDEX bin hashes ───────────────
-echo "[9/10] gen_3_onion — per-group index PIR databases..."
+# ── Step 9: raw INDEX bins + INDEX bin hashes ──────────────────────────────
+echo "[9/11] gen_3_onion — INDEX bins..."
 ./target/release/gen_3_onion --data-dir "$CHECKPOINT_DIR" "${SCHEMA_FLAG[@]}"
 echo ""
 
-# ── Step 10: per-bin Merkle for OnionPIR (INDEX + DATA sub-trees) ──────────
-echo "[10/10] gen_4_build_merkle_onion — per-bin Merkle..."
+# ── Step 10: per-group Merkle for OnionPIR (INDEX + DATA) ──────────────────
+echo "[10/11] gen_4_build_merkle_onion — per-group Merkle..."
 ./target/release/gen_4_build_merkle_onion --data-dir "$CHECKPOINT_DIR"
 echo ""
 
-# Onion no longer needs the raw packed-entries / 27B index file in the
-# checkpoint dir at runtime — gen_2_onion + gen_3_onion have consumed
-# them. Remove so the checkpoint dir matches the canonical layout
-# (compare scripts/build_db_manifest.sh + production checkpoints/).
-rm -f "$CHECKPOINT_DIR/onion_packed_entries.bin" \
-      "$CHECKPOINT_DIR/onion_index.bin" \
+# The 27B index records are an input of gen_3_onion only. The raw tables
+# (onion_packed_entries.bin, onion_index_bins.bin, merkle_onion_sib_rows_*)
+# stay: they are part of the database, as in an attested server-db/, and
+# what onion_prepare derives the server's tables from.
+rm -f "$CHECKPOINT_DIR/onion_index.bin" \
       "$CHECKPOINT_DIR/onion_index.bin.schema"
 
 manifest_direct_args=()
@@ -207,6 +210,15 @@ if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
 fi
 "$SCRIPT_DIR/build_db_manifest.sh" "$CHECKPOINT_DIR" "${manifest_direct_args[@]}"
 
+# ── Step 11: NTT-form OnionPIR tables for the server ───────────────────────
+# onion_prepare refuses a directory that is not empty, so tables derived from
+# the previous build of this checkpoint go first.
+DERIVED_DIR="${CHECKPOINT_DIR%/}.onion-derived"
+echo "[11/11] onion_prepare — deriving NTT-form tables into $DERIVED_DIR..."
+rm -rf "$DERIVED_DIR"
+./target/release/onion_prepare "$CHECKPOINT_DIR" "$DERIVED_DIR"
+echo ""
+
 echo "========================================"
 echo "Full snapshot build complete: $CHECKPOINT_DIR"
 echo "========================================"
@@ -214,6 +226,9 @@ ls -lh "$CHECKPOINT_DIR"
 echo ""
 echo "Total checkpoint size:"
 du -sh "$CHECKPOINT_DIR"
+echo ""
+echo "Derived OnionPIR tables:"
+du -sh "$DERIVED_DIR"
 echo ""
 echo "Intermediate files (safe to delete after build):"
 du -sh "$INTERMEDIATE_DIR"

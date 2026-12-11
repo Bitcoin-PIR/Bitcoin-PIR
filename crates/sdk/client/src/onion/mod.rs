@@ -225,10 +225,9 @@ const EMPTY: u32 = u32::MAX;
 
 /// Size of one packed entry bin in the CHUNK table.
 ///
-/// Pre-port this was a hardcoded `3840` (CONFIG_N2048_K1 at PlainMod=15).
-/// Post-port (`onionpir` rev `92fceb01`+) the value is dictated by the
-/// compile-time OnionPIR config — `params_info(0).entry_size` — and is
-/// 3328 for the default `CONFIG_N2048_K1`. Use [`packed_entry_size`]
+/// The value is dictated by the compile-time OnionPIR config —
+/// `params_info(0).entry_size` — and is 7680 for `CONFIG_N4096_K1_COMP`
+/// (3328 for the earlier `CONFIG_N2048_K1`). Use [`packed_entry_size`]
 /// at runtime instead of hardcoding.
 #[cfg(feature = "onion")]
 #[inline]
@@ -592,13 +591,6 @@ impl OnionClient {
             }
             #[cfg(feature = "onion")]
             {
-                if packed_entry_size() != layout.entry_size as usize {
-                    return Err(PirError::VerificationFailed(format!(
-                        "local OnionPIR entry size {} disagrees with proof v2 {}",
-                        packed_entry_size(),
-                        layout.entry_size
-                    )));
-                }
                 let merkle = self.onion_merkle.get(&db_id).ok_or_else(|| {
                     PirError::VerificationFailed(format!(
                         "db_id {db_id} has no OnionPIR Merkle metadata"
@@ -1084,6 +1076,27 @@ impl OnionClient {
             .await
     }
 
+    /// A typed proof states the size of the bins the server holds. The linked
+    /// OnionPIR parameter set must produce bins of that size, or no answer
+    /// decrypts: refuse before anything is sent. A proof of another entry
+    /// size still installs, so historical proofs stay verifiable.
+    #[cfg(feature = "onion")]
+    fn require_local_entry_size(&self, db_id: u8) -> PirResult<()> {
+        match self.verified_roots.get(db_id) {
+            Some(roots)
+                if roots.onion_layout_v2.is_some()
+                    && roots.onion_entry_size as usize != packed_entry_size() =>
+            {
+                Err(PirError::VerificationFailed(format!(
+                    "local OnionPIR entry size {} disagrees with the proven entry size {} of db_id {db_id}",
+                    packed_entry_size(),
+                    roots.onion_entry_size
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
     #[cfg(feature = "onion")]
     async fn execute_step_keys(
         &mut self,
@@ -1095,6 +1108,7 @@ impl OnionClient {
             return Ok(Vec::new());
         }
         validate_script_keys(db_info, script_hashes)?;
+        self.require_local_entry_size(db_info.db_id)?;
 
         let params = self
             .onion_params

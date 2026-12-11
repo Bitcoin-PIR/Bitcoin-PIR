@@ -36,6 +36,18 @@ describe('OnionPIR wire parsing', () => {
       .toThrow('Unexpected response variant');
   });
 
+  it('reports what the server said when it answers with an error', () => {
+    const message = new TextEncoder().encode('OnionPIR keys rejected: not the wire format');
+    const error = frame([0xff, message.length, 0, 0, 0, ...message]);
+    expect(() => responsePayloadFromFrame(error, 0x50))
+      .toThrow('Server error: OnionPIR keys rejected: not the wire format');
+    // A length that runs past the frame is not read as a message.
+    expect(() => responsePayloadFromFrame(frame([0xff, 9, 0, 0, 0, 0x41]), 0x50))
+      .toThrow('Server error: malformed error response');
+    // Without an expected variant the caller inspects the payload itself.
+    expect(responsePayloadFromFrame(error)[0]).toBe(0xff);
+  });
+
   it('binds batch results to the requested round/count and rejects trailing bytes', () => {
     const payload = new Uint8Array([
       0x51,

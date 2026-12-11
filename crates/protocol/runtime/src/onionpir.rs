@@ -11,7 +11,7 @@
 //! The older `GroupServers::load` / `populate_server` helper that built
 //! one `PirServer` per PBC group from a cuckoo table file was removed
 //! after the INDEX layout migrated to the consolidated `onion_index_all.bin`
-//! format (see `gen_3_onion` + `unified_server/` INDEX load path).
+//! format (see `onion_prepare` + `unified_server/` INDEX load path).
 
 // ─── Wire protocol constants for OnionPIR messages ──────────────────────────
 

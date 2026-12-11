@@ -71,14 +71,21 @@ name = "gen_4_build_merkle_bucket"
 path = "src/gen_4_build_merkle_bucket.rs"
 test = false
 
+# Serving-host step: NTT-form OnionPIR tables from the raw tables of a database.
+[[bin]]
+name = "onion_prepare"
+path = "src/onion_prepare_main.rs"
+test = false
+
 [dependencies]
 pir-core = { path = "../../crates/protocol/core" }
+pir-runtime-core = { path = "../../crates/protocol/runtime" }
 bitcoin = "0.32.7"
 txoutset = "0.4"
 memmap2 = "0.9"
 rayon = "1.10"
 libdpf = { git = "https://github.com/weikengchen/libdpf.git", rev = "8ceb5903ae38c6f16a5ee92c0706dd50f5a42110" }
-onionpir = { git = "https://github.com/Bitcoin-PIR/OnionPIRv2-fork.git", rev = "3709a172e72c1e8dbcb9729c27e2dbacce6f7a6a" }
+onionpir = { git = "https://github.com/Bitcoin-PIR/OnionPIRv2-fork.git", rev = "3a77e285aba77055ec0c3f5a02a9e6abfc166872" }
 brk_reader = "0.2"
 brk_rpc = "0.2"
 

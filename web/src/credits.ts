@@ -536,11 +536,13 @@ export function expectedResponseBytes(op: MeteredOp): number {
   switch (op.kind) {
     case 'onion_register_keys':
       return KB;
+    // 24,576-byte answers plus 4 of framing: 150 per INDEX frame, 80 per
+    // CHUNK frame, 75 or 80 per sibling frame.
     case 'onion_index_query':
-      return 2 * MB;
+      return 4 * MB;
     case 'onion_chunk_query':
     case 'onion_sibling_query':
-      return MB;
+      return 2 * MB;
     case 'onion_tree_tops':
       return 2 * MB;
     case 'tree_tops':

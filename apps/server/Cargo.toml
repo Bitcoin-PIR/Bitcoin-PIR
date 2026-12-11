@@ -24,7 +24,7 @@ pir-server-common = { path = "../../crates/server/common" }
 pir-credit = { path = "../../crates/trust/pir-credit" }
 hex = "0.4"
 libdpf = { git = "https://github.com/weikengchen/libdpf.git", rev = "8ceb5903ae38c6f16a5ee92c0706dd50f5a42110" }
-onionpir = { git = "https://github.com/Bitcoin-PIR/OnionPIRv2-fork.git", rev = "3709a172e72c1e8dbcb9729c27e2dbacce6f7a6a" }
+onionpir = { git = "https://github.com/Bitcoin-PIR/OnionPIRv2-fork.git", rev = "3a77e285aba77055ec0c3f5a02a9e6abfc166872" }
 harmonypir = { git = "https://github.com/Bitcoin-PIR/harmonypir.git", rev = "06e4ba034b3c5f5ca617d28bf970bee947374bb6", default-features = false }
 memmap2 = "0.9"
 rayon = "1.10"

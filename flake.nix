@@ -88,8 +88,7 @@
 
         # Cargo.lock is the source of truth for crate versions; outputHashes
         # provide content hashes for git deps (cargo vendor's git fetch is
-        # non-deterministic without these). Initial values are lib.fakeHash;
-        # first `nix build` will fail with the actual hash to substitute.
+        # non-deterministic without these). Verified by `.github/workflows/nix-flake.yml`.
         cargoLock = {
           lockFile = ./Cargo.lock;
           # Content hashes for the git deps in Cargo.lock. The keys MUST
@@ -132,14 +131,16 @@
           # masks and noise now use an OS-seeded ChaCha20 CSPRNG). The NAR
           # serializer reproduced a25a994's hash before computing this one.
           # 2026-12-10 re-pin: fastprp eaf1ee7 → 1a763c7 and harmonypir
-          # 9728865 → 06e4ba0 (AES-256 PRP modes). Hashes computed the same
-          # way, after the NAR serializer reproduced all four previous
-          # entries; not run through `nix build`.
+          # 9728865 → 06e4ba0 (AES-256 PRP modes). Verified by `nix build
+          # .#unified-server` in `.github/workflows/nix-flake.yml`.
+          # 2026-12-10 re-pin: onionpir 3709a17 → 3a77e28, crate version
+          # 0.2.0 → 0.3.0 (`CONFIG_N4096_K1_COMP`, seeded wire format, 4-term
+          # cost-minimizing shape policy, and boundary hardening).
           outputHashes = {
             "fastprp-0.1.0"    = "sha256-AZkFFVk6DxcAZbhMmOZk7yUDwzNOveGx3OtCOiK2BdQ=";
             "harmonypir-0.1.0" = "sha256-SVuKh163er21ABlps/P5W0zg0beNCf4x5FyAm2jzDt4=";
             "libdpf-0.1.0"     = "sha256-Hu4yEsxiNugk0dZe02Fz70DzOGKf9v52fhRgXtV8Vnw=";
-            "onionpir-0.2.0"   = "sha256-EyiKudJoIr7Q0mAsOsrrLc2IxWQBtfLr2dtiodZ5/E4=";
+            "onionpir-0.3.0"   = "sha256-thOhLrdIKRtAsB6FEZ9n5XKLTlL01AnaTtikmTW7PqU=";
           };
         };
 
@@ -160,7 +161,7 @@
           # Config chain explicitly so resolution can't depend on env
           # propagation. Fully hermetic: HEXL is the Nix derivation above.
           sed -i 's|\.define("ONIONPIR_BUILD_FFI", "ON")|&\n        .define("CMAKE_PREFIX_PATH", "${hexl};${pkgs.cpu_features.dev}")|' \
-              "$NIX_BUILD_TOP/cargo-vendor-dir/onionpir-0.2.0/build.rs"
+              "$NIX_BUILD_TOP/cargo-vendor-dir/onionpir-0.3.0/build.rs"
 
         '';
         # Skip cargo test inside the build (live-server integration tests

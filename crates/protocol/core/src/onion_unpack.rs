@@ -44,9 +44,10 @@
 
 /// Derive the bit width packed into each plaintext coefficient.
 ///
-/// For OnionPIRv2 with `CONFIG_N2048_K1` defaults: `entry_size = 3328`,
-/// `poly_degree = 2048` → `bits_per_coeff = 13`, matching the upstream
-/// `PlainMod - 1 = 14 - 1` rule (the high bit is reserved for noise).
+/// For OnionPIRv2 with `CONFIG_N4096_K1_COMP`: `entry_size = 7680`,
+/// `poly_degree = 4096` → `bits_per_coeff = 15`, the whole bits of its
+/// plaintext modulus 32771. The earlier `CONFIG_N2048_K1` had
+/// `entry_size = 3328`, `poly_degree = 2048` → 13 bits.
 ///
 /// Returns `None` if the params are inconsistent (`entry_size * 8` not
 /// divisible by `poly_degree` would mean we cannot exactly tile the
@@ -118,8 +119,8 @@ pub fn pack_bytes_into_coefficients(
 /// ```
 ///
 /// `params_poly_degree` is what `params_info(0).poly_degree` returns
-/// (currently always 2048 for `CONFIG_N2048_K1`). `entry_size` is the
-/// per-plaintext payload length in bytes (3328 for the default config).
+/// (4096 for `CONFIG_N4096_K1_COMP`). `entry_size` is the per-plaintext
+/// payload length in bytes (7680 for that config).
 ///
 /// Returns the first `entry_size` payload bytes — i.e. what was originally
 /// fed to [`pack_bytes_into_coefficients`].

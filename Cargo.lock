@@ -705,6 +705,7 @@ dependencies = [
  "memmap2",
  "onionpir",
  "pir-core",
+ "pir-runtime-core",
  "rayon",
  "tempfile",
  "txoutset",
@@ -4310,8 +4311,8 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "onionpir"
-version = "0.2.0"
-source = "git+https://github.com/Bitcoin-PIR/OnionPIRv2-fork.git?rev=3709a172e72c1e8dbcb9729c27e2dbacce6f7a6a#3709a172e72c1e8dbcb9729c27e2dbacce6f7a6a"
+version = "0.3.0"
+source = "git+https://github.com/Bitcoin-PIR/OnionPIRv2-fork.git?rev=3a77e285aba77055ec0c3f5a02a9e6abfc166872#3a77e285aba77055ec0c3f5a02a9e6abfc166872"
 dependencies = [
  "cmake",
 ]

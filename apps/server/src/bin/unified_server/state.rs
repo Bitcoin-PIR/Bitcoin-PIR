@@ -109,7 +109,7 @@ impl Engines for UnifiedServerData {
             } else if self.role == ServerRole::Secondary {
                 "disabled (secondary role never loads OnionPIR)"
             } else {
-                "disabled (no onion_*.bin files in any DB dir)"
+                "disabled (no database has OnionPIR tables and tables derived from them)"
             }
         )]
     }

@@ -56,6 +56,9 @@ listener:      --bind-address ADDR  --port N  --role primary|secondary  --serve-
                --serve-queries  --max-connections N  --connection-idle-timeout-ms MS
                --websocket-handshake-timeout-ms MS
 databases:     --config databases.toml | --data-dir DIR
+onionpir:      --onion-derived-dir DIR  (tables onion_prepare derived from the --data-dir
+               database; default DIR.onion-derived; with --config: onion_derived_dir per
+               database)  --onion-skip-table-hashes
 attestation:   --vcek-dir DIR  --identity-key-path FILE  --identity-cert-path FILE
                --identity-server-id ID
 credits:       --credit-issuer-url URL  --credit-issuer-pubkey FILE  --credit-server-id ID
@@ -113,12 +116,16 @@ async fn main() {
 
     // ── Load databases ─────────────────────────────────────────────────
     let mut all_databases: Vec<MappedDatabase> = Vec::new();
-    // Per-DB source directories for OnionPIR loading (db_id, label, path).
-    // Populated alongside `all_databases` so OnionPIR setup can iterate over
-    // every loaded DB and look for its OnionPIR files.
-    let mut db_paths: Vec<(u8, String, PathBuf)> = Vec::new();
+    // Per-DB directories for OnionPIR loading: (db_id, label, database
+    // directory, directory of its derived OnionPIR tables). Populated
+    // alongside `all_databases` so OnionPIR setup can iterate over every
+    // loaded DB and look for its OnionPIR files.
+    let mut db_paths: Vec<(u8, String, PathBuf, PathBuf)> = Vec::new();
 
     if let Some(ref config_path) = args.config_path {
+        if args.onion_derived_dir.is_some() {
+            fatal_cli("--onion-derived-dir cannot be used with --config; set onion_derived_dir per [[database]] entry");
+        }
         let config = ServerConfig::load(config_path);
         println!(
             "[config] Loaded {} databases from {}",
@@ -190,7 +197,12 @@ async fn main() {
                 params::compute_dpf_n(db.index.bins_per_table),
                 params::compute_dpf_n(db.chunk.bins_per_table)
             );
-            db_paths.push((i as u8, db_cfg.name.clone(), db_path));
+            db_paths.push((
+                i as u8,
+                db_cfg.name.clone(),
+                db_path,
+                config.onion_derived_dir(i),
+            ));
             all_databases.push(db);
         }
     } else {
@@ -205,7 +217,10 @@ async fn main() {
                 chunk_params: CHUNK_PARAMS,
             },
         );
-        db_paths.push((0u8, "main".to_string(), args.data_dir.clone()));
+        let derived_dir = args.onion_derived_dir.clone().unwrap_or_else(|| {
+            pir_runtime_core::onion_derived::default_derived_dir(&args.data_dir)
+        });
+        db_paths.push((0u8, "main".to_string(), args.data_dir.clone(), derived_dir));
         all_databases.push(main_db);
     }
 

@@ -17,9 +17,12 @@ import { fetchProofArtifactBytesV1 } from './proof-artifact-fetch.js';
 export const DEFAULT_TRUST_CHAIN_MANIFEST_PATH = '/proofs/trust-chain/delta_940611_948454.json';
 
 export function trustChainManifestPathForDatabase(
-  proof: Pick<VerifiedDatabaseProof, 'dbId' | 'buildKind' | 'fromHeight' | 'height'>,
+  proof: Pick<VerifiedDatabaseProof, 'dbId' | 'buildKind' | 'fromHeight' | 'height' | 'onionEntrySize'>,
 ): string | undefined {
   if (proof.dbId === 0 && proof.buildKind === 'snapshot' && proof.fromHeight === 0 && proof.height === 976083) {
+    if (proof.onionEntrySize === 7_680) {
+      return '/proofs/trust-chain/snapshot_976083_7680.json';
+    }
     return '/proofs/trust-chain/snapshot_976083.json';
   }
   if (proof.dbId === 1 && proof.buildKind === 'delta' && proof.fromHeight === 940611 && proof.height === 948454) {

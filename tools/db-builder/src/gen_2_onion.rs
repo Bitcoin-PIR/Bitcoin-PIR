@@ -1,18 +1,19 @@
-//! Build OnionPIR main database: shared NTT store + per-group cuckoo tables.
+//! Build the OnionPIR CHUNK tables: per-group cuckoo tables and leaf hashes.
 //!
-//! Reads packed entries from gen_1_onion, NTT-expands them into a level-major
-//! shared store, builds 6-hash cuckoo tables (bs=1) for each of 80 PBC groups,
-//! and verifies the setup with a test query.
+//! Reads packed entries from gen_1_onion and builds 6-hash cuckoo tables
+//! (bs=1) for each of 80 PBC groups. The packed entries themselves are the
+//! raw CHUNK table; `onion_prepare` derives the NTT-form store the server
+//! reads from them.
 //!
 //! Output:
-//!   - onion_shared_ntt.bin: level-major NTT store (all entries, stored once)
 //!   - onion_chunk_cuckoo.bin: per-group cuckoo tables (bin → entry_id mapping)
+//!   - onion_data_bin_hashes.bin: SHA-256 of every bin, the Merkle leaves
 //!
 //! Usage:
 //!   cargo run --release -p build --bin gen_2_onion [-- --data-dir <dir>]
 //!
 //! With no flags, reads `/Volumes/Bitcoin/data/intermediate/onion_packed_entries.bin`
-//! and writes the NTT store, cuckoo table, and bin-hash sidecar to
+//! and writes the cuckoo table and bin-hash sidecar to
 //! `/Volumes/Bitcoin/data/`.
 //!
 //! With `--data-dir <D>`, reads `<D>/onion_packed_entries.bin` and writes
@@ -23,7 +24,6 @@
 
 use build::onion_schema;
 use memmap2::Mmap;
-use onionpir::{self, Client as PirClient, Server as PirServer};
 use pir_core::cuckoo::HeaderAnchor;
 use pir_core::seeds::{CHAIN_ANCHOR_BYTES, DELTA_ANCHOR_BYTES};
 use std::env;
@@ -36,13 +36,11 @@ use std::time::Instant;
 // ─── Default paths (used when --data-dir is not specified) ──────────────────
 
 const DEFAULT_PACKED_FILE: &str = "/Volumes/Bitcoin/data/intermediate/onion_packed_entries.bin";
-const DEFAULT_NTT_STORE_FILE: &str = "/Volumes/Bitcoin/data/onion_shared_ntt.bin";
 const DEFAULT_CUCKOO_FILE: &str = "/Volumes/Bitcoin/data/onion_chunk_cuckoo.bin";
 const DEFAULT_BIN_HASHES_FILE: &str = "/Volumes/Bitcoin/data/onion_data_bin_hashes.bin";
 
 struct ResolvedPaths {
     packed_file: String,
-    ntt_store_file: String,
     cuckoo_file: String,
     bin_hashes_file: String,
     /// Optional chain/delta anchor file for chain-derived seeds.
@@ -90,7 +88,6 @@ fn resolve_paths() -> ResolvedPaths {
     match data_dir {
         Some(d) => ResolvedPaths {
             packed_file: format!("{}/onion_packed_entries.bin", d),
-            ntt_store_file: format!("{}/onion_shared_ntt.bin", d),
             cuckoo_file: format!("{}/onion_chunk_cuckoo.bin", d),
             bin_hashes_file: format!("{}/onion_data_bin_hashes.bin", d),
             anchor_file,
@@ -98,7 +95,6 @@ fn resolve_paths() -> ResolvedPaths {
         },
         None => ResolvedPaths {
             packed_file: DEFAULT_PACKED_FILE.to_string(),
-            ntt_store_file: DEFAULT_NTT_STORE_FILE.to_string(),
             cuckoo_file: DEFAULT_CUCKOO_FILE.to_string(),
             bin_hashes_file: DEFAULT_BIN_HASHES_FILE.to_string(),
             anchor_file,
@@ -202,11 +198,9 @@ fn init_chunk_master_seed(anchor: Option<&PathBuf>, schema_v3: bool) {
         .expect("init_chunk_master_seed called twice");
 }
 
-// OnionPIRv2 port (commit 5b): the on-disk packed entry size is now
-// `onionpir::params_info(0).entry_size` (3328 for the default
-// CONFIG_N2048_K1, was 3840 pre-port at PlainMod=15). Read once in
-// main() and flowed through per-call-site. The const definition is
-// gone; usages take a local `packed_entry_size` parameter.
+// The on-disk packed entry size is `onionpir::params_info(0).entry_size`
+// (7680 bytes for `CONFIG_N4096_K1_COMP`). Read once in main() and flowed
+// through per-call-site.
 fn onion_entry_size() -> usize {
     onionpir::params_info(0).entry_size as usize
 }
@@ -368,7 +362,6 @@ fn main() {
 
     let paths = resolve_paths();
     let packed_file_path = paths.packed_file;
-    let ntt_store_file = paths.ntt_store_file;
     let cuckoo_file = paths.cuckoo_file;
     let bin_hashes_file = paths.bin_hashes_file;
 
@@ -378,7 +371,6 @@ fn main() {
 
     println!("Paths:");
     println!("  Input packed:    {}", packed_file_path);
-    println!("  Output NTT:      {}", ntt_store_file);
     println!("  Output cuckoo:   {}", cuckoo_file);
     println!("  Output hashes:   {}", bin_hashes_file);
     println!("  CHUNK master_seed: 0x{:016x}", chunk_master_seed());
@@ -415,155 +407,7 @@ fn main() {
         packed_entry_size
     );
 
-    // ── 2. Get OnionPIR params ──────────────────────────────────────────
-    let p = onionpir::params_info(num_entries as u64);
-    let coeff_val_cnt = p.coeff_val_cnt as usize;
-    let poly_degree = p.poly_degree as usize;
-    let entry_size_pt = p.entry_size as usize;
-    let num_plaintexts = p.num_plaintexts as usize;
-    println!("\n[2] OnionPIR params (post-port, BV key-switching):");
-    println!(
-        "  poly_degree:      {} (N — coeffs per pre-NTT plaintext)",
-        poly_degree
-    );
-    println!(
-        "  entry_size:       {} B (payload per plaintext)",
-        entry_size_pt
-    );
-    println!(
-        "  num_plaintexts:   {} (compiled-in DB slot count)",
-        num_plaintexts
-    );
-    println!(
-        "  coeff_val_cnt:    {} (post-NTT coeff count per plaintext)",
-        coeff_val_cnt
-    );
-    assert_eq!(
-        entry_size_pt, packed_entry_size,
-        "params_info.entry_size ({}) != packed_entry_size ({}); a stale \
-         packed.bin produced by a different onionpir rev is being read",
-        entry_size_pt, packed_entry_size
-    );
-    if num_entries > num_plaintexts {
-        panic!(
-            "num_entries ({}) > num_plaintexts ({}). Compile-time DB shape \
-             is too small for this dataset — rebuild onionpir with a larger \
-             DB_SIZE_MB.",
-            num_entries, num_plaintexts
-        );
-    }
-
-    // ── 3. Build shared NTT store via push_plaintexts + save_db ─────────
-    //
-    // OnionPIRv2 port (commit 3a): the old `ntt_expand_entry` + level-major
-    // mmap scatter is gone. The new flow is:
-    //
-    //   1. Bit-pack each entry's bytes into `poly_degree` pre-NTT u64
-    //      coefficients (see `pir_core::onion_unpack::pack_bytes_into_coefficients`).
-    //   2. Feed batches of coefficients to a temporary Server via
-    //      `push_plaintexts(coeffs, count, offset, &[])`. The server runs
-    //      NTT internally and stores the post-NTT level-major data.
-    //   3. `save_db(temp_path)` writes a file shaped:
-    //        [48-byte header][raw `[u64]` level-major payload]
-    //      Header layout per INTEGRATION.md §1.3 + upstream `PREPROC_*`
-    //      magic. The payload is exactly what the runtime needs to pass
-    //      to `set_shared_database`.
-    //   4. Strip the 48-byte header into the final `ntt_store_file`. The
-    //      stripped payload is `coeff_val_cnt × num_plaintexts × 8` bytes
-    //      — NOT `× num_entries` like pre-port — because save_db sizes
-    //      for the compile-time DB shape. The runtime adapts by passing
-    //      `num_plaintexts` (not `num_packed_entries`) as
-    //      `shared_num_entries` to `set_shared_database`.
-    //
-    //   Empty slots `[num_entries, num_plaintexts)` contain whatever
-    //   `Server::new` left them as (zeros in practice). The PBC cuckoo
-    //   planner only assigns to `[0, num_entries)`, so real queries never
-    //   land on those slots.
-    const PUSH_BATCH_ENTRIES: usize = 256;
-    println!(
-        "\n[3] Pushing {} plaintexts ({} per batch) and running NTT...",
-        num_entries, PUSH_BATCH_ENTRIES
-    );
-    let t_ntt = Instant::now();
-    let mut server = PirServer::new(num_entries as u64);
-    let one_percent = num_entries.max(1) / 100;
-    // OnionPIRv2 port (commit 5b): the commit-3 `take_bytes_per_entry`
-    // truncation guard is gone — gen_1's packed entry size matches
-    // `params_info.entry_size` exactly (asserted above), so the full
-    // entry packs cleanly into one plaintext.
-
-    let mut entry_id = 0;
-    while entry_id < num_entries {
-        let n_this_batch = PUSH_BATCH_ENTRIES.min(num_entries - entry_id);
-        let mut batch_coeffs: Vec<u64> = Vec::with_capacity(n_this_batch * poly_degree);
-        for i in 0..n_this_batch {
-            let off = (entry_id + i) * packed_entry_size;
-            let raw = &packed_mmap[off..off + packed_entry_size];
-            // OnionPIRv2 port (commit 5b): no truncation — `raw.len() ==
-            // packed_entry_size == entry_size_pt` by the earlier assert.
-            let coeffs = pir_core::onion_unpack::pack_bytes_into_coefficients(
-                raw,
-                entry_size_pt,
-                poly_degree,
-            );
-            batch_coeffs.extend_from_slice(&coeffs);
-        }
-        let ok = server.push_plaintexts(&batch_coeffs, n_this_batch as u64, entry_id as u64, &[]);
-        assert!(
-            ok,
-            "push_plaintexts failed at entry_id={} (batch size {})",
-            entry_id, n_this_batch
-        );
-        entry_id += n_this_batch;
-        if one_percent > 0 && entry_id % (one_percent * 5).max(1) == 0 {
-            eprint!(
-                "\r  push_plaintexts: {}%",
-                entry_id * 100 / num_entries.max(1)
-            );
-            let _ = std::io::stderr().flush();
-        }
-    }
-    eprintln!();
-    println!("  push_plaintexts + NTT: {:.2?}", t_ntt.elapsed());
-
-    // Save to a temp file, strip the 48-byte header into the final NTT
-    // store file. The header carries `[u64 magic][u64 version][u64 layout_id]
-    // [u64 num_pt][u64 coeff_val_cnt][u64 data_bytes]`.
-    let temp_path = format!("{}.savetmp", ntt_store_file);
-    let t_save = Instant::now();
-    assert!(
-        server.save_db(&temp_path),
-        "save_db failed for temp NTT store"
-    );
-    println!("  save_db: {:.2?}", t_save.elapsed());
-
-    let raw_save = std::fs::read(&temp_path).expect("read save_db output");
-    assert!(
-        raw_save.len() > 48,
-        "save_db output too small ({} bytes) — missing header / payload",
-        raw_save.len()
-    );
-    let payload = &raw_save[48..];
-    // Sanity-check the size against what set_shared_database expects:
-    // payload = `coeff_val_cnt × num_plaintexts × 8` bytes.
-    let expected_payload = coeff_val_cnt * num_plaintexts * 8;
-    assert_eq!(
-        payload.len(),
-        expected_payload,
-        "save_db payload size mismatch: got {}, expected {} = {} × {} × 8 \
-         (coeff_val_cnt × num_plaintexts × 8)",
-        payload.len(),
-        expected_payload,
-        coeff_val_cnt,
-        num_plaintexts
-    );
-    std::fs::write(&ntt_store_file, payload).expect("write NTT store file");
-    std::fs::remove_file(&temp_path).expect("rm save_db temp");
-    println!(
-        "  NTT store file: {} ({})",
-        ntt_store_file,
-        format_bytes(payload.len() as u64)
-    );
+    // ── 2, 3. (FHE parameters and the NTT-form store: `onion_prepare`.) ──
 
     // ── 4. Assign entries to PBC groups ─────────────────────────────────
     println!(
@@ -729,125 +573,12 @@ fn main() {
         );
     }
 
-    // ── 8. Verify with test query ───────────────────────────────────────
-    println!("\n[7] Verification: test query with shared NTT store...");
-
-    // Pick group 0, find a real entry in its cuckoo table
-    let test_group = 0;
-    let test_table = &all_cuckoo_tables[test_group];
-    let test_bin = test_table
-        .iter()
-        .position(|&x| x != EMPTY)
-        .expect("no entries in group 0");
-    let test_entry_id = test_table[test_bin];
-    println!(
-        "  Test: group={}, bin={}, entry_id={}",
-        test_group, test_bin, test_entry_id
-    );
-
-    // Build index_table for this group (maps padded indices → shared store entry_ids)
-    let p_group = onionpir::params_info(bins_per_table as u64);
-    let padded_num = p_group.num_entries as usize;
-    let mut index_table = vec![0u32; padded_num]; // 0 for padding entries (all-zero data)
-    for bin in 0..bins_per_table {
-        let eid = test_table[bin];
-        if eid != EMPTY {
-            index_table[bin] = eid;
-        }
-        // else: index_table[bin] = 0, which maps to entry 0 in the shared store
-    }
-    // Pad remaining indices (bins_per_table..padded_num) with 0
-    // Already done by default initialization
-
-    // Set up server with shared database. The NTT store on disk is the
-    // post-port save_db payload (header stripped above); mmap it,
-    // reinterpret as `&[u64]`, and pass num_plaintexts as
-    // shared_num_entries — matching the upstream
-    // `shared_database_identity_index_table` test pattern.
-    let sanity_ntt_file = File::open(&ntt_store_file).expect("re-open NTT store");
-    let sanity_ntt_mmap = unsafe { Mmap::map(&sanity_ntt_file) }.expect("mmap NTT store");
-    assert_eq!(
-        sanity_ntt_mmap.len() % 8,
-        0,
-        "NTT store size {} is not u64-aligned",
-        sanity_ntt_mmap.len()
-    );
-    let ntt_u64: &[u64] = unsafe {
-        std::slice::from_raw_parts(
-            sanity_ntt_mmap.as_ptr() as *const u64,
-            sanity_ntt_mmap.len() / 8,
-        )
-    };
-
-    let mut server = PirServer::new(bins_per_table as u64);
-    unsafe {
-        // OnionPIRv2 port (commit 3a): pass `num_plaintexts` as
-        // `shared_num_entries`. save_db sizes the payload for the compile-
-        // time DB shape, not for `num_entries`.
-        assert!(
-            server.set_shared_database(ntt_u64, num_plaintexts as u64, &index_table),
-            "set_shared_database failed in gen_2_onion sanity check"
-        );
-    }
-
-    // Create client, generate keys, query
-    let client = PirClient::new(bins_per_table as u64);
-    let client_id = client.id();
-    let galois = client.galois_keys();
-    let gsw = client.gsw_key();
-    server.set_galois_keys(client_id, &galois);
-    server.set_gsw_key(client_id, &gsw);
-
-    let query = client.generate_query(test_bin as u64);
-    let response = server.answer_query(client_id, &query);
-    // OnionPIRv2 port (commit 2): bit-unpack the raw plaintext returned
-    // by `decrypt_response`. `decrypted.len()` is now `params.entry_size`
-    // (3328 default), not PACKED_ENTRY_SIZE (3840) — the comparison
-    // below will only succeed once the build pipeline regenerates DBs
-    // with entry_size-aligned packing (commit 3 / 5).
-    let _ = test_bin;
-    let raw_pt = client.decrypt_response(&response);
-    let pinfo = onionpir::params_info(bins_per_table as u64);
-    let decrypted = pir_core::onion_unpack::unpack_onion_plaintext(
-        &raw_pt,
-        pinfo.poly_degree as usize,
-        pinfo.entry_size as usize,
-    )
-    .expect("onion_unpack rejected gen_2_onion plaintext");
-
-    // Compare with original packed entry. Post-commit-5b `decrypted.len() ==
-    // packed_entry_size == params.entry_size`, so the comparison is a
-    // direct byte-for-byte equality with no truncation.
-    let expected = &packed_mmap[test_entry_id as usize * packed_entry_size
-        ..(test_entry_id as usize + 1) * packed_entry_size];
-
-    if decrypted.len() == packed_entry_size && decrypted[..] == *expected {
-        println!("  Verification: PASS (decrypted matches original entry)");
-    } else if decrypted.len() >= 8 && decrypted[..8] == expected[..8] {
-        println!("  Verification: PASS (first 8 bytes match)");
-    } else {
-        println!("  Verification: FAIL!");
-        println!("  Expected first 16B: {:?}", &expected[..16]);
-        println!(
-            "  Got first 16B:      {:?}",
-            &decrypted[..16.min(decrypted.len())]
-        );
-    }
-
     // ── Summary ─────────────────────────────────────────────────────────
     println!("\n=== Summary ===");
     println!(
         "Packed entries:    {} ({:.2} GB)",
         num_entries,
         packed_mmap.len() as f64 / 1e9
-    );
-    println!(
-        "NTT store:         {} (level-major × num_plaintexts)",
-        format_bytes(
-            std::fs::metadata(&ntt_store_file)
-                .map(|m| m.len())
-                .unwrap_or(0),
-        )
     );
     println!(
         "Cuckoo tables:     {} groups × {} bins = {}",

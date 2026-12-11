@@ -143,6 +143,24 @@ describe('onion-unpack', () => {
     expect(unpackOnionPlaintext(wire, N, ENTRY_SIZE)).toBeNull();
   });
 
+  it('round-trips at N=4096, entry_size=7680 (CONFIG_N4096_K1_COMP)', () => {
+    const entrySize = 7680;
+    const polyDegree = 4096;
+    expect(bitsPerCoeff(entrySize, polyDegree)).toBe(15);
+
+    const payload = new Uint8Array(entrySize);
+    for (let i = 0; i < entrySize; i++) payload[i] = i % 251;
+
+    const coeffs = packBytesIntoCoefficients(payload, entrySize, polyDegree);
+    expect(coeffs.length).toBe(polyDegree);
+    for (const coeff of coeffs) expect(coeff < (1n << 15n)).toBe(true);
+    const recovered = unpackOnionPlaintext(
+      synthesizeWireBytes(coeffs), polyDegree, entrySize,
+    );
+    expect(recovered).not.toBeNull();
+    expect(Array.from(recovered!)).toEqual(Array.from(payload));
+  });
+
   it('round-trips at N=4096, entry_size=19968 (CONFIG_N4096_K2_MP)', () => {
     const N4096 = 4096;
     const ENTRY_19968 = 19968;

@@ -6,8 +6,8 @@
 //! the sibling fetch (the batch-size leak, §1) — with one independent
 //! tree per PBC group: 75 INDEX trees + 80 DATA(=CHUNK) trees.
 //!
-//! Each group's tree is arity-`ARITY` (`= onionpir entry_size / 32`, ≈104)
-//! over that group's cuckoo bins. Leaf hashes are read verbatim from
+//! Each group's tree is arity-`ARITY` (`= onionpir entry_size / 32`, 240 at
+//! 7680-byte bins) over that group's cuckoo bins. Leaf hashes are read verbatim from
 //! `onion_{index,data}_bin_hashes.bin` — gen_2/gen_3 already applied
 //! OnionPIR's no-prefix `SHA256(bin)` leaf hash (§2e), so the leaves are
 //! never recomputed here. Internal nodes use `merkle::compute_parent_n`,
@@ -16,23 +16,22 @@
 //! Tree-top split: every level except the leaf level is cached
 //! client-side (the "tree-top"); the single PIR sibling level (leaf →
 //! level-1) is served by a tiny per-group OnionPIR FHE-PIR database whose
-//! plaintexts are the level-1 parent rows (99 INDEX / 364 DATA — sized
-//! exactly, no padding, since onionpir ≥ `aa7710d`; see the §3.2
-//! experiment, `experiment_onion_sibling_pir` in git history).
+//! plaintexts are the level-1 parent rows (19 INDEX / 69 DATA rows per
+//! group for mainnet at 7680-byte bins). This tool writes the rows as raw
+//! bytes; `onion_prepare` derives the NTT-form tables from them.
 //!
-//! Output files (the contract for the 3b server + 3d client):
-//!   merkle_onion_sib_index.bin / merkle_onion_sib_data.bin
-//!       — consolidated per-group sibling DBs: `[24B header][K NTT DBs]`,
-//!         each DB a `save_db` blob the server `load_db_from_borrowed`s.
+//! Output files:
+//!   merkle_onion_sib_rows_index.bin / merkle_onion_sib_rows_data.bin
+//!       — `[24B header][K groups of rows]`; row `r` of a group is the
+//!         `arity` leaf hashes below level-1 node `r`, zero padded.
+//!         Header: `[magic u64][K u32][arity u32][rows u32][row_bytes u32]`.
 //!   merkle_onion_tree_tops.bin  — 155 per-group tree-tops, concatenated.
 //!   merkle_onion_roots.bin      — 155 per-group roots (32B each).
 //!   merkle_onion_root.bin       — super-root = SHA256(concat 155 roots) (§2f).
 //!
 //! Usage: gen_4_build_merkle_onion [--data-dir <dir>]
 
-use onionpir::{self, Server as PirServer};
 use pir_core::merkle::{self, Hash256, ZERO_HASH};
-use pir_core::onion_unpack;
 use rayon::prelude::*;
 use std::fs::File;
 use std::io::{BufWriter, Write as IoWrite};
@@ -64,11 +63,11 @@ fn parse_data_dir() -> String {
     data_dir
 }
 
-/// Consolidated sibling-file magic (low byte = table type: 0 index, 1 data).
-fn sib_magic(tree_kind: &str) -> u64 {
+/// Sibling-rows file magic (low byte = table type: 0 index, 1 data).
+fn sib_rows_magic(tree_kind: &str) -> u64 {
     match tree_kind {
-        "index" => 0xBA7C_0E51_0000_0000,
-        "data" => 0xBA7C_0E51_0000_0001,
+        "index" => 0xBA7C_0E52_0000_0000,
+        "data" => 0xBA7C_0E52_0000_0001,
         _ => panic!("unknown tree_kind: {}", tree_kind),
     }
 }
@@ -138,74 +137,33 @@ fn build_group_tree(leaf_hashes: Vec<Hash256>, arity: usize) -> PerGroupTree {
     PerGroupTree { levels, root }
 }
 
-// ─── Per-group sibling OnionPIR DB ──────────────────────────────────────────
+// ─── Per-group sibling rows ─────────────────────────────────────────────────
 
-/// Build the OnionPIR FHE-PIR sibling database for one group's single
-/// sibling level (leaf → level-1).
-///
-/// The DB has `tree.levels[1].len()` plaintexts; plaintext `r` holds the
-/// `arity` leaf hashes that are children of level-1 node `r` — i.e. the
-/// siblings the client fetches to recompute that level-1 node. Returns
-/// the `save_db` blob (preprocessed DB, header + payload) — the server
-/// `load_db_from_borrowed`s it as a sub-slice of the consolidated file.
-fn build_group_sibling_db(
-    tree: &PerGroupTree,
-    arity: usize,
-    poly_degree: usize,
-    entry_size_pt: usize,
-    group_id: usize,
-    tree_kind: &str,
-    data_dir: &str,
-) -> Vec<u8> {
+/// Sibling rows per group: the number of level-1 nodes, or 0 for a tree
+/// that is a single leaf (its root is the leaf; there is nothing to fetch).
+fn sibling_rows_per_group(tree: &PerGroupTree) -> usize {
+    tree.levels.get(CACHE_FROM_LEVEL).map_or(0, Vec::len)
+}
+
+/// Append one group's sibling rows: row `r` holds the `arity` leaf hashes
+/// that are children of level-1 node `r`, i.e. what a client fetches to
+/// recompute that node. An incomplete last row is zero padded.
+fn append_group_sibling_rows(out: &mut Vec<u8>, tree: &PerGroupTree, arity: usize, rows: usize) {
     let leaves = &tree.levels[0];
-    let num_pt = tree.levels[CACHE_FROM_LEVEL].len();
-
-    // Pack each level-1 parent's ARITY children into one plaintext.
-    let mut all_coeffs: Vec<u64> = Vec::with_capacity(num_pt * poly_degree);
-    let mut row = vec![0u8; entry_size_pt];
-    for r in 0..num_pt {
+    for r in 0..rows {
         for c in 0..arity {
-            let idx = r * arity + c;
-            let dst = &mut row[c * 32..c * 32 + 32];
-            if idx < leaves.len() {
-                dst.copy_from_slice(&leaves[idx]);
-            } else {
-                dst.copy_from_slice(&ZERO_HASH);
+            match leaves.get(r * arity + c) {
+                Some(hash) => out.extend_from_slice(hash),
+                None => out.extend_from_slice(&ZERO_HASH),
             }
         }
-        let coeffs = onion_unpack::pack_bytes_into_coefficients(&row, entry_size_pt, poly_degree);
-        all_coeffs.extend_from_slice(&coeffs);
     }
-
-    let mut server = PirServer::new(num_pt as u64);
-    assert!(
-        server.push_plaintexts(&all_coeffs, num_pt as u64, 0, &[]),
-        "push_plaintexts failed for {} group {}",
-        tree_kind,
-        group_id
-    );
-
-    // `save_db` only writes to a path; round-trip through a temp file to
-    // get the blob bytes, then concatenate into the consolidated file.
-    let temp = format!(
-        "{}/.merkle_onion_sib_{}_g{}.savetmp",
-        data_dir, tree_kind, group_id
-    );
-    assert!(
-        server.save_db(&temp),
-        "save_db failed for {} group {}",
-        tree_kind,
-        group_id
-    );
-    let blob = std::fs::read(&temp).unwrap_or_else(|e| panic!("read {}: {}", temp, e));
-    let _ = std::fs::remove_file(&temp);
-    blob
 }
 
 // ─── Build one tree kind (75 INDEX or 80 DATA groups) ───────────────────────
 
-/// Build all `k` per-group trees for one tree kind, write the consolidated
-/// sibling DB, and return the trees (for tree-tops + roots).
+/// Build all `k` per-group trees for one tree kind, write their sibling
+/// rows, and return the trees (for tree-tops + roots).
 fn build_tree_kind(
     tree_kind: &str,
     k: usize,
@@ -228,20 +186,8 @@ fn build_tree_kind(
         .collect();
 
     // Every group has the same bins_per_table → identical tree shape.
-    assert!(
-        trees[0].levels.len() >= 2,
-        "{} tree has no level-1 — bins_per_table {} too small",
-        tree_kind,
-        bins_per_table
-    );
     let depth = trees[0].levels.len() - 1;
-    let num_pt = trees[0].levels[CACHE_FROM_LEVEL].len();
-    assert!(
-        num_pt >= 2,
-        "{} sibling DB would have {} plaintext(s) — too small",
-        tree_kind,
-        num_pt
-    );
+    let rows = sibling_rows_per_group(&trees[0]);
     for (g, tree) in trees.iter().enumerate() {
         assert_eq!(
             tree.levels.len() - 1,
@@ -251,9 +197,9 @@ fn build_tree_kind(
             g
         );
         assert_eq!(
-            tree.levels[CACHE_FROM_LEVEL].len(),
-            num_pt,
-            "{} group {} sibling-DB size differs from group 0",
+            sibling_rows_per_group(tree),
+            rows,
+            "{} group {} sibling-row count differs from group 0",
             tree_kind,
             g
         );
@@ -263,89 +209,35 @@ fn build_tree_kind(
         "  [{}] {} groups, {} leaves/group, tree shape {:?} (depth {})",
         tree_kind, k, bins_per_table, shape, depth
     );
-    println!(
-        "  [{}] sibling DB: {} plaintexts/group (level-1 parent rows)",
-        tree_kind, num_pt
-    );
 
-    // 2. OnionPIR params for the per-group sibling DB.
-    let p = onionpir::params_info(num_pt as u64);
-    assert_eq!(
-        p.num_plaintexts as usize, num_pt,
-        "OnionPIR shaped the {} sibling DB to {} plaintexts, expected exactly {} \
-         — single-dimension exact sizing required (onionpir >= aa7710d)",
-        tree_kind, p.num_plaintexts, num_pt
-    );
-    assert_eq!(
-        p.entry_size as usize,
-        arity * 32,
-        "onionpir entry_size {} != arity*32 ({}) — stale onionpir crate linked",
-        p.entry_size,
-        arity * 32
-    );
-    let poly_degree = p.poly_degree as usize;
-    let entry_size_pt = p.entry_size as usize;
-
-    // 3. Build the k per-group sibling NTT DBs (serial — each NTT uses all
-    //    cores internally; the DBs are tiny so the loop is fast).
-    println!(
-        "  [{}] building {} per-group sibling NTT DBs...",
-        tree_kind, k
-    );
-    let t_sib = Instant::now();
-    let blobs: Vec<Vec<u8>> = (0..k)
-        .map(|g| {
-            build_group_sibling_db(
-                &trees[g],
-                arity,
-                poly_degree,
-                entry_size_pt,
-                g,
-                tree_kind,
-                data_dir,
-            )
-        })
-        .collect();
-
-    // 4. Write the consolidated sibling file. Every per-group DB has the
-    //    same num_pt → identical blob length, so a fixed-stride layout
-    //    needs no offset table.
-    let blob_len = blobs[0].len();
-    for (g, b) in blobs.iter().enumerate() {
-        assert_eq!(
-            b.len(),
-            blob_len,
-            "{} group {} sibling-DB blob is {} B, expected {} B",
-            tree_kind,
-            g,
-            b.len(),
-            blob_len
-        );
+    // 2. Write the sibling rows: fixed stride, so no offset table.
+    let row_bytes = arity * 32;
+    let sib_path = format!("{}/merkle_onion_sib_rows_{}.bin", data_dir, tree_kind);
+    let mut body = Vec::with_capacity(k * rows * row_bytes);
+    for tree in &trees {
+        append_group_sibling_rows(&mut body, tree, arity, rows);
     }
-    let sib_path = format!("{}/merkle_onion_sib_{}.bin", data_dir, tree_kind);
     {
-        let f = File::create(&sib_path).expect("create sibling file");
+        let f = File::create(&sib_path).expect("create sibling rows file");
         let mut w = BufWriter::with_capacity(16 * 1024 * 1024, f);
-        // 24-byte header: magic, K, arity, num_pt, blob_len.
-        w.write_all(&sib_magic(tree_kind).to_le_bytes()).unwrap();
+        // 24-byte header: magic, K, arity, rows per group, bytes per row.
+        w.write_all(&sib_rows_magic(tree_kind).to_le_bytes())
+            .unwrap();
         w.write_all(&(k as u32).to_le_bytes()).unwrap();
         w.write_all(&(arity as u32).to_le_bytes()).unwrap();
-        w.write_all(&(num_pt as u32).to_le_bytes()).unwrap();
-        w.write_all(&(blob_len as u32).to_le_bytes()).unwrap();
-        for b in &blobs {
-            w.write_all(b).unwrap();
-        }
+        w.write_all(&(rows as u32).to_le_bytes()).unwrap();
+        w.write_all(&(row_bytes as u32).to_le_bytes()).unwrap();
+        w.write_all(&body).unwrap();
         w.flush().unwrap();
     }
-    let sib_size = 24 + k * blob_len;
     println!(
-        "  [{}] wrote {} — {} groups × {} B = {:.1} MB ({:.2?})",
+        "  [{}] wrote {} — {} groups × {} rows × {} B = {:.1} MB",
         tree_kind,
         sib_path,
         k,
-        blob_len,
-        sib_size as f64 / 1e6,
-        t_sib.elapsed()
+        rows,
+        row_bytes,
+        (24 + body.len()) as f64 / 1e6
     );
     println!("  [{}] done in {:.2?}", tree_kind, t.elapsed());
 
@@ -470,7 +362,7 @@ fn main() {
         data_k * data_bins
     );
 
-    // 2. Build per-group trees + per-group sibling DBs.
+    // 2. Build per-group trees + per-group sibling rows.
     println!("\n[3] Building INDEX per-group trees...");
     let index_trees = build_tree_kind("index", index_k, index_bins, index_hashes, arity, &data_dir);
 

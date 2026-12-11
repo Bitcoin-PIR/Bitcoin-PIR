@@ -53,7 +53,7 @@ Because `tag_seed` is published in the database catalog and file headers (`INDEX
 - **Option B (`TAG_SIZE = 16`, Recommended for DB V3)**:
   - Derive the 16-byte tag using keyed `SHA-256(b"BitcoinPIR/tag/v3\0" || tag_seed_le || script_hash_32)[..16]` (removing any 64-bit `splitmix64` algebraic weakness on tags).
   - **DPF / HarmonyPIR impact**: INDEX bin width increases from `52 B` to `84 B` (`+32 B` per bin), increasing INDEX table RAM and HarmonyPIR INDEX hints by `61.5%`, while CHUNK tables (`44 B/slot`, which dominate total UTXO payload storage) and CHUNK hints stay completely unchanged.
-  - **OnionPIRv2 impact**: under the pinned `entry_size = 3328 B`, slots per bin drop from `221` (`floor(3328/15)`) to `144` (`floor(3328/23)`).
+  - **OnionPIRv2 impact**: under the earlier `entry_size = 3328 B` (`CONFIG_N2048_K1`), slots per bin drop from `221` (`floor(3328/15)`) to `144` (`floor(3328/23)`). Under the pinned `entry_size = 7680 B` (`CONFIG_N4096_K1_COMP`, see [`ONIONPIR_PARAMETERS.md`](./ONIONPIR_PARAMETERS.md)) they drop from `512` (`7680/15`) to `333` (`floor(7680/23)`, 21 bytes of padding).
 
 ### 2.4 Protocol & Backend Engine Compatibility
 - **CHUNK tables & per-bucket Merkle**: unaffected. `CHUNK_SLOT_SIZE = 44` indexes integer `chunk_id`s, and [`crates/protocol/core/src/merkle.rs`](../crates/protocol/core/src/merkle.rs) already hashes leaves and arity-`N` internal nodes with 32-byte `SHA-256`.
