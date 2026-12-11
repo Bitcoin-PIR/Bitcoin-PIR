@@ -116,6 +116,9 @@ describe('OnionPIR cross-language leakage diff (Phase 2.3 step D)', () => {
       const recorder = new BufferingLeakageRecorder();
       const client = new OnionPirWebClient({
         serverUrl: corpus.server_url,
+        // The Rust example records its corpus over the cleartext
+        // connection; the encrypted channel has other frame sizes.
+        useSecureChannel: false,
         onLog: () => { /* swallow logs */ },
       });
       client.setLeakageRecorder(recorder);

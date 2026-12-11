@@ -161,21 +161,24 @@ export function pinAcceptsBinary(
  * weikeng2.bitcoinpir.org — the Direct ORAM host since 2026-10-02: VPSBG
  * server 26939, an AMD EPYC 7713P (Milan), so its reports chain to the
  * Milan ARK and must meet AMD_MILAN_SEV_SNP_FLOOR. The snapshot-only Tier 3
- * runtime uses kernel 7.0.0-43 and recipe f78f4374, with no server identity:
- * a fresh channel key every boot, bound by the report. It
- * runs `unified_server --oram-only` (no DPF, HarmonyPIR or OnionPIR tables;
- * the attested root is the tagged ORAM-only root), builds Direct ORAM from
- * hash-checked in-memory inputs, and serves it free on a best-effort lane.
+ * runtime uses kernel 7.0.0-44, with no server identity: a fresh channel key
+ * every boot, bound by the report. It runs `oram_server` (Direct ORAM only:
+ * the binary links no DPF, HarmonyPIR or OnionPIR engine; the attested root
+ * is the tagged ORAM-only root), which builds Direct ORAM from hash-checked
+ * in-memory inputs at boot (`oram_server build-direct`) and serves it free
+ * on a best-effort lane. It answers the hybrid X25519 + ML-KEM-768 channel
+ * (`REQ_ATTEST_V3`).
  */
 export const PIR2_TIER3_PIN: ServerAttestPin = {
   // MEASUREMENT is the offline sev-snp-measure prediction for this UKI +
-  // pinned OVMF on 4 Milan vCPUs. The runtime binary remains the stripped
-  // r13 build (source 0ccff370); the measured startup now reconstructs db0
-  // from the native 976083 inputs. UKI tier3-20261116T183614Z-38ad900ede84.efi.
+  // pinned OVMF on 4 Milan vCPUs. The runtime binary is `oram_server` of r15,
+  // built on pir1 from main 7685d209 (`--locked --release`, strip
+  // --strip-debug, rustc 1.94.1); the measured startup reconstructs db0 from
+  // the native 976083 inputs. UKI tier3-20261211T121606Z-3f802bbdf051.efi.
   measurementHex:
-    '614e68425905b2ce9199c8b1d1a776f3e65e6dce37c3769578c4673845207fe46dc9d0865459bf023b023c525667cdea',
+    '893717b5ec01d8c62b8b341a2e2cced7c5ec689c777d5160799025e7aee113f1aaae83177672aef9cdc2ef26baefddcc',
   binarySha256Hex:
-    'eec60270307c9439f97d6d1b57894d52be2df1b0c008c43fccc34e7bfc73c0ac',
+    '587c86bce164ba67f7b109a151fc3ea4fd3532e98ccd0cab7644f4f12076e926',
   description: 'weikeng2.bitcoinpir.org (VPSBG server 26939, AMD Milan SEV-SNP, base 976083: Direct ORAM only, best-effort free)',
 };
 
