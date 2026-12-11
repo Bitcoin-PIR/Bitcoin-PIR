@@ -821,7 +821,12 @@ fn decode_oram_lookup_response_version(
         return decode_oram_lookup_result(&response[1..]);
     }
     if response[0] == RESP_ERROR {
-        return Err(decode_error_response(response));
+        return Err(match decode_error_response(response) {
+            PirError::ServerError(message) => {
+                PirError::ServerError(explain_chunk_budget_refusal(message))
+            }
+            other => other,
+        });
     }
     Err(PirError::UnexpectedResponse {
         expected: if schema == DbSchema::V3 {
@@ -925,6 +930,32 @@ fn decode_utxo_entries(data: &[u8]) -> PirResult<Vec<UtxoEntry>> {
         });
     }
     Ok(entries)
+}
+
+/// A lookup frame has a fixed number of ORAM accesses, and the CHUNK reads
+/// of all its scripts share what the INDEX reads leave. The server refuses a
+/// frame whose scripts need more (`apps/oram-server`: "chunk demand N exceeds
+/// remaining access budget M"); say what that means for the caller.
+fn explain_chunk_budget_refusal(message: String) -> String {
+    let numbers = message
+        .split_once("chunk demand ")
+        .and_then(|(_, rest)| rest.split_once(" exceeds remaining access budget "))
+        .and_then(|(demand, budget)| {
+            let budget = budget
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap_or("");
+            Some((demand.parse::<u64>().ok()?, budget.parse::<u64>().ok()?))
+        });
+    let Some((demand, budget)) = numbers else {
+        return message;
+    };
+    format!(
+        "{message}. The scripts of this request hold {demand} chunks of UTXO data; one Direct \
+         ORAM lookup reads at most {budget}, for all its scripts together. An address with more \
+         chunks than that cannot be served by Direct ORAM: query it with DPF-PIR, HarmonyPIR \
+         or OnionPIR. Several smaller addresses fit when sent in separate requests."
+    )
 }
 
 fn decode_error_response(response: &[u8]) -> PirError {

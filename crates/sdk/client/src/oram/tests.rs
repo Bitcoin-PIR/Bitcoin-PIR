@@ -263,6 +263,28 @@ async fn hash160_lookups_refuse_a_known_v3_database_before_send() {
 }
 
 #[test]
+fn a_chunk_budget_refusal_is_explained() {
+    let refusal =
+        "Direct ORAM lookup failed: direct ORAM chunk demand 72 exceeds remaining access budget 25";
+    let mut response = vec![RESP_ERROR];
+    response.extend_from_slice(&(refusal.len() as u32).to_le_bytes());
+    response.extend_from_slice(refusal.as_bytes());
+    let message = match decode_oram_lookup_response(&response).unwrap_err() {
+        PirError::ServerError(message) => message,
+        other => panic!("expected ServerError, got {other:?}"),
+    };
+    assert!(message.starts_with(refusal));
+    assert!(message.contains("hold 72 chunks"));
+    assert!(message.contains("reads at most 25"));
+    assert!(message.contains("DPF-PIR, HarmonyPIR or OnionPIR"));
+
+    // Another server error is passed through unchanged.
+    for other in ["nope", "chunk demand x exceeds remaining access budget 25"] {
+        assert_eq!(explain_chunk_budget_refusal(other.to_string()), other);
+    }
+}
+
+#[test]
 fn decode_error_response_accepts_length_prefixed_envelope() {
     let mut response = vec![RESP_ERROR];
     response.extend_from_slice(&4u32.to_le_bytes());
