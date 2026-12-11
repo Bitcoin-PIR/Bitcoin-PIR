@@ -155,8 +155,8 @@ use pir_sdk::UtxoEntry;
 
 #[cfg(feature = "onion")]
 use crate::onion_merkle::{
-    parse_onionpir_merkle, verify_onion_merkle_batch, OnionMerkleInfo, OnionMerkleLeaf,
-    OnionTreeKind,
+    parse_onionpir_merkle, verify_onion_merkle_batch, ConnectionTreeTops, OnionMerkleInfo,
+    OnionMerkleLeaf, OnionTreeKind,
 };
 
 #[cfg(feature = "onion")]
@@ -467,6 +467,9 @@ pub struct OnionClient {
     /// unverified (matching DpfClient's `has_bucket_merkle=false` path).
     #[cfg(feature = "onion")]
     onion_merkle: std::collections::HashMap<u8, OnionMerkleInfo>,
+    /// Anchor-checked OnionPIR Merkle tree-tops fetched on this connection.
+    #[cfg(feature = "onion")]
+    onion_tree_tops: ConnectionTreeTops,
     /// Cached raw JSON info (so we can re-parse per-DB params on demand).
     info_json: Option<String>,
     #[cfg(feature = "onion")]
@@ -499,6 +502,8 @@ impl OnionClient {
             onion_params: std::collections::HashMap::new(),
             #[cfg(feature = "onion")]
             onion_merkle: std::collections::HashMap::new(),
+            #[cfg(feature = "onion")]
+            onion_tree_tops: ConnectionTreeTops::default(),
             info_json: None,
             #[cfg(feature = "onion")]
             fhe: None,
@@ -645,6 +650,7 @@ impl OnionClient {
         {
             self.fhe = None;
             self.onion_merkle.clear();
+            self.onion_tree_tops.clear();
         }
     }
 
@@ -693,7 +699,13 @@ impl OnionClient {
         })?;
         info.super_root = roots.onion_super_root;
         let conn = self.conn.as_mut().ok_or(PirError::NotConnected)?;
-        crate::onion_merkle::preflight_onion_tree_tops(conn.as_mut(), &info, db_id).await?;
+        crate::onion_merkle::preflight_onion_tree_tops(
+            conn.as_mut(),
+            &info,
+            db_id,
+            &mut self.onion_tree_tops,
+        )
+        .await?;
         self.verified_tree_tops.insert(db_id);
         Ok(())
     }
@@ -1352,6 +1364,7 @@ impl OnionClient {
             &secret_key,
             db_info.db_id,
             leakage,
+            &mut self.onion_tree_tops,
         )
         .await?;
 

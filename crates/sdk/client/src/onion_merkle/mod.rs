@@ -22,6 +22,11 @@
 //! sibling DB (whose plaintexts are the level-1 parent rows). The verifier
 //! then walks the cached tree-top to the per-group root.
 //!
+//! The consolidated tree-top blob is the same on both TREE_TOP opcodes and
+//! does not depend on the query, so it is fetched and anchor-checked once
+//! per connection and database ([`ConnectionTreeTops`]) and reused by every
+//! later sub-tree verification on that connection.
+//!
 //! The flat per-table trees — and the `gid`-cuckoo + `pbc_plan_rounds`-over-
 //! gids machinery their sibling fetch needed (the batch-size leak,
 //! MERKLE_COLOCATION_REVIEW.md §1) — are **gone**.
@@ -161,7 +166,7 @@ impl OnionTreeKind {
 }
 
 /// Per-kind sibling-DB parameters (one for INDEX, one for DATA).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OnionMerkleKindInfo {
     /// Number of PBC groups = number of per-group trees = number of FHE
     /// queries in one sibling pass.
@@ -174,7 +179,7 @@ pub struct OnionMerkleKindInfo {
 
 /// Per-group OnionPIR Merkle metadata for one DB, parsed from the server's
 /// `onionpir_merkle` JSON section.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OnionMerkleInfo {
     /// Merkle arity (children per internal node) — `≈ entry_size / 32`,
     /// same for every per-group tree.
@@ -249,6 +254,27 @@ impl OnionTreeTopCache {
     /// The per-group root = the single hash in the last cached level.
     pub fn root(&self) -> Option<Hash256> {
         self.levels.last().and_then(|lvl| lvl.first().copied())
+    }
+}
+
+/// Anchor-checked tree-tops of the databases queried on one connection.
+///
+/// An entry holds the parsed blob together with the exact
+/// [`OnionMerkleInfo`] — anchor `super_root` included — that
+/// [`check_tree_top_anchor`] accepted it for, and is reused only for an
+/// equal `info`. The owner drops the whole cache with the connection, so an
+/// entry is keyed by `(server, db_id, super_root)`.
+#[derive(Default)]
+pub struct ConnectionTreeTops(HashMap<u8, (OnionMerkleInfo, Arc<Vec<OnionTreeTopCache>>)>);
+
+impl ConnectionTreeTops {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn get(&self, db_id: u8, info: &OnionMerkleInfo) -> Option<Arc<Vec<OnionTreeTopCache>>> {
+        let (bound_info, tops) = self.0.get(&db_id)?;
+        (bound_info == info).then(|| tops.clone())
     }
 }
 
@@ -714,26 +740,66 @@ fn check_tree_top_anchor(
     true
 }
 
+/// The tree-tops bound to `info`: the connection's cached copy, else a fetch
+/// on `tree`'s TREE_TOP opcode that is cached once it matches the anchor.
+/// `Ok(None)` when the fetched blob does not match the anchor.
+async fn bound_tree_tops(
+    conn: &mut dyn PirTransport,
+    tree: OnionTreeKind,
+    info: &OnionMerkleInfo,
+    db_id: u8,
+    leakage_recorder: Option<&Arc<dyn LeakageRecorder>>,
+    cache: &mut ConnectionTreeTops,
+) -> PirResult<Option<Arc<Vec<OnionTreeTopCache>>>> {
+    if let Some(tops) = cache.get(db_id, info) {
+        return Ok(Some(tops));
+    }
+    let req = encode_tree_top_request(tree.req_tree_top(), db_id);
+    let request_bytes = req.len() as u64;
+    let resp = conn.roundtrip(&req).await?;
+    if let Some(rec) = leakage_recorder {
+        rec.record_round(
+            "onion",
+            RoundProfile {
+                kind: RoundKind::MerkleTreeTops,
+                server_id: 0,
+                db_id: Some(db_id),
+                request_bytes,
+                response_bytes: (resp.len() as u64).saturating_add(4),
+                items: Vec::new(),
+            },
+        );
+    }
+    let response_context = format!("OnionPIR {} tree-top response", tree.name());
+    let blob = response_payload(&resp, tree.resp_tree_top(), &response_context)?;
+    let all_tops = parse_onion_tree_top_cache(blob)?;
+    log::info!(
+        "[PIR-AUDIT] OnionPIR Merkle {} tree-top: {} trees parsed (arity={})",
+        tree.name(),
+        all_tops.len(),
+        info.arity,
+    );
+    if !check_tree_top_anchor(info, blob, &all_tops) {
+        return Ok(None);
+    }
+    let all_tops = Arc::new(all_tops);
+    cache.0.insert(db_id, (info.clone(), all_tops.clone()));
+    Ok(Some(all_tops))
+}
+
 /// Fetch and bind the consolidated tree-top blob before any address query.
 pub(crate) async fn preflight_onion_tree_tops(
     conn: &mut dyn PirTransport,
     info: &OnionMerkleInfo,
     db_id: u8,
+    cache: &mut ConnectionTreeTops,
 ) -> PirResult<()> {
-    let req = encode_tree_top_request(OnionTreeKind::Index.req_tree_top(), db_id);
-    let resp = conn.roundtrip(&req).await?;
-    let blob = response_payload(
-        &resp,
-        OnionTreeKind::Index.resp_tree_top(),
-        "OnionPIR tree-top preflight response",
-    )?;
-    let tops = parse_onion_tree_top_cache(blob)?;
-    if !check_tree_top_anchor(info, blob, &tops) {
-        return Err(PirError::VerificationFailed(
+    match bound_tree_tops(conn, OnionTreeKind::Index, info, db_id, None, cache).await? {
+        Some(_) => Ok(()),
+        None => Err(PirError::VerificationFailed(
             "OnionPIR tree-tops do not match installed onion_super_root".into(),
-        ));
+        )),
     }
-    Ok(())
 }
 
 // ─── Tree-top walk ──────────────────────────────────────────────────────────
@@ -832,6 +898,8 @@ fn validate_duplicate_leaf_hashes(leaves: &[OnionMerkleLeaf]) -> PirResult<()> {
 /// * `client_id`, `secret_key` — FHE state from the `OnionClient`'s
 ///   `FheState`. The sibling FHE client is created from these.
 /// * `db_id` — DB under verification.
+/// * `tree_tops` — the connection's tree-top cache; the blob is fetched
+///   only when it holds none bound to `info`.
 ///
 /// **Both** sub-trees are always verified, even when one has no leaves —
 /// `verify_sub_tree` issues one all-dummy K-padded sibling pass for an empty
@@ -840,6 +908,7 @@ fn validate_duplicate_leaf_hashes(leaves: &[OnionMerkleLeaf]) -> PirResult<()> {
 ///
 /// On decode / protocol error the function propagates; on individual leaf
 /// verification failure the verdict map entry is `false` (not an error).
+#[allow(clippy::too_many_arguments)]
 pub async fn verify_onion_merkle_batch(
     conn: &mut dyn PirTransport,
     info: &OnionMerkleInfo,
@@ -848,6 +917,7 @@ pub async fn verify_onion_merkle_batch(
     secret_key: &[u8],
     db_id: u8,
     leakage_recorder: Option<Arc<dyn LeakageRecorder>>,
+    tree_tops: &mut ConnectionTreeTops,
 ) -> PirResult<OnionMerkleVerdicts> {
     // Validate the whole INDEX + DATA batch before issuing either sub-tree's
     // tree-top request. A contradictory duplicate in DATA must not allow the
@@ -875,6 +945,7 @@ pub async fn verify_onion_merkle_batch(
         secret_key,
         db_id,
         leakage_recorder.as_ref(),
+        tree_tops,
     )
     .await?;
     for ((g, b), ok) in index_verdicts {
@@ -895,6 +966,7 @@ pub async fn verify_onion_merkle_batch(
         secret_key,
         db_id,
         leakage_recorder.as_ref(),
+        tree_tops,
     )
     .await?;
     for ((g, b), ok) in data_verdicts {
@@ -906,7 +978,8 @@ pub async fn verify_onion_merkle_batch(
 
 /// Verify a single sub-tree (INDEX or DATA). Returns `(pbc_group, bin) → verified`.
 ///
-/// Per-group walk: fetch + anchor-check the tree-top blob, then for each
+/// Per-group walk: take the anchor-checked tree-tops (fetching them when the
+/// connection has none cached), then for each
 /// "pass" issue one K-padded FHE sibling round (one query per PBC group,
 /// real-row for groups with a leaf, random-row dummy for the rest), fold the
 /// decrypted sibling row into the leaf's running hash, and walk the cached
@@ -925,6 +998,7 @@ async fn verify_sub_tree(
     secret_key: &[u8],
     db_id: u8,
     leakage_recorder: Option<&Arc<dyn LeakageRecorder>>,
+    tree_tops: &mut ConnectionTreeTops,
 ) -> PirResult<HashMap<(usize, u32), bool>> {
     let arity = info.arity;
     let kind = *info.kind(tree);
@@ -933,46 +1007,19 @@ async fn verify_sub_tree(
 
     let mut out: HashMap<(usize, u32), bool> = HashMap::new();
 
-    // ── 1. Fetch the consolidated 155-tree tree-top blob ────────────────
-    let req = encode_tree_top_request(tree.req_tree_top(), db_id);
-    let request_bytes = req.len() as u64;
-    let resp = conn.roundtrip(&req).await?;
-    if let Some(rec) = leakage_recorder {
-        rec.record_round(
-            "onion",
-            RoundProfile {
-                kind: RoundKind::MerkleTreeTops,
-                server_id: 0,
-                db_id: Some(db_id),
-                request_bytes,
-                response_bytes: (resp.len() as u64).saturating_add(4),
-                items: Vec::new(),
-            },
-        );
-    }
-    let response_context = format!("OnionPIR {} tree-top response", tree.name());
-    let blob = response_payload(&resp, tree.resp_tree_top(), &response_context)?;
-    let all_tops = parse_onion_tree_top_cache(blob)?;
-    log::info!(
-        "[PIR-AUDIT] OnionPIR Merkle {} tree-top: {} trees parsed (arity={})",
-        tree.name(),
-        all_tops.len(),
-        arity,
-    );
-
-    // ── 2. Bind the blob to the server-declared super-root ──────────────
+    // ── 1–2. Tree-tops bound to the super-root (cached per connection) ──
     //
-    // A super-root mismatch means the blob contradicts the root the server
-    // itself declared (corruption, DB-version skew, or equivocation). Every
-    // probed leaf fails; the sibling rounds would prove nothing, so skip
-    // them. Note the anchor is server-supplied, not attested — see the
-    // module-level trust-model notes.
-    if !check_tree_top_anchor(info, blob, &all_tops) {
+    // A super-root mismatch means the blob contradicts the selected anchor
+    // (corruption, DB-version skew, or equivocation). Every probed leaf
+    // fails; the sibling rounds would prove nothing, so skip them.
+    let Some(all_tops) =
+        bound_tree_tops(conn, tree, info, db_id, leakage_recorder, tree_tops).await?
+    else {
         for l in leaves {
             out.insert((l.pbc_group, l.bin), false);
         }
         return Ok(out);
-    }
+    };
     let index_k = info.index.k;
 
     // ── 3. Deduplicate leaves by (pbc_group, bin) ───────────────────────

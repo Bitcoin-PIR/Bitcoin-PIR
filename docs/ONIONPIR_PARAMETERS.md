@@ -227,8 +227,11 @@ that of the last three of that run's seven batches; its first four took
 20.6 to 39.9 s, for a reason that was not investigated. The "before"
 bytes are the wire profile recorded against the production server in
 `web/test/fixtures/onion_corpus.json`; both byte counts include the Merkle
-tree-tops, which a client fetches with every batch (2,380,018 bytes before,
-459,378 now).
+tree-tops, which the clients of these runs fetched twice with every batch
+(2,380,018 bytes before, 459,378 now). The clients have since kept the
+tree-tops for the connection: the first batch of a connection fetches them
+once (229,689 bytes) and later batches do not, which takes 459,378 bytes off
+the received bytes of every later batch.
 
 The browser client was run in headless Chrome 158: the page's TypeScript
 client and the WASM artifact of this change, under the page's
