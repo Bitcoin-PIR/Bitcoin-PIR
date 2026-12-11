@@ -446,7 +446,7 @@
 
                     <section>
                         <h2>The runtime trust chain</h2>
-	<div class="chain-diagram">git commit  ──build──▶  unified_server binary
+	<div class="chain-diagram">git commit  ──build──▶  oram_server binary
 	       │
 	       │             dracut + ukify
 	       ▼                  │
@@ -487,19 +487,19 @@
                             <table class="pin-table">
                                 <tr>
                                     <td>MEASUREMENT</td>
-                                    <td>614e68425905b2ce9199c8b1d1a776f3e65e6dce37c3769578c4673845207fe46dc9d0865459bf023b023c525667cdea</td>
+                                    <td>893717b5ec01d8c62b8b341a2e2cced7c5ec689c777d5160799025e7aee113f1aaae83177672aef9cdc2ef26baefddcc</td>
                                 </tr>
                                 <tr>
                                     <td>UKI sha256</td>
-                                    <td>38ad900ede84002212fff4feb0a8ea832bd6fb0a901e552650ed3c68022ae4d1</td>
+                                    <td>3f802bbdf0519005e5c0bcc10543b3b7315c0baf39f86dc7fe9c4899b6f9db8c</td>
                                 </tr>
                                 <tr>
                                     <td>binary sha256</td>
-                                    <td>eec60270307c9439f97d6d1b57894d52be2df1b0c008c43fccc34e7bfc73c0ac</td>
+                                    <td>587c86bce164ba67f7b109a151fc3ea4fd3532e98ccd0cab7644f4f12076e926</td>
                                 </tr>
                                 <tr>
                                     <td>server git rev</td>
-                                    <td>0ccff37005838c111b3c1198a65d3366cb95b13b</td>
+                                    <td>7685d20991abe3d134fed27084e5e51f602e7498</td>
                                 </tr>
                                 <tr>
                                     <td>OVMF sha256</td>
@@ -565,9 +565,9 @@
                                 <h3>Get or rebuild the UKI</h3>
                                 <p>
                                     The current operator-archived artifact is
-                                    <code>tier3-20261116T183614Z-38ad900ede84.efi</code>, the
+                                    <code>tier3-20261211T121606Z-3f802bbdf051.efi</code>, the
                                     ORAM-only Tier 3 UKI for the AMD Milan host
-                                    (<code>unified_server --oram-only</code>, direct ORAM
+                                    (<code>oram_server</code>, direct ORAM
                                     lookups for db_id 0 at height 976083).
                                     It is a large runtime artifact, so this page pins the
                                     exact bytes by hash and records the rebuild route
@@ -576,33 +576,32 @@
                                     is not a public download URL.
                                 </p>
                                 <p class="meta" style="margin-top: 6px;">
-                                    Verify: <code>sha256sum tier3-20261116T183614Z-38ad900ede84.efi</code> →
-                                    <code>38ad900ede84002212fff4feb0a8ea832bd6fb0a901e552650ed3c68022ae4d1</code>
+                                    Verify: <code>sha256sum tier3-20261211T121606Z-3f802bbdf051.efi</code> →
+                                    <code>3f802bbdf0519005e5c0bcc10543b3b7315c0baf39f86dc7fe9c4899b6f9db8c</code>
                                 </p>
 <pre><code># Operator-only shortcut: retrieve the exact deployed bytes.
-scp pir-hetzner:/home/pir/build-prep/base-976083-20261116/runtime-uki-archive/tier3-20261116T183614Z-38ad900ede84.efi .</code></pre>
+scp pir-hetzner:/home/pir/pir2-builds/r15-7685d209/archive/tier3/tier3-20261211T121606Z-3f802bbdf051.efi .</code></pre>
                                 <p class="meta" style="margin-top: 6px;">
                                     Or perform a functional source rebuild. This is not
                                     a byte-identical reproduction of the production artifact:
-                                    the production C++ objects embed their checkout path,
-                                    and exact output also depends on Rust 1.94.1, GCC 13.3,
-                                    GNU ld 2.42, and the host's UKI inputs.
+                                    the production binary embeds the paths of its checkout
+                                    and of its <code>CARGO_HOME</code>
+                                    (<code>/home/pir/pir2-builds/r15-7685d209/source</code> and
+                                    <code>…/cargo-home</code>), and exact output also depends on
+                                    Rust 1.94.1, GCC 13.3, GNU ld 2.42, and the host's UKI inputs.
                                 </p>
 <pre><code>git clone https://github.com/Bitcoin-PIR/Bitcoin-PIR.git BitcoinPIR-runtime-repro
 cd BitcoinPIR-runtime-repro
-git checkout 0ccff37005838c111b3c1198a65d3366cb95b13b
-cargo build --locked --release -p runtime --features cuckoo-oram --bin unified_server
-strip --strip-debug target/release/unified_server
-cargo build --locked --release --manifest-path vendor/bitcoinpir-oram/Cargo.toml --bin oramctl
-strip --strip-debug vendor/bitcoinpir-oram/target/release/oramctl
+git checkout 7685d20991abe3d134fed27084e5e51f602e7498
+cargo build --locked --release -p oram-server --bin oram_server
+strip --strip-debug target/release/oram_server
 
-# Use the snapshot-only startup recipe with the retained runtime binaries.
-git checkout f78f4374818e4970c3863526fccb8c85022bf3c0
-sudo env KERNEL=/boot/vmlinuz-7.0.0-43-generic \
-ORAMCTL="$PWD/vendor/bitcoinpir-oram/target/release/oramctl" \
+# The same commit holds the startup recipe; the one binary also builds the
+# ORAM images at boot (oram_server build-direct).
+sudo env KERNEL=/boot/vmlinuz-7.0.0-44-generic \
 OUT="$PWD/bpir-tier3-functional-rebuild-976083.efi" \
-BINARY="$PWD/target/release/unified_server" \
-BPIR_UNIFIED_SERVER_BIN="$PWD/target/release/unified_server" \
+BINARY="$PWD/target/release/oram_server" \
+BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
 ./scripts/build_uki_tier3.sh</code></pre>
                                 <p class="meta" style="margin-top: 6px;">
                                     Exact UKI bytes also depend on the documented build-host
@@ -625,7 +624,7 @@ BPIR_UNIFIED_SERVER_BIN="$PWD/target/release/unified_server" \
 	    --vcpus 4 \
 	    --vcpu-sig 0x00A00F11 \
 	    --ovmf OVMF_SEV_MEASUREDBOOT_4M.fd \
-	    --kernel tier3-20261116T183614Z-38ad900ede84.efi \
+	    --kernel tier3-20261211T121606Z-3f802bbdf051.efi \
 	    --guest-features 0x1</code></pre>
                             </li>
 
@@ -633,8 +632,8 @@ BPIR_UNIFIED_SERVER_BIN="$PWD/target/release/unified_server" \
                                 <h3>Verify the live report and AMD chain</h3>
 	<pre><code>cargo build --locked --release --bin bpir-admin -p bpir-admin
 ./target/release/bpir-admin attest wss://weikeng2.bitcoinpir.org \
-    --expect-measurement 614e68425905b2ce9199c8b1d1a776f3e65e6dce37c3769578c4673845207fe46dc9d0865459bf023b023c525667cdea \
-    --expect-binary      eec60270307c9439f97d6d1b57894d52be2df1b0c008c43fccc34e7bfc73c0ac \
+    --expect-measurement 893717b5ec01d8c62b8b341a2e2cced7c5ec689c777d5160799025e7aee113f1aaae83177672aef9cdc2ef26baefddcc \
+    --expect-binary      587c86bce164ba67f7b109a151fc3ea4fd3532e98ccd0cab7644f4f12076e926 \
     --expect-ark-fingerprint 69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd
 ./target/release/bpir-admin channel-test wss://weikeng2.bitcoinpir.org \
     --expect-ark-fingerprint 69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd</code></pre>

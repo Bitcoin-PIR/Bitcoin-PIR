@@ -721,8 +721,8 @@ function databaseProofFromAttestedBuildEvidence(
 export const ORAM_ONLY_ROOT_DOMAIN_TAG = 'BPIR-ORAM-ONLY-ROOT-V1';
 
 /**
- * `sha256(BPIR-ORAM-ONLY-ROOT-V1 || manifestRoot)`: the per-database root a
- * server started with `--oram-only` attests in place of the manifest root,
+ * `sha256(BPIR-ORAM-ONLY-ROOT-V1 || manifestRoot)`: the per-database root
+ * `oram_server` attests in place of the manifest root,
  * because it holds none of the PIR table files the manifest lists
  * (`pir_core::attest::oram_only_manifest_root`).
  */
