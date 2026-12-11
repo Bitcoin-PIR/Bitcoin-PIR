@@ -707,8 +707,11 @@ function databaseProofFromAttestedBuildEvidence(
     onionTotalPackedEntries: evidence.onionLayoutV2?.totalPackedEntries,
     onionIndexBinsPerTable: evidence.onionLayoutV2?.indexBinsPerTable,
     onionChunkBinsPerTable: evidence.onionLayoutV2?.chunkBinsPerTable,
+    // A DB V3 bin ends in a 256-byte Merkle path; its slots fill the rest.
     onionIndexSlotsPerBin: evidence.version >= 2
-      ? Math.floor(evidence.onionEntrySize / (evidence.version === 3 ? 23 : 15))
+      ? (evidence.version === 3
+        ? Math.floor(Math.max(evidence.onionEntrySize - 256, 0) / 23)
+        : Math.floor(evidence.onionEntrySize / 15))
       : undefined,
     onionIndexSlotSize: evidence.version >= 2 ? (evidence.version === 3 ? 23 : 15) : undefined,
   };
