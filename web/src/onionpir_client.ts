@@ -29,6 +29,8 @@ import { findEntryInOnionPirIndexResult } from './scan.js';
 import { ManagedWebSocket } from './ws.js';
 import { catalogSchemaVersion, fetchServerInfoJson } from './server-info.js';
 import {
+  initSdkWasm,
+  isSdkWasmReady,
   requireSdkWasm,
   type WasmAnnounceVerification,
   type WasmDatabaseProof,
@@ -1122,6 +1124,11 @@ export class OnionPirWebClient {
    * server has a channel key, then check the operator identity (when a key is
    * pinned) and enable credits. Outcomes go to the callbacks. */
   private async attestAndUpgrade(socket: ManagedWebSocket): Promise<void> {
+    // The attestation and the channel run in the SDK WASM; load it here, as
+    // the DPF, HarmonyPIR and ORAM adapters do, for a caller that has not.
+    if (!isSdkWasmReady() && !(await initSdkWasm())) {
+      throw new Error('PIR SDK WASM failed to load');
+    }
     const { att, channel, keyExchange } = await openStandaloneSecureChannel(
       (frame) => socket.sendRaw(frame),
       (attested) => {
