@@ -5,7 +5,7 @@ pub const REPORT_DATA_V3_DOMAIN: &[u8] =
     b"BitcoinPIR/attested-builder/build-evidence/report-data/v3\0";
 pub const PARAMS_HASH_V3_DOMAIN: &[u8] = b"BPIR_BUILD_PARAMS_V3\0";
 
-/// Canonical DB V3 build geometry (32-byte script key, 16-byte tag).
+/// Canonical DB V3 build geometry (32-byte script key, 8-byte keyed tag).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuildParamsV3 {
     pub utxo_entry_bytes: u16,
@@ -31,8 +31,8 @@ impl BuildParamsV3 {
             utxo_entry_bytes: 80,
             script_hash_bytes: 32,
             index_record_bytes: 37,
-            tag_bytes: 16,
-            index_slot_bytes: 21,
+            tag_bytes: 8,
+            index_slot_bytes: 13,
             onion_index_record_bytes: 39,
             index_bins_per_table,
             chunk_bins_per_table,
@@ -44,10 +44,10 @@ impl BuildParamsV3 {
         if self.utxo_entry_bytes != 80
             || self.script_hash_bytes != 32
             || self.index_record_bytes != 37
-            || self.tag_bytes != 16
-            || self.index_slot_bytes != 21
+            || self.tag_bytes != 8
+            || self.index_slot_bytes != 13
             || self.onion_index_record_bytes != 39
-            || self.onion.index_slot_size != 23
+            || self.onion.in_bin_merkle_levels != ONION_V3_IN_BIN_MERKLE_LEVELS
         {
             return Err(DbAttestError::Malformed("invalid DB V3 layout constants"));
         }

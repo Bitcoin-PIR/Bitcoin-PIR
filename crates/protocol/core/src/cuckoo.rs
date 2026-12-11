@@ -401,7 +401,7 @@ pub fn read_cuckoo_header_with_anchor(
     }
 
     // Header bytes 12..16 are slots_per_bin, not slot_size. The V3 magic
-    // selects INDEX_SLOT_V3_SIZE in mmap loaders; the header layout is unchanged.
+    // selects the DB V3 keys, tags and seeds; the header layout is unchanged.
     let bins_per_table = u32::from_le_bytes(data[16..20].try_into().unwrap()) as usize;
     let master_seed = u64::from_le_bytes(data[24..32].try_into().unwrap());
     let tag_seed = if legacy_params.has_tag_seed && legacy_params.header_size >= 40 {

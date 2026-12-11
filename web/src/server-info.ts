@@ -334,19 +334,19 @@ export interface DatabaseCatalogEntry {
   /** Defaults to V2 when an old server omits schema metadata. */
   schemaVersion?: 2 | 3;
   scriptHashLength?: 20 | 32;
-  tagSize?: 8 | 16;
-  indexSlotSize?: 13 | 21;
+  tagSize?: 8;
+  indexSlotSize?: 13;
 }
 
 export function catalogSchemaVersion(db: DatabaseCatalogEntry): 2 | 3 {
   const schemaVersion = db.schemaVersion ?? 2;
   const scriptHashLength = db.scriptHashLength ?? (schemaVersion === 3 ? 32 : 20);
-  const tagSize = db.tagSize ?? (schemaVersion === 3 ? 16 : 8);
+  const tagSize = db.tagSize ?? 8;
   const indexSlotSize = db.indexSlotSize ?? tagSize + 5;
   if (
     (schemaVersion !== 2 && schemaVersion !== 3) ||
     (schemaVersion === 2 && (scriptHashLength !== 20 || tagSize !== 8 || indexSlotSize !== 13)) ||
-    (schemaVersion === 3 && (scriptHashLength !== 32 || tagSize !== 16 || indexSlotSize !== 21))
+    (schemaVersion === 3 && (scriptHashLength !== 32 || tagSize !== 8 || indexSlotSize !== 13))
   ) {
     throw new Error(`Invalid DB schema tuple for db_id ${db.dbId}`);
   }
@@ -421,11 +421,11 @@ export function databaseCatalogFromWasmJson(raw: any): DatabaseCatalog {
           db.scriptHashLength ?? 20,
           `databases[${index}].scriptHashLength`,
         ) as 20 | 32,
-        tagSize: asNumber(db.tagSize ?? 8, `databases[${index}].tagSize`) as 8 | 16,
+        tagSize: asNumber(db.tagSize ?? 8, `databases[${index}].tagSize`) as 8,
         indexSlotSize: asNumber(
           db.indexSlotSize ?? 13,
           `databases[${index}].indexSlotSize`,
-        ) as 13 | 21,
+        ) as 13,
       };
     }),
   };
@@ -515,8 +515,8 @@ export function decodeDatabaseCatalog(data: Uint8Array): DatabaseCatalog {
       pos += 3;
       if (tuple[0] === 2 && tuple[1] === 20 && tuple[2] === 8) {
         Object.assign(db, { schemaVersion: 2, scriptHashLength: 20, tagSize: 8, indexSlotSize: 13 });
-      } else if (tuple[0] === 3 && tuple[1] === 32 && tuple[2] === 16) {
-        Object.assign(db, { schemaVersion: 3, scriptHashLength: 32, tagSize: 16, indexSlotSize: 21 });
+      } else if (tuple[0] === 3 && tuple[1] === 32 && tuple[2] === 8) {
+        Object.assign(db, { schemaVersion: 3, scriptHashLength: 32, tagSize: 8, indexSlotSize: 13 });
       } else {
         throw new Error(`Invalid catalog schema tuple for db_id ${db.dbId}: ${tuple.join(',')}`);
       }

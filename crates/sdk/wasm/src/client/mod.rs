@@ -321,7 +321,7 @@ fn database_proof_json(roots: &VerifiedDatabaseRoots) -> serde_json::Value {
         "onionSuperRootHex": roots.onion_super_root_hex(),
         "onionEntrySize": roots.onion_entry_size,
         "proofVersion": match onion {
-            Some(layout) if layout.index_slot_size == 23 => 3,
+            Some(layout) if layout.in_bin_merkle_levels != 0 => 3,
             Some(_) => 2,
             None => 1,
         },

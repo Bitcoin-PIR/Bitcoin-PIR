@@ -3,7 +3,7 @@ use super::*;
 // ─── INDEX-level scan result ────────────────────────────────────────────────
 
 #[cfg(feature = "onion")]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct IndexResult {
     pub(super) entry_id: u32,
     pub(super) byte_offset: u16,
@@ -80,12 +80,13 @@ pub(super) fn scan_index_bin_with_layout(
     slot_size: usize,
 ) -> PirResult<Option<IndexResult>> {
     // A tag and a slot size of different schemas is an error, not "not found".
-    if !matches!(tag.len(), 8 | 16) || slot_size != tag.len() + 7 {
+    if tag.len() != 8 || slot_size != tag.len() + 7 {
         return Err(PirError::InvalidState(format!(
             "Onion INDEX slot size {slot_size} does not match a {}-byte tag",
             tag.len()
         )));
     }
+    let mut found = None;
     for slot in 0..slots_per_bin {
         let off = slot * slot_size;
         if off + slot_size > entry_bytes.len() {
@@ -107,14 +108,18 @@ pub(super) fn scan_index_bin_with_layout(
                 ONION_WHALE_NUM_ENTRIES => 0,
                 n => n,
             };
-            return Ok(Some(IndexResult {
+            let entry = IndexResult {
                 entry_id,
                 byte_offset,
                 num_entries,
-            }));
+            };
+            if found.as_ref().is_some_and(|first| *first != entry) {
+                return Err(PirError::ambiguous_index_entry());
+            }
+            found = Some(entry);
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// Stitch raw entry bytes into a single UTXO data blob starting at byte_offset.

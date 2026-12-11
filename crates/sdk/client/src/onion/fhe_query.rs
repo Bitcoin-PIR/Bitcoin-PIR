@@ -453,16 +453,21 @@ impl OnionClient {
                         path: path.to_vec(),
                     });
 
-                    // Only record the first matching index result — the
-                    // second probe is tracking-only for Merkle symmetry.
-                    if results[sh_idx].is_none() {
-                        if let Some(ir) = scan_index_bin_with_layout(
-                            slots,
-                            &tag[..db_info.tag_size()],
-                            params.index_slots_per_bin,
-                            params.index_slot_size,
-                        )? {
-                            results[sh_idx] = Some(ir);
+                    // One bin holds the script's slot; the other probe is
+                    // for Merkle symmetry and must not hold the tag with
+                    // another entry (it can be the same bin).
+                    if let Some(ir) = scan_index_bin_with_layout(
+                        slots,
+                        &tag[..db_info.tag_size()],
+                        params.index_slots_per_bin,
+                        params.index_slot_size,
+                    )? {
+                        match &results[sh_idx] {
+                            Some(first) if *first != ir => {
+                                return Err(PirError::ambiguous_index_entry());
+                            }
+                            Some(_) => {}
+                            None => results[sh_idx] = Some(ir),
                         }
                     }
                 }

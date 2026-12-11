@@ -124,10 +124,10 @@ fn db_v3_roots_install_only_over_in_bin_merkle_metadata() {
             .map(|()| client.onion_params[&db.db_id].index_slots_per_bin)
     };
 
-    // 7,424 payload bytes of 23-byte slots.
+    // 7,424 payload bytes of 15-byte slots.
     assert_eq!(
         install(r#""arity":2,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}"#).unwrap(),
-        322
+        494
     );
     // The DB V2 shape for the same bins: arity-240 trees with sibling DBs.
     for shape in [
@@ -835,65 +835,6 @@ fn test_decode_onionpir_batch_result_rejects_round_truncation_and_trailing() {
         ),
         Err(PirError::Protocol(ref text)) if text.contains("result count mismatch")
     ));
-}
-
-#[cfg(feature = "onion")]
-#[test]
-fn test_scan_index_bin_hit() {
-    // Single slot: tag=0x42, entry_id=7, byte_offset=100, num_entries=3
-    let mut entry = vec![0u8; 15];
-    entry[0..8].copy_from_slice(&0x42u64.to_le_bytes());
-    entry[8..12].copy_from_slice(&7u32.to_le_bytes());
-    entry[12..14].copy_from_slice(&100u16.to_le_bytes());
-    entry[14] = 3;
-    let ir = scan_index_bin(&entry, 0x42, 1, 15)
-        .unwrap()
-        .expect("should find");
-    assert_eq!(ir.entry_id, 7);
-    assert_eq!(ir.byte_offset, 100);
-    assert_eq!(ir.num_entries, 3);
-}
-
-/// The builder marks a whale with `num_entries = 0x40`; the client must
-/// read it as a whale, not as 64 packed entries starting at entry 0.
-#[cfg(feature = "onion")]
-#[test]
-fn test_scan_index_bin_whale_flag() {
-    let mut entry = vec![0u8; 15];
-    entry[0..8].copy_from_slice(&0x42u64.to_le_bytes());
-    entry[14] = 0x40;
-    let ir = scan_index_bin(&entry, 0x42, 1, 15)
-        .unwrap()
-        .expect("should find");
-    assert_eq!(ir.entry_id, 0);
-    assert_eq!(ir.num_entries, 0);
-}
-
-#[cfg(feature = "onion")]
-#[test]
-fn test_scan_index_bin_miss() {
-    let entry = vec![0u8; 15];
-    assert!(scan_index_bin(&entry, 0x42, 1, 15).unwrap().is_none());
-}
-
-#[cfg(feature = "onion")]
-#[test]
-fn test_scan_index_bin_v3_layout() {
-    let tag = [0x42u8; 16];
-    let mut entry = vec![0u8; 23];
-    entry[..16].copy_from_slice(&tag);
-    entry[16..20].copy_from_slice(&9u32.to_le_bytes());
-    entry[20..22].copy_from_slice(&5000u16.to_le_bytes());
-    entry[22] = 2;
-    let ir = scan_index_bin_with_layout(&entry, &tag, 1, 23)
-        .unwrap()
-        .expect("V3 hit");
-    assert_eq!(ir.entry_id, 9);
-    assert_eq!(ir.byte_offset, 5000);
-    assert_eq!(ir.num_entries, 2);
-    // A tag and a slot size of different schemas is an error, not a miss.
-    assert!(scan_index_bin_with_layout(&entry, &tag, 1, 15).is_err());
-    assert!(scan_index_bin_with_layout(&entry, &tag[..8], 1, 23).is_err());
 }
 
 /// The pre-chain-anchor CHUNK master seed.

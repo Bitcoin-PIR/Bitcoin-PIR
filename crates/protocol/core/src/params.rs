@@ -83,16 +83,19 @@ pub const SCRIPT_HASH_V3_SIZE: usize = 32;
 
 /// Size of a DB V2 fingerprint tag in INDEX slots.
 pub const TAG_SIZE: usize = 8;
-/// Size of a DB V3 keyed SHA-256 fingerprint tag in INDEX slots.
-pub const TAG_V3_SIZE: usize = 16;
+/// Size of a DB V3 keyed SHA-256 fingerprint tag in INDEX slots. As wide as
+/// the DB V2 tag: what DB V3 changes is that the seed is hashed with the
+/// script key, so a tag cannot be matched before the seed's anchor block
+/// exists (docs/DB_V3_DESIGN.md, "Tag width").
+pub const TAG_V3_SIZE: usize = 8;
 
 /// Size of one chunk of UTXO data.
 pub const CHUNK_SIZE: usize = 40;
 
 /// DB V2 INDEX slot: 8B tag + 4B start_chunk_id + 1B num_chunks.
 pub const INDEX_SLOT_SIZE: usize = TAG_SIZE + 4 + 1; // 13
-/// DB V3 INDEX slot: 16B tag + 4B start_chunk_id + 1B num_chunks.
-pub const INDEX_SLOT_V3_SIZE: usize = TAG_V3_SIZE + 4 + 1; // 21
+/// DB V3 INDEX slot: 8B tag + 4B start_chunk_id + 1B num_chunks.
+pub const INDEX_SLOT_V3_SIZE: usize = TAG_V3_SIZE + 4 + 1; // 13
 
 /// CHUNK-level slot size: 4B chunk_id + 40B data.
 pub const CHUNK_SLOT_SIZE: usize = 4 + CHUNK_SIZE; // 44
@@ -103,7 +106,7 @@ pub const INDEX_RECORD_SIZE: usize = SCRIPT_HASH_SIZE + 4 + 1; // 25
 pub const INDEX_RECORD_V3_SIZE: usize = SCRIPT_HASH_V3_SIZE + 4 + 1; // 37
 /// OnionPIR INDEX slot (both schemas include a 2-byte entry offset).
 pub const ONION_INDEX_RECORD_V3_SIZE: usize = INDEX_RECORD_V3_SIZE + 2; // 39
-pub const ONION_INDEX_SLOT_V3_SIZE: usize = INDEX_SLOT_V3_SIZE + 2; // 23
+pub const ONION_INDEX_SLOT_V3_SIZE: usize = INDEX_SLOT_V3_SIZE + 2; // 15
 
 /// Standard INDEX-level parameters for the main UTXO database.
 ///
@@ -125,7 +128,8 @@ pub const INDEX_PARAMS: TableParams = TableParams {
     has_tag_seed: true,
 };
 
-/// DB V3 INDEX-level parameters. All geometry except slot width is unchanged.
+/// DB V3 INDEX-level parameters: the DB V2 geometry. The tables differ in
+/// their keys, tags, seeds and header magic, not in their shape.
 pub const INDEX_PARAMS_V3: TableParams = TableParams {
     slot_size: INDEX_SLOT_V3_SIZE,
     ..INDEX_PARAMS

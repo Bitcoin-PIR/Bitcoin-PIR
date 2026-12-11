@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findEntryInOnionPirIndexResult } from '../scan.js';
+import { AMBIGUOUS_INDEX_ENTRY, findEntryInOnionPirIndexResult } from '../scan.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -65,24 +65,42 @@ describe('findEntryInOnionPirIndexResult', () => {
     expect(result).toBeNull();
   });
 
-  it('finds a 16-byte DB V3 tag at the widened offsets', () => {
-    const data = new Uint8Array(23);
-    const tag = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+  it('finds a DB V3 tag given as bytes, and refuses another tag or slot width', () => {
+    const data = new Uint8Array(15);
+    const tag = Uint8Array.from({ length: 8 }, (_, i) => i + 1);
     data.set(tag, 0);
-    writeU32LE(data, 16, 98765);
-    writeU16LE(data, 20, 5000);
-    data[22] = 3;
-    expect(findEntryInOnionPirIndexResult(data, tag, 1, 23)).toEqual({
+    writeU32LE(data, 8, 98765);
+    writeU16LE(data, 12, 5000);
+    data[14] = 3;
+    expect(findEntryInOnionPirIndexResult(data, tag, 1, 15)).toEqual({
       entryId: 98765,
       byteOffset: 5000,
       numEntries: 3,
     });
-    // A tag and a slot size of different schemas is an error, not a miss.
-    expect(() => findEntryInOnionPirIndexResult(data, tag, 1, 15)).toThrow('does not match');
-    expect(() => findEntryInOnionPirIndexResult(data, tag.slice(0, 8), 1, 23)).toThrow(
+    // A tag or a slot of another width is an error, not a miss.
+    const wide = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+    expect(() => findEntryInOnionPirIndexResult(data, wide, 1, 15)).toThrow('does not match');
+    expect(() => findEntryInOnionPirIndexResult(new Uint8Array(23), wide, 1, 23)).toThrow(
       'does not match',
     );
-    expect(() => findEntryInOnionPirIndexResult(data, 1n, 1, 23)).toThrow('does not match');
+    expect(() => findEntryInOnionPirIndexResult(new Uint8Array(23), 1n, 1, 23)).toThrow(
+      'does not match',
+    );
+  });
+
+  it('refuses a bin with two slots of the queried tag', () => {
+    const data = new Uint8Array(3 * SLOT_SIZE);
+    writeU64LE(data, 0, 0xabcdn);
+    writeU32LE(data, 8, 1);
+    writeU64LE(data, 2 * SLOT_SIZE, 0xabcdn);
+    writeU32LE(data, 2 * SLOT_SIZE + 8, 2);
+    expect(() => findEntryInOnionPirIndexResult(data, 0xabcdn, 3, SLOT_SIZE)).toThrow(
+      AMBIGUOUS_INDEX_ENTRY,
+    );
+    // Another tag in the same bin is found as before.
+    writeU64LE(data, SLOT_SIZE, 0x1234n);
+    writeU32LE(data, SLOT_SIZE + 8, 7);
+    expect(findEntryInOnionPirIndexResult(data, 0x1234n, 3, SLOT_SIZE)?.entryId).toBe(7);
   });
 
   it('reads the builder whale flag as a whale (numEntries 0)', () => {

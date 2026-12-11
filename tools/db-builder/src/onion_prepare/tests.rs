@@ -104,10 +104,9 @@ fn a_db_v3_database_derives_no_sibling_tables() {
     for name in [SIB_ROWS_INDEX_FILENAME, SIB_ROWS_DATA_FILENAME] {
         std::fs::remove_file(db.join(name)).unwrap();
     }
-    // The DB V3 snapshot header: V3 magic, 23-byte slots, the chain anchor.
+    // The DB V3 snapshot header: V3 magic and the chain anchor.
     let mut meta = std::fs::read(db.join(INDEX_META_FILENAME)).unwrap();
     meta[0..8].copy_from_slice(&(INDEX_META_MAGIC ^ ANCHOR_MAGIC_V3_SNAPSHOT_XOR).to_le_bytes());
-    meta[40..44].copy_from_slice(&23u32.to_le_bytes());
     meta.extend_from_slice(&[0x5a; CHAIN_ANCHOR_BYTES]);
     std::fs::write(db.join(INDEX_META_FILENAME), meta).unwrap();
 

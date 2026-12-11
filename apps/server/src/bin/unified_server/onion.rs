@@ -244,11 +244,8 @@ pub(crate) fn read_onion_index_meta(data: &[u8]) -> OnionIndexMeta {
     let _ = check_onion_magic(magic, ONION_INDEX_META_MAGIC, "onion index meta");
     let slot_size = u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize;
     let schema_version = onion_schema_version(magic, ONION_INDEX_META_MAGIC);
-    assert_eq!(
-        slot_size,
-        if schema_version == 3 { 23 } else { 15 },
-        "Onion INDEX slot size does not match schema magic"
-    );
+    // Both schemas: 8-byte tag, entry id, byte offset, entry count.
+    assert_eq!(slot_size, 15, "unexpected Onion INDEX slot size");
     OnionIndexMeta {
         k: u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize,
         bins_per_table: u32::from_le_bytes(data[20..24].try_into().unwrap()) as usize,

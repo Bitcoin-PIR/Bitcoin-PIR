@@ -42,8 +42,7 @@ pub fn build_bucket_merkle(data_dir: &str) {
     println!();
 
     // Load INDEX cuckoo table. Accept legacy + chain-anchored magic. The
-    // header magic selects the DB schema and with it the INDEX slot width:
-    // DB V3 bins are 84 B (4 × 21), DB V2 bins 52 B (4 × 13).
+    // header magic selects the DB schema; the bins of both are 52 B (4 × 13).
     let index_path = Path::new(data_dir).join("batch_pir_cuckoo.bin");
     let index_mmap = mmap_file(&index_path);
     let index_header = pir_core::cuckoo::read_cuckoo_header_with_anchor(&index_mmap, &INDEX_PARAMS)

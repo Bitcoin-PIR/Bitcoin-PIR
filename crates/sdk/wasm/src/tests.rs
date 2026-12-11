@@ -224,7 +224,7 @@ fn catalog_json_schema_is_absent_or_exactly_2_or_3() {
     );
     assert_eq!(
         parse_db_schema(&json!({
-            "schemaVersion": 3, "scriptHashLength": 32, "tagSize": 16, "indexSlotSize": 21
+            "schemaVersion": 3, "scriptHashLength": 32, "tagSize": 8, "indexSlotSize": 13
         }))
         .unwrap(),
         DbSchema::V3
@@ -234,11 +234,11 @@ fn catalog_json_schema_is_absent_or_exactly_2_or_3() {
     for invalid in [json!("3"), json!(null), json!(3.5), json!(4), json!(true)] {
         assert!(parse_db_schema(&json!({ "schemaVersion": invalid })).is_err());
     }
-    // A width of the other schema.
+    // A width DB V3 does not have.
     for (field, width) in [
         ("scriptHashLength", 20),
-        ("tagSize", 8),
-        ("indexSlotSize", 13),
+        ("tagSize", 16),
+        ("indexSlotSize", 21),
     ] {
         assert!(parse_db_schema(&json!({ "schemaVersion": 3, field: width })).is_err());
     }

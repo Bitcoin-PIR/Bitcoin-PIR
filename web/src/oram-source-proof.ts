@@ -467,9 +467,9 @@ export function paramsHashV3ForAttestedBuildEvidence(
   }
   const out: number[] = [];
   appendU16Le(out, 3);
-  for (const value of [80, 32, 32, 37, 40, 1, 16, 39]) appendU16Le(out, value);
+  for (const value of [80, 32, 32, 37, 40, 1, 8, 39]) appendU16Le(out, value);
   appendBuildTableParams(
-    out, 75, evidence.indexBinsPerTable, 4, 21, 0xba7cc000c0000004n, 40, true,
+    out, 75, evidence.indexBinsPerTable, 4, 13, 0xba7cc000c0000004n, 40, true,
   );
   appendBuildTableParams(
     out, 80, evidence.chunkBinsPerTable, 3, 44, 0xba7cc000c0000002n, 32, false,
@@ -477,10 +477,10 @@ export function paramsHashV3ForAttestedBuildEvidence(
   appendU32Le(out, evidence.onionEntrySize);
   for (const value of [
     39,
-    23,
+    15,
     // An Onion bin ends in 8 levels of binary Merkle siblings (256 bytes);
     // the slots fill what is left.
-    Math.floor(Math.max(evidence.onionEntrySize - 256, 0) / 23),
+    Math.floor(Math.max(evidence.onionEntrySize - 256, 0) / 15),
     80,
     8, // bucket Merkle arity, in the slot it has in V2
     32,
@@ -710,10 +710,10 @@ function databaseProofFromAttestedBuildEvidence(
     // A DB V3 bin ends in a 256-byte Merkle path; its slots fill the rest.
     onionIndexSlotsPerBin: evidence.version >= 2
       ? (evidence.version === 3
-        ? Math.floor(Math.max(evidence.onionEntrySize - 256, 0) / 23)
+        ? Math.floor(Math.max(evidence.onionEntrySize - 256, 0) / 15)
         : Math.floor(evidence.onionEntrySize / 15))
       : undefined,
-    onionIndexSlotSize: evidence.version >= 2 ? (evidence.version === 3 ? 23 : 15) : undefined,
+    onionIndexSlotSize: evidence.version >= 2 ? 15 : undefined,
   };
 }
 

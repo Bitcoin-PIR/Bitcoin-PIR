@@ -10,6 +10,7 @@ import { computeTagV3, cuckooHashV3, deriveCuckooKeyGeneric, deriveGroupsV3, sha
 import { computeParentN, ZERO_HASH } from '../merkle.js';
 import { entryLeafHash, indexLeafHash, IN_BIN_LEVELS, PATH_BYTES, superRoot } from '../onion-merkle-v3.js';
 import { OnionPirWebClient } from '../onionpir_client.js';
+import { AMBIGUOUS_INDEX_ENTRY } from '../scan.js';
 
 vi.mock('../sdk-bridge.js', () => ({
   requireSdkWasm: () => {
@@ -20,7 +21,7 @@ vi.mock('../sdk-bridge.js', () => ({
 const PAYLOAD = 64;
 const ENTRY_SIZE = PAYLOAD + PATH_BYTES;
 const POLY_DEGREE = ENTRY_SIZE;
-const SLOT = 23;
+const SLOT = 15;
 const SLOTS_PER_BIN = Math.floor(PAYLOAD / SLOT);
 const BINS = 2;
 const MASK64 = 0xffffffffffffffffn;
@@ -118,12 +119,12 @@ function catalogBody(): Uint8Array {
   dv.setBigUint64(pos, CHUNK_SEED, true); pos += 8;
   out[pos++] = 0; // no anchor
   out[pos++] = 0x02; // schema extension
-  out.set([3, 32, 16], pos); pos += 3;
+  out.set([3, 32, 8], pos); pos += 3;
   expect(pos).toBe(out.length);
   return out;
 }
 
-type Mode = 'found' | 'not-found' | 'whale';
+type Mode = 'found' | 'not-found' | 'whale' | 'ambiguous';
 type Tamper = 'none' | 'index-slot' | 'index-path' | 'index-other-bin' | 'chunk-data' | 'chunk-path' | 'v2-anchor';
 
 function buildScenario(target: Uint8Array, mode: Mode, tamper: Tamper) {
@@ -142,9 +143,18 @@ function buildScenario(target: Uint8Array, mode: Mode, tamper: Tamper) {
     const bin = indexBins[group][targetBin];
     bin.set(tag, 0);
     const dv = new DataView(bin.buffer);
-    dv.setUint32(16, 0, true); // entry_id
-    dv.setUint16(20, 0, true); // byte_offset
-    bin[22] = mode === 'whale' ? 0x40 : 1; // num_entries
+    dv.setUint32(8, 0, true); // entry_id
+    dv.setUint16(12, 0, true); // byte_offset
+    bin[14] = mode === 'whale' ? 0x40 : 1; // num_entries
+  }
+  if (mode === 'ambiguous') {
+    // The script's other cuckoo bin holds its tag with another entry.
+    const otherBin = cuckooHashV3(target, deriveCuckooKeyGeneric(INDEX_SEED, group, 1), BINS);
+    if (otherBin === targetBin) throw new Error('fixture: the two cuckoo bins must differ');
+    const bin = indexBins[group][otherBin];
+    bin.set(tag, 2 * SLOT);
+    new DataView(bin.buffer).setUint16(2 * SLOT + 12, 5, true); // byte_offset
+    bin[2 * SLOT + 14] = 1;
   }
   const indexTrees = indexBins.map((bins, g) => {
     const t = tree(bins.map((bin, b) => indexLeafHash(g, b, bin.subarray(0, PAYLOAD))));
@@ -217,7 +227,7 @@ function buildScenario(target: Uint8Array, mode: Mode, tamper: Tamper) {
     index_dpf_n: 1,
     chunk_dpf_n: 1,
     index_slots_per_bin: 4,
-    index_slot_size: 21,
+    index_slot_size: 13,
     chunk_slots_per_bin: 3,
     chunk_slot_size: 44,
     role: 'primary',
@@ -385,6 +395,10 @@ describe('OnionPirWebClient on a DB V3 database (in-bin Merkle)', () => {
     // A later batch on the connection: INDEX and CHUNK only.
     expect(found.laterProfile.rounds.map((r) => r.kind)).toEqual(['index', 'chunk']);
     expect(found.laterResults[0]?.merkleVerified).toBe(true);
+  });
+
+  it('refuses a script whose two cuckoo bins hold its tag with different entries', async () => {
+    await expect(run('ambiguous')).rejects.toThrow(AMBIGUOUS_INDEX_ENTRY);
   });
 
   it('does not verify a result whose bins, paths or anchor were forged', async () => {

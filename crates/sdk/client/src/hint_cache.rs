@@ -185,7 +185,7 @@ impl CacheKey {
         buf.extend_from_slice(&self.index_master_seed.to_le_bytes());
         buf.extend_from_slice(&self.chunk_master_seed.to_le_bytes());
         if self.schema_version >= 3 {
-            buf.extend_from_slice(&[self.schema_version, 32, 16]);
+            buf.extend_from_slice(&[self.schema_version, 32, 8]);
         }
         let full = pir_core::merkle::sha256(&buf);
         let mut out = [0u8; 16];
@@ -280,7 +280,7 @@ pub fn encode_hints(key: &CacheKey, bundle: &HintBundle) -> Vec<u8> {
     buf.extend_from_slice(&key.index_master_seed.to_le_bytes());
     buf.extend_from_slice(&key.chunk_master_seed.to_le_bytes());
     if key.schema_version >= 3 {
-        buf.extend_from_slice(&[key.schema_version, 32, 16]);
+        buf.extend_from_slice(&[key.schema_version, 32, 8]);
     }
 
     // Main INDEX groups, sorted by group_id for deterministic output.
@@ -441,7 +441,7 @@ pub fn decode_hints(
     let schema_version = if fmt_ver == FORMAT_VERSION {
         2
     } else {
-        if pos + 3 > data.len() || data[pos..pos + 3] != [3, 32, 16] {
+        if pos + 3 > data.len() || data[pos..pos + 3] != [3, 32, 8] {
             return Err(PirError::Decode(
                 "hint cache: invalid V3 schema extension".into(),
             ));

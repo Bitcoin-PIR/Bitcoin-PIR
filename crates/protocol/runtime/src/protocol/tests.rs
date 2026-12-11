@@ -169,7 +169,7 @@ mod attest_wire_tests {
         let mut v3 = sample_entry(1, None);
         v3.schema_version = 3;
         v3.script_hash_len = 32;
-        v3.tag_size = 16;
+        v3.tag_size = 8;
         let cat = DatabaseCatalog {
             databases: vec![sample_entry(0, None), v3],
         };
@@ -181,7 +181,7 @@ mod attest_wire_tests {
         assert_eq!(decoded.databases[0].tag_size, 8);
         assert_eq!(decoded.databases[1].schema_version, 3);
         assert_eq!(decoded.databases[1].script_hash_len, 32);
-        assert_eq!(decoded.databases[1].tag_size, 16);
+        assert_eq!(decoded.databases[1].tag_size, 8);
 
         let mut invalid = buf.clone();
         *invalid.last_mut().unwrap() = 15;
@@ -197,7 +197,7 @@ mod attest_wire_tests {
         let mut v3 = sample_entry(1, None);
         v3.schema_version = 3;
         v3.script_hash_len = 32;
-        v3.tag_size = 16;
+        v3.tag_size = 8;
         let v2_only = DatabaseCatalog {
             databases: vec![sample_entry(0, None), sample_entry(2, None)],
         };

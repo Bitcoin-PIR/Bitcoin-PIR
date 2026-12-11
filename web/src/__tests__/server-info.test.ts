@@ -207,7 +207,7 @@ describe('decodeDatabaseCatalog', () => {
     });
     const extension = Uint8Array.from([
       1, ...new Array(17 * 2).fill(0),
-      2, 2, 20, 8, 3, 32, 16,
+      2, 2, 20, 8, 3, 32, 8,
     ]);
     const data = new Uint8Array(1 + entry0.length + entry1.length + extension.length);
     data[0] = 2;
@@ -218,11 +218,11 @@ describe('decodeDatabaseCatalog', () => {
     expect(catalog.databases[0].schemaVersion).toBe(2);
     expect(catalog.databases[1].schemaVersion).toBe(3);
     expect(catalog.databases[1].scriptHashLength).toBe(32);
-    expect(catalog.databases[1].tagSize).toBe(16);
-    expect(catalog.databases[1].indexSlotSize).toBe(21);
+    expect(catalog.databases[1].tagSize).toBe(8);
+    expect(catalog.databases[1].indexSlotSize).toBe(13);
 
     const invalid = data.slice();
-    invalid[invalid.length - 1] = 15;
+    invalid[invalid.length - 1] = 16;
     expect(() => decodeDatabaseCatalog(invalid)).toThrow('Invalid catalog schema tuple');
   });
 

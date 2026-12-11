@@ -1462,6 +1462,9 @@ pub(crate) use helpers::batch_looks_evicted;
 #[allow(unused_imports)]
 use helpers::*;
 
+#[cfg(all(test, feature = "onion"))]
+mod scan_tests;
+
 #[cfg(test)]
 mod sync_base_tests;
 

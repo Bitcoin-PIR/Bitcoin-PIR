@@ -967,22 +967,26 @@ fn decode_batch_response_rejects_truncated_and_trailing_frames() {
 }
 
 #[test]
-fn db_v3_index_slot_layout() {
-    let tag = [0xabu8; 16];
-    let mut bin = vec![0u8; 2 * 21];
-    bin[..16].copy_from_slice(&tag);
-    bin[16..20].copy_from_slice(&42u32.to_le_bytes());
-    bin[20] = 7;
+fn index_slot_layout_is_one_width() {
+    let wide = [0xabu8; 16];
+    let tag = &wide[..8];
+    let mut bin = vec![0u8; 2 * 13];
+    bin[..8].copy_from_slice(tag);
+    bin[8..12].copy_from_slice(&42u32.to_le_bytes());
+    bin[12] = 7;
     assert_eq!(
-        find_entry_in_index_result_with_layout(&bin, &tag, 21).unwrap(),
+        find_entry_in_index_result_with_layout(&bin, tag, 13).unwrap(),
         Some((42, 7))
     );
-    assert_eq!(
-        find_entry_in_index_result_with_layout(&bin, &tag[..8], 13).unwrap(),
-        Some((0xABABABAB, 0xAB))
-    );
-    // A tag and a slot size of different schemas is an error, not a miss.
-    for (tag, slot_size) in [(&tag[..], 13), (&tag[..8], 21), (&tag[..], 15)] {
+    // A second slot with the tag makes the entry ambiguous.
+    bin[13..21].copy_from_slice(tag);
+    assert!(matches!(
+        find_entry_in_index_result_with_layout(&bin, tag, 13),
+        Err(PirError::VerificationFailed(ref message)) if message.contains("ambiguous")
+    ));
+    bin[13..21].fill(0);
+    // A tag or a slot of another width is an error, not a miss.
+    for (tag, slot_size) in [(&wide[..], 13), (tag, 21), (&wide[..], 21), (tag, 15)] {
         assert!(matches!(
             find_entry_in_index_result_with_layout(&bin, tag, slot_size),
             Err(PirError::InvalidState(_))
