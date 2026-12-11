@@ -1524,6 +1524,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
     <script type="module">
         import { BatchPirClientAdapter, OnionPirWebClient, HarmonyPirClientAdapter, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeysForSchema, catalogSchemaVersion, syncSchemaVersion, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, mergeDeltaIntoHarmonySnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
         import { ORAM_PAUSED_MESSAGE, ORAM_PROVIDER, PIR1_PROVIDER, PIR2_PROVIDER, PRODUCTION_DIRECTORY, PRODUCTION_ORAM_BATCH_PLANNER } from './src/production-providers.js';
+        import { deploymentBoundV1 } from './src/index.ts';
         import { DIRECTORY_SLOTS_V1, describeDirectoryCatalogV1, describeDirectoryTrustV1, directoryBindingMismatchV1, directoryProviderChoicesV1, fetchLiveServerInfoV1, refreshNostrDirectoryV1 } from './src/index.ts';
         import { PRODUCTION_ISSUER_URL } from './src/index.ts';
         import { IssuerClient, CASHU_WALLET_STORAGE_KEY, CashuStore, IN_FLIGHT_GRACE_SECS, cancelPendingTopUp, openCashuWallet, sumSat, topUpFromMint, topUpX402 } from './src/index.ts';
@@ -2088,8 +2089,10 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
 
         // The compact verdict intentionally summarizes only the two checks
         // that bind a server to the expected deployment: attestation/channel
-        // binding and the pinned operator identity. Database and chain proof
-        // diagnostics remain available in the details dialog.
+        // binding and the pinned operator identity (for the Direct ORAM host,
+        // which announces no identity, its pinned SEV-SNP measurement:
+        // deploymentBoundV1). Database and chain proof diagnostics remain
+        // available in the details dialog.
         const basicVerification = {
             dpf0: { elementId: 'dpfVerification0', attestation: null, operator: null },
             dpf1: { elementId: 'dpfVerification1', attestation: null, operator: null },
@@ -4825,6 +4828,9 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             try {
                 log('ORAM: Connecting to attested server...', 'info');
 
+                // The attestation of this connection, for the deployment
+                // check made when the operator identity arrives.
+                let oramAttestation = { state: 'unattested' };
                 oramClient = new OramPirClientAdapter({
                     creditProvider: currentCreditProvider,
                     apiKey: currentApiKey(),
@@ -4853,6 +4859,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                             .catch(e => log(`ORAM Bitcoin/MuHash anchor check failed: ${e?.message || e}`, 'error'));
                     },
                     onAttestation: (info) => {
+                        oramAttestation = info;
                         setBasicVerificationCheck('oram', 'attestation',
                             info.state === 'verified-vcek' || info.state === 'verified');
                         if (info.state === 'verified-vcek') {
@@ -4865,7 +4872,8 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                         renderAttestBadge('oram-attestBadge', info);
                     },
                     onOperatorIdentity: (info) => {
-                        setBasicVerificationCheck('oram', 'operator', info.state === 'verified');
+                        setBasicVerificationCheck('oram', 'operator',
+                            deploymentBoundV1(info, oramAttestation));
                         if (info.state === 'verified') {
                             log(`🔏 ORAM: operator-endorsed identity verified (${info.serverId})`, 'success');
                         } else if (info.state === 'unverified') {

@@ -17,6 +17,7 @@ import {
   HYBRID_CHANNEL_REQUIRED,
   attestPair,
   attestPreferringHybrid,
+  deploymentBoundV1,
   openStandaloneSecureChannel,
   summariseAttestation,
   type AttestingPairClient,
@@ -101,6 +102,28 @@ function pairOptions(log: (msg: string, level: 'info' | 'success' | 'error') => 
     ...pins,
   };
 }
+
+describe('deploymentBoundV1', () => {
+  const pinnedSevSnp = { state: 'verified-vcek', pinStatus: 'match' } as const;
+
+  it('accepts a verified operator identity', () => {
+    expect(deploymentBoundV1({ state: 'verified' }, { state: 'verified', pinStatus: 'match' })).toBe(true);
+  });
+
+  it('accepts a server without an identity only on a pinned SEV-SNP report', () => {
+    expect(deploymentBoundV1({ state: 'unconfigured' }, pinnedSevSnp)).toBe(true);
+    expect(deploymentBoundV1({ state: 'unconfigured' }, { state: 'verified', pinStatus: 'match' })).toBe(false);
+    expect(deploymentBoundV1({ state: 'unconfigured' }, { state: 'verified-vcek', pinStatus: 'no-pin' })).toBe(false);
+    expect(deploymentBoundV1({ state: 'unconfigured' }, { state: 'verified-vcek', pinStatus: 'measurement-mismatch' })).toBe(false);
+    expect(deploymentBoundV1({ state: 'unconfigured' }, { state: 'unattested' })).toBe(false);
+  });
+
+  it('rejects an identity that failed or was not checked, whatever the report', () => {
+    for (const state of ['unverified', 'error', 'not-checked'] as const) {
+      expect(deploymentBoundV1({ state }, pinnedSevSnp)).toBe(false);
+    }
+  });
+});
 
 describe('attestPair', () => {
   it('opens the hybrid channel when both servers offer it', async () => {

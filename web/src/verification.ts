@@ -81,6 +81,24 @@ export interface OperatorIdentity {
   error?: string;
 }
 
+/**
+ * Whether a server is bound to the deployment the client expects: by a
+ * verified operator identity, or, for a server that announces none, by an
+ * SEV-SNP report that verified to AMD and matched the client's pin. This is
+ * the rule `directoryBindingMismatchV1` binds a directory entry by; the
+ * Direct ORAM host has no operator identity and is named by its pinned
+ * measurement.
+ */
+export function deploymentBoundV1(
+  identity: OperatorIdentity,
+  attestation: ServerAttestation,
+): boolean {
+  if (identity.state === 'verified') return true;
+  return identity.state === 'unconfigured'
+    && attestation.state === 'verified-vcek'
+    && attestation.pinStatus === 'match';
+}
+
 function errorMessage(error: unknown): string {
   return (error as Error)?.message ?? String(error);
 }
