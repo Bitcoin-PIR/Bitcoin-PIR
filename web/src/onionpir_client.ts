@@ -1034,7 +1034,14 @@ export class OnionPirWebClient {
       await socket.connect();
       if (this.config.useSecureChannel !== false) await this.attestAndUpgrade(socket);
       await this.fetchServerInfo();
-      await verifyDatabaseProofs(this, this.config.databaseProofPins ?? [], (dbId, status) => {
+      // A pin says what a database must be where the server lists it. One for
+      // a database this server does not list has nothing to check: the
+      // database cannot be queried here.
+      const catalog = this.catalog;
+      const pins = (this.config.databaseProofPins ?? []).filter(
+        pin => !catalog || catalog.databases.some(db => db.dbId === pin.dbId),
+      );
+      await verifyDatabaseProofs(this, pins, (dbId, status) => {
         this.databaseProofStatuses.set(dbId, status);
         this.config.onDatabaseProof?.(dbId, status);
       });
