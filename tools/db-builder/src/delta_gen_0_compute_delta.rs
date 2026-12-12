@@ -19,6 +19,7 @@
 use bitcoin::hashes::{ripemd160, sha256, Hash};
 use brk_reader::Reader;
 use brk_rpc::{Auth, Client};
+use build::delta_grouped::{write_grouped_delta, NewUtxo, ScriptDelta, SpentRef};
 use pir_core::seeds::{ChainAnchor, DeltaAnchor};
 use std::collections::HashMap;
 use std::env;
@@ -31,22 +32,6 @@ use txoutset::Dump;
 const OUTPUT_DIR: &str = "/Volumes/Bitcoin/data/intermediate";
 const DUST_THRESHOLD: u64 = 576;
 
-/// Write a LEB128 varint to a BufWriter.
-fn write_varint<W: Write>(w: &mut W, mut value: u64) -> io::Result<()> {
-    loop {
-        let mut byte = (value & 0x7F) as u8;
-        value >>= 7;
-        if value != 0 {
-            byte |= 0x80;
-        }
-        w.write_all(&[byte])?;
-        if value == 0 {
-            break;
-        }
-    }
-    Ok(())
-}
-
 fn format_duration(secs: f64) -> String {
     if secs < 60.0 {
         format!("{:.1}s", secs)
@@ -55,19 +40,6 @@ fn format_duration(secs: f64) -> String {
     } else {
         format!("{}h {}m", secs as u64 / 3600, (secs as u64 % 3600) / 60)
     }
-}
-
-/// Spent UTXO reference (no amount needed for delta).
-struct SpentRef {
-    txid: [u8; 32],
-    vout: u32,
-}
-
-/// New UTXO (still unspent at height B).
-struct NewUtxo {
-    txid: [u8; 32],
-    vout: u32,
-    amount: u64,
 }
 
 fn delta_script_hash(script: &[u8], schema_v3: bool) -> Vec<u8> {
@@ -79,13 +51,6 @@ fn delta_script_hash(script: &[u8], schema_v3: bool) -> Vec<u8> {
             .to_byte_array()
             .to_vec()
     }
-}
-
-/// Per-scripthash delta accumulator.
-#[derive(Default)]
-struct ScriptDelta {
-    spent: Vec<SpentRef>,
-    new_utxos: Vec<NewUtxo>,
 }
 
 /// Parse a 32-byte hex string into a block hash (32 bytes, network byte order).
@@ -383,30 +348,8 @@ fn main() {
     let f = File::create(&output_path).expect("create delta file");
     let mut w = BufWriter::with_capacity(4 * 1024 * 1024, f);
 
-    // Header: number of scripthashes
     let num_scripts = deltas.len() as u32;
-    w.write_all(&num_scripts.to_le_bytes()).unwrap();
-
-    for (script_hash, delta) in &deltas {
-        // Write scripthash
-        w.write_all(script_hash).unwrap();
-
-        // Write spent entries
-        write_varint(&mut w, delta.spent.len() as u64).unwrap();
-        for s in &delta.spent {
-            w.write_all(&s.txid).unwrap();
-            write_varint(&mut w, s.vout as u64).unwrap();
-        }
-
-        // Write new UTXO entries
-        write_varint(&mut w, delta.new_utxos.len() as u64).unwrap();
-        for n in &delta.new_utxos {
-            w.write_all(&n.txid).unwrap();
-            write_varint(&mut w, n.vout as u64).unwrap();
-            write_varint(&mut w, n.amount).unwrap();
-        }
-    }
-
+    write_grouped_delta(&mut w, deltas).unwrap();
     w.flush().unwrap();
 
     let file_size = std::fs::metadata(&output_path)

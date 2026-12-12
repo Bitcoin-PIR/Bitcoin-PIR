@@ -165,6 +165,8 @@ impl PirTransport for FakeServer {
 }
 
 /// The fake transports answer at once, so one poll finishes every future.
+// `Waker::noop` is newer than the crate's MSRV; tests build with the workspace toolchain.
+#[allow(clippy::incompatible_msrv)]
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
