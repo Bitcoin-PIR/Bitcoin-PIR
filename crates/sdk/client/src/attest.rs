@@ -337,10 +337,15 @@ pub fn bound_nonce_for(eph_seed: [u8; 32], random_32: [u8; 32]) -> [u8; 32] {
     derive_attest_nonce(client_eph_pub, random_32)
 }
 
-fn decode_attest_prefix(
-    data: &[u8],
-    pos: &mut usize,
-) -> PirResult<(Vec<u8>, Vec<Hash256>, Hash256, [u8; 32])> {
+/// The fields every attest response starts with: SEV-SNP report, manifest
+/// roots, binary SHA-256, server static X25519 key.
+type AttestPrefix = (Vec<u8>, Vec<Hash256>, Hash256, [u8; 32]);
+
+/// The fields every attest response ends with: git revision, then the ARK,
+/// ASK and VCEK certificates (PEM).
+type AttestSuffix = (String, Vec<u8>, Vec<u8>, Vec<u8>);
+
+fn decode_attest_prefix(data: &[u8], pos: &mut usize) -> PirResult<AttestPrefix> {
     if data.len() - *pos < 4 {
         return Err(PirError::Protocol(
             "attest response missing sev_report length".into(),
@@ -394,10 +399,7 @@ fn decode_attest_prefix(
     ))
 }
 
-fn decode_attest_suffix(
-    data: &[u8],
-    pos: &mut usize,
-) -> PirResult<(String, Vec<u8>, Vec<u8>, Vec<u8>)> {
+fn decode_attest_suffix(data: &[u8], pos: &mut usize) -> PirResult<AttestSuffix> {
     if *pos + 2 > data.len() {
         return Err(PirError::Protocol("truncated git_rev length".into()));
     }

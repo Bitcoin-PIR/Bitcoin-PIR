@@ -293,7 +293,7 @@ impl OnionClient {
         let bins = db_info.index_bins as usize;
         let tag_seed = db_info.tag_seed;
         let master_seed = db_info.index_master_seed;
-        if params.index_slot_size as usize != db_info.onion_index_slot_size() {
+        if params.index_slot_size != db_info.onion_index_slot_size() {
             return Err(PirError::Protocol(format!(
                 "Onion INDEX slot size {} does not match DB schema {}",
                 params.index_slot_size,
