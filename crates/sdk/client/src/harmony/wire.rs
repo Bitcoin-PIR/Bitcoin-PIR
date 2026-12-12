@@ -529,8 +529,8 @@ pub(crate) fn bytes_to_u32_vec(data: &[u8]) -> PirResult<Vec<u32>> {
 
 /// Scan the XOR-recovered INDEX bin for an entry matching `expected_tag`.
 /// Returns `(start_chunk_id, num_chunks)` if found. A tag or a slot of another
-/// width is an error, not "not found", and so are two matching slots that
-/// point to different chunks ([`PirError::ambiguous_index_entry`]).
+/// width is an error, not "not found". The first matching slot is returned;
+/// `tag_matches` flags a script with two different ones.
 pub(crate) fn find_entry_in_index_result(
     result: &[u8],
     expected_tag: &[u8],
@@ -542,7 +542,6 @@ pub(crate) fn find_entry_in_index_result(
             expected_tag.len()
         )));
     }
-    let mut found = None;
     for slot in 0..INDEX_SLOTS_PER_BIN {
         let base = slot * slot_size;
         if base + slot_size > result.len() {
@@ -552,14 +551,10 @@ pub(crate) fn find_entry_in_index_result(
             let start_at = base + expected_tag.len();
             let start_chunk_id =
                 u32::from_le_bytes(result[start_at..start_at + 4].try_into().unwrap());
-            let entry = (start_chunk_id, result[start_at + 4]);
-            if found.is_some_and(|first| first != entry) {
-                return Err(PirError::ambiguous_index_entry());
-            }
-            found = Some(entry);
+            return Ok(Some((start_chunk_id, result[start_at + 4])));
         }
     }
-    Ok(found)
+    Ok(None)
 }
 
 /// Scan a CHUNK bin for the slot whose chunk_id matches `chunk_id`.

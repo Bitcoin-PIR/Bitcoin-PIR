@@ -25,7 +25,7 @@ import {
 import { planRounds } from './pbc.js';
 import { decodeResultData, DummyRng } from './codec.js';
 import { unpackOnionPlaintext } from './onion-unpack.js';
-import { AMBIGUOUS_INDEX_ENTRY, findEntryInOnionPirIndexResult, sameOnionIndexEntry } from './scan.js';
+import { findEntryInOnionPirIndexResult, TagMatches } from './scan.js';
 import { ManagedWebSocket } from './ws.js';
 import { catalogSchemaVersion, fetchServerInfoJson } from './server-info.js';
 import {
@@ -1559,6 +1559,9 @@ export class OnionPirWebClient {
       // `pbcGroup` selects the per-group INDEX tree; `bin` is the leaf
       // index within that group's tree.
       const allBinsChecked: Map<number, OnionMerkleLeaf[]> = new Map();
+      // Addresses whose probed bins hold their tag with two different
+      // entries; their results are returned unverified.
+      const ambiguousAddrs = new Set<number>();
       let totalIndexRounds = 0;
 
       // PBC place all addresses into groups (same logic as DPF-PIR)
@@ -1642,6 +1645,7 @@ export class OnionPirWebClient {
           // Track ALL bins probed for this address as per-group leaves.
           const binsForAddr: OnionMerkleLeaf[] = [];
           let foundMatch = false;
+          const tagMatches = new TagMatches();
           // Post-port (commit 7): query `paramsInfo()` once per
           // round; we need polyDegree + entrySize to unpack the
           // raw plaintext bytes.
@@ -1677,18 +1681,17 @@ export class OnionPirWebClient {
                 : { hash: binHash, pbcGroup: group, bin },
             );
 
-            // One bin holds the script's slot. The other is still decrypted
-            // and tracked for the proof, and must not hold the tag with
-            // another entry (it can be the same bin).
-            const found = findEntryInOnionPirIndexResult(slots, addrInfos[addrIdx].tag, this.indexSlotsPerBin, this.indexSlotSize);
-            if (found && foundMatch) {
-              if (!sameOnionIndexEntry(indexResults[addrIdx]!, found)) {
-                throw new Error(AMBIGUOUS_INDEX_ENTRY);
+            tagMatches.scan(slots, addrInfos[addrIdx].tag, this.indexSlotSize);
+
+            // Only capture the first match; later iterations still decrypt
+            // and track their bin but don't overwrite the matched-bin record.
+            if (!foundMatch) {
+              const found = findEntryInOnionPirIndexResult(slots, addrInfos[addrIdx].tag, this.indexSlotsPerBin, this.indexSlotSize);
+              if (found) {
+                indexResults[addrIdx] = found;
+                indexBinHashes[addrIdx] = binHash;
+                foundMatch = true;
               }
-            } else if (found) {
-              indexResults[addrIdx] = found;
-              indexBinHashes[addrIdx] = binHash;
-              foundMatch = true;
             }
             // Yield after every decrypt — each is ~100ms+ of WASM FHE work
             progress('Level 1', `Round ${roundNum}/${totalRounds}: decrypted ${decrypted}/${totalDecrypts}...`);
@@ -1696,6 +1699,7 @@ export class OnionPirWebClient {
           }
 
           allBinsChecked.set(addrIdx, binsForAddr);
+          if (tagMatches.ambiguous) ambiguousAddrs.add(addrIdx);
           if (!foundMatch) {
             // Not found: set the `indexBinHash` marker from the first
             // probed bin so the UI still treats this result as
@@ -2048,6 +2052,12 @@ export class OnionPirWebClient {
         };
       }
 
+      for (const qi of ambiguousAddrs) {
+        const result = results[qi];
+        if (result) result.indexEntryAmbiguous = true;
+        this.log(`INDEX entry of query #${qi} is ambiguous: its result stays unverified`, 'error');
+      }
+
       const matched = results.filter(
         r => r !== null && !r.isWhale && r.entries.length > 0,
       ).length;
@@ -2123,7 +2133,7 @@ export class OnionPirWebClient {
     results.forEach((result, i) => {
       if (!result) return;
       total++;
-      if (ok[i]) {
+      if (ok[i] && !result.indexEntryAmbiguous) {
         result.merkleVerified = true;
         verified++;
       } else {

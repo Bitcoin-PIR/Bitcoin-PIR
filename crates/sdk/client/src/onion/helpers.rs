@@ -3,12 +3,18 @@ use super::*;
 // ─── INDEX-level scan result ────────────────────────────────────────────────
 
 #[cfg(feature = "onion")]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) struct IndexResult {
     pub(super) entry_id: u32,
     pub(super) byte_offset: u16,
     pub(super) num_entries: u8,
 }
+
+/// What the INDEX level returns: per script the slot it matched, the Merkle
+/// trace of every probed bin, and per script whether its probed bins hold
+/// its tag with two different entries (`tag_matches`).
+#[cfg(feature = "onion")]
+pub(super) type IndexLevelOutput = (Vec<Option<IndexResult>>, Vec<IndexBinMerkle>, Vec<bool>);
 
 /// Per-group INDEX Merkle trace entry.
 ///
@@ -86,7 +92,6 @@ pub(super) fn scan_index_bin_with_layout(
             tag.len()
         )));
     }
-    let mut found = None;
     for slot in 0..slots_per_bin {
         let off = slot * slot_size;
         if off + slot_size > entry_bytes.len() {
@@ -108,18 +113,14 @@ pub(super) fn scan_index_bin_with_layout(
                 ONION_WHALE_NUM_ENTRIES => 0,
                 n => n,
             };
-            let entry = IndexResult {
+            return Ok(Some(IndexResult {
                 entry_id,
                 byte_offset,
                 num_entries,
-            };
-            if found.as_ref().is_some_and(|first| *first != entry) {
-                return Err(PirError::ambiguous_index_entry());
-            }
-            found = Some(entry);
+            }));
         }
     }
-    Ok(found)
+    Ok(None)
 }
 
 /// Stitch raw entry bytes into a single UTXO data blob starting at byte_offset.

@@ -494,8 +494,8 @@ pub(super) fn xor_into(dst: &mut [u8], src: &[u8]) {
 }
 
 /// Find the slot with the queried tag in an INDEX result. A tag or a slot of
-/// another width is an error, not "not found", and so are two matching slots
-/// that point to different chunks ([`PirError::ambiguous_index_entry`]).
+/// another width is an error, not "not found". The first matching slot is
+/// returned; `tag_matches` flags a script with two different ones.
 pub(super) fn find_entry_in_index_result_with_layout(
     result: &[u8],
     expected_tag: &[u8],
@@ -507,7 +507,6 @@ pub(super) fn find_entry_in_index_result_with_layout(
             expected_tag.len()
         )));
     }
-    let mut found = None;
     for slot in 0..INDEX_SLOTS_PER_BIN {
         let base = slot * slot_size;
         if base + slot_size > result.len() {
@@ -517,14 +516,10 @@ pub(super) fn find_entry_in_index_result_with_layout(
             let start_at = base + expected_tag.len();
             let start_chunk_id =
                 u32::from_le_bytes(result[start_at..start_at + 4].try_into().unwrap());
-            let entry = (start_chunk_id, result[start_at + 4] as u32);
-            if found.is_some_and(|first| first != entry) {
-                return Err(PirError::ambiguous_index_entry());
-            }
-            found = Some(entry);
+            return Ok(Some((start_chunk_id, result[start_at + 4] as u32)));
         }
     }
-    Ok(found)
+    Ok(None)
 }
 
 /// Find a chunk_id in a chunk-level result.

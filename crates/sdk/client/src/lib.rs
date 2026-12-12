@@ -77,6 +77,7 @@ mod onion_merkle;
 mod oram;
 mod platform_time;
 mod protocol;
+mod tag_matches;
 mod transport;
 mod verified_roots;
 #[cfg(any(target_arch = "wasm32", test))]

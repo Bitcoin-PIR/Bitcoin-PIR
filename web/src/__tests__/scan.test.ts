@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { AMBIGUOUS_INDEX_ENTRY, findEntryInOnionPirIndexResult } from '../scan.js';
+import { findEntryInOnionPirIndexResult, TagMatches } from '../scan.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -88,19 +88,34 @@ describe('findEntryInOnionPirIndexResult', () => {
     );
   });
 
-  it('refuses a bin with two slots of the queried tag', () => {
+  it('returns the first of two slots with the queried tag; TagMatches flags them', () => {
     const data = new Uint8Array(3 * SLOT_SIZE);
     writeU64LE(data, 0, 0xabcdn);
     writeU32LE(data, 8, 1);
     writeU64LE(data, 2 * SLOT_SIZE, 0xabcdn);
     writeU32LE(data, 2 * SLOT_SIZE + 8, 2);
-    expect(() => findEntryInOnionPirIndexResult(data, 0xabcdn, 3, SLOT_SIZE)).toThrow(
-      AMBIGUOUS_INDEX_ENTRY,
-    );
-    // Another tag in the same bin is found as before.
-    writeU64LE(data, SLOT_SIZE, 0x1234n);
-    writeU32LE(data, SLOT_SIZE + 8, 7);
-    expect(findEntryInOnionPirIndexResult(data, 0x1234n, 3, SLOT_SIZE)?.entryId).toBe(7);
+    expect(findEntryInOnionPirIndexResult(data, 0xabcdn, 3, SLOT_SIZE)?.entryId).toBe(1);
+    const two = new TagMatches();
+    two.scan(data, 0xabcdn, SLOT_SIZE);
+    expect(two.ambiguous).toBe(true);
+
+    // The same slot seen twice (one bin probed twice) is one match, an
+    // empty slot is none, and a tag given as bytes is the same tag.
+    const one = new Uint8Array(3 * SLOT_SIZE);
+    writeU64LE(one, SLOT_SIZE, 0xabcdn);
+    writeU32LE(one, SLOT_SIZE + 8, 1);
+    const twice = new TagMatches();
+    twice.scan(one, 0xabcdn, SLOT_SIZE);
+    twice.scan(one, 0xabcdn, SLOT_SIZE);
+    expect(twice.ambiguous).toBe(false);
+    const empty = new TagMatches();
+    empty.scan(new Uint8Array(3 * SLOT_SIZE), 0n, SLOT_SIZE);
+    expect(empty.ambiguous).toBe(false);
+    const bytes = new TagMatches();
+    const tag = new Uint8Array(8);
+    new DataView(tag.buffer).setBigUint64(0, 0xabcdn, true);
+    bytes.scan(data, tag, SLOT_SIZE);
+    expect(bytes.ambiguous).toBe(true);
   });
 
   it('reads the builder whale flag as a whale (numEntries 0)', () => {

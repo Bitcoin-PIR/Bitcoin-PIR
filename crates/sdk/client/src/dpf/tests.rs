@@ -978,12 +978,12 @@ fn index_slot_layout_is_one_width() {
         find_entry_in_index_result_with_layout(&bin, tag, 13).unwrap(),
         Some((42, 7))
     );
-    // A second slot with the tag makes the entry ambiguous.
+    // The first matching slot is returned; `tag_matches` flags a second one.
     bin[13..21].copy_from_slice(tag);
-    assert!(matches!(
-        find_entry_in_index_result_with_layout(&bin, tag, 13),
-        Err(PirError::VerificationFailed(ref message)) if message.contains("ambiguous")
-    ));
+    assert_eq!(
+        find_entry_in_index_result_with_layout(&bin, tag, 13).unwrap(),
+        Some((42, 7))
+    );
     bin[13..21].fill(0);
     // A tag or a slot of another width is an error, not a miss.
     for (tag, slot_size) in [(&wide[..], 13), (tag, 21), (&wide[..], 21), (tag, 15)] {
