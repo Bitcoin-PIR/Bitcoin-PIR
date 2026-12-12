@@ -288,7 +288,8 @@ impl OnionClient {
         script_hashes: &[ScriptKey],
         db_info: &DatabaseInfo,
         params: &OnionDbParams,
-    ) -> PirResult<(Vec<Option<IndexResult>>, Vec<IndexBinMerkle>)> {
+    ) -> PirResult<IndexLevelOutput> {
+        let mut tag_matches = vec![crate::tag_matches::TagMatches::default(); script_hashes.len()];
         let k = db_info.index_k as usize;
         let bins = db_info.index_bins as usize;
         let tag_seed = db_info.tag_seed;
@@ -453,28 +454,30 @@ impl OnionClient {
                         path: path.to_vec(),
                     });
 
-                    // One bin holds the script's slot; the other probe is
-                    // for Merkle symmetry and must not hold the tag with
-                    // another entry (it can be the same bin).
-                    if let Some(ir) = scan_index_bin_with_layout(
+                    tag_matches[sh_idx].scan(
                         slots,
                         &tag[..db_info.tag_size()],
-                        params.index_slots_per_bin,
                         params.index_slot_size,
-                    )? {
-                        match &results[sh_idx] {
-                            Some(first) if *first != ir => {
-                                return Err(PirError::ambiguous_index_entry());
-                            }
-                            Some(_) => {}
-                            None => results[sh_idx] = Some(ir),
+                    );
+
+                    // Only record the first matching index result — the
+                    // second probe is tracking-only for Merkle symmetry.
+                    if results[sh_idx].is_none() {
+                        if let Some(ir) = scan_index_bin_with_layout(
+                            slots,
+                            &tag[..db_info.tag_size()],
+                            params.index_slots_per_bin,
+                            params.index_slot_size,
+                        )? {
+                            results[sh_idx] = Some(ir);
                         }
                     }
                 }
             }
         }
 
-        Ok((results, index_traces))
+        let ambiguous = tag_matches.iter().map(|m| m.is_ambiguous()).collect();
+        Ok((results, index_traces, ambiguous))
     }
 
     #[cfg(feature = "onion")]

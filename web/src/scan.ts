@@ -5,28 +5,53 @@
 export const ONION_WHALE_NUM_ENTRIES = 0x40;
 
 /**
- * Two INDEX slots among the bins probed for one script carry that script's
- * fingerprint tag and point to different data. A slot holds no script key, so
- * the client cannot tell which is the script's: it refuses the batch instead
- * of taking the first. (The two cuckoo bins of a script can be one bin; the
- * same slot seen twice is not ambiguous.) A database build refuses two keys
- * with one tag (`tools/db-builder/src/tag_check.rs`).
+ * Tracks, over the INDEX bins probed for one script, whether two slots carry
+ * its fingerprint tag with different payloads. A slot holds no script key,
+ * so the client cannot tell which of the two is the script's. The query then
+ * runs as for any found script (the first match is used, so the rounds on
+ * the wire are those of an unambiguous query) and its result is returned
+ * unverified. Mirror of `crates/sdk/client/src/tag_matches.rs`; a database
+ * build refuses two keys with one tag (`tools/db-builder/src/tag_check.rs`).
  */
-export const AMBIGUOUS_INDEX_ENTRY =
-  'two INDEX slots carry the queried fingerprint tag; the entry is ambiguous';
+export class TagMatches {
+  private first: Uint8Array | null = null;
+  ambiguous = false;
 
-type OnionIndexEntry = { entryId: number; byteOffset: number; numEntries: number };
-
-/** Whether two INDEX slots point to the same data. */
-export function sameOnionIndexEntry(a: OnionIndexEntry, b: OnionIndexEntry): boolean {
-  return a.entryId === b.entryId && a.byteOffset === b.byteOffset && a.numEntries === b.numEntries;
+  /** Scan one probed bin: `slotSize`-byte slots, each `tag || payload`. An
+   * all-zero slot is empty; the same slot seen twice (the two cuckoo bins of
+   * a script can be one bin) is one match. */
+  scan(bin: Uint8Array, tag: bigint | Uint8Array, slotSize: number): void {
+    let expected: Uint8Array;
+    if (typeof tag === 'bigint') {
+      expected = new Uint8Array(8);
+      new DataView(expected.buffer).setBigUint64(0, tag, true);
+    } else {
+      expected = tag;
+    }
+    if (slotSize <= expected.length) return;
+    for (let off = 0; off + slotSize <= bin.length; off += slotSize) {
+      let matches = true;
+      let nonZero = false;
+      for (let i = 0; i < slotSize; i++) {
+        if (i < expected.length && bin[off + i] !== expected[i]) matches = false;
+        if (bin[off + i] !== 0) nonZero = true;
+      }
+      if (!matches || !nonZero) continue;
+      const payload = bin.subarray(off + expected.length, off + slotSize);
+      if (!this.first) {
+        this.first = payload.slice();
+      } else if (payload.some((b, i) => b !== this.first![i])) {
+        this.ambiguous = true;
+      }
+    }
+  }
 }
 
 /**
  * Scan an OnionPIR INDEX result for an 8-byte tag (a DB V2 tag as a bigint, a
  * DB V3 tag as bytes). A tag or a slot of another width throws: that is not
- * "not found". Two matching slots that point to different data throw
- * `AMBIGUOUS_INDEX_ENTRY`.
+ * "not found". The first matching slot is returned; `TagMatches` flags a
+ * script with two different ones.
  */
 export function findEntryInOnionPirIndexResult(
   data: Uint8Array,
@@ -49,7 +74,6 @@ export function findEntryInOnionPirIndexResult(
     expected = expectedTag;
   }
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  let found: { entryId: number; byteOffset: number; numEntries: number } | null = null;
   for (let slot = 0; slot < slotsPerBin; slot++) {
     const off = slot * slotSize;
     if (off + slotSize > data.length) break;
@@ -60,16 +84,14 @@ export function findEntryInOnionPirIndexResult(
       if (data[off + i] !== 0) nonZero = true;
     }
     if (matches && nonZero) {
-      const entry = {
+      return {
         entryId: dv.getUint32(off + tagLength, true),
         byteOffset: dv.getUint16(off + tagLength + 4, true),
         numEntries: data[off + tagLength + 6] === ONION_WHALE_NUM_ENTRIES
           ? 0
           : data[off + tagLength + 6],
       };
-      if (found && !sameOnionIndexEntry(found, entry)) throw new Error(AMBIGUOUS_INDEX_ENTRY);
-      found = entry;
     }
   }
-  return found;
+  return null;
 }

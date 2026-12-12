@@ -10,7 +10,6 @@ import { computeTagV3, cuckooHashV3, deriveCuckooKeyGeneric, deriveGroupsV3, sha
 import { computeParentN, ZERO_HASH } from '../merkle.js';
 import { entryLeafHash, indexLeafHash, IN_BIN_LEVELS, PATH_BYTES, superRoot } from '../onion-merkle-v3.js';
 import { OnionPirWebClient } from '../onionpir_client.js';
-import { AMBIGUOUS_INDEX_ENTRY } from '../scan.js';
 
 vi.mock('../sdk-bridge.js', () => ({
   requireSdkWasm: () => {
@@ -397,8 +396,19 @@ describe('OnionPirWebClient on a DB V3 database (in-bin Merkle)', () => {
     expect(found.laterResults[0]?.merkleVerified).toBe(true);
   });
 
-  it('refuses a script whose two cuckoo bins hold its tag with different entries', async () => {
-    await expect(run('ambiguous')).rejects.toThrow(AMBIGUOUS_INDEX_ENTRY);
+  it('returns unverified a script whose two cuckoo bins hold its tag with different entries', async () => {
+    const found = await run('found');
+    const ambiguous = await run('ambiguous');
+    // Every proof passes (the database is built that way); the result is
+    // still not reported verified, and the first match is what is returned.
+    expect(ambiguous.results[0]?.indexEntryAmbiguous).toBe(true);
+    expect(ambiguous.results[0]?.merkleVerified).toBe(false);
+    expect(ambiguous.results[0]?.entries.length).toBe(1);
+    // The rounds on the wire are those of an unambiguous found script.
+    const shape = (rounds: typeof found.profile.rounds) =>
+      rounds.map((r) => ({ kind: r.kind, items: r.items, request: r.request_bytes, response: r.response_bytes }));
+    expect(shape(ambiguous.profile.rounds)).toEqual(shape(found.profile.rounds));
+    expect(ambiguous.sentOpcodes).toEqual(found.sentOpcodes);
   });
 
   it('does not verify a result whose bins, paths or anchor were forged', async () => {

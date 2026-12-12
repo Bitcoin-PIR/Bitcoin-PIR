@@ -40,6 +40,9 @@ export interface QueryResult {
   isWhale: boolean;
   /** Merkle verification result (undefined if not verified yet) */
   merkleVerified?: boolean;
+  /** The INDEX bins probed for this script hold its tag with two different
+   * entries: the result is never reported verified (`TagMatches`). */
+  indexEntryAmbiguous?: boolean;
   /** Merkle root hash hex (from server, for display) */
   merkleRootHex?: string;
   /** Raw chunk data retained for verified sync/merge metadata and audit UI */

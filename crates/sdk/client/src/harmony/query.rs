@@ -82,6 +82,15 @@ impl HarmonyClient {
             );
         }
 
+        // Two slots with a script's tag and different entries among its
+        // probed bins: the result is unverified, whatever the proofs say.
+        crate::tag_matches::mark_ambiguous_results(&mut results, script_keys, db_info, |query| {
+            traces[query]
+                .index_bins
+                .iter()
+                .map(|bin| bin.bin_content.as_slice())
+        });
+
         Ok((results, traces))
     }
 
@@ -384,18 +393,7 @@ impl HarmonyClient {
                         bin_content: answer.clone(),
                     });
 
-                    let my_tag = script_hashes[sh_idx].tag(tag_seed);
-                    let hit = find_entry_in_index_result(
-                        answer,
-                        &my_tag[..db_info.tag_size()],
-                        db_info.index_slot_size(),
-                    )?;
-                    if let Some((start_chunk, num_chunks, _)) = found_info[sh_idx] {
-                        // The other cuckoo bin must not hold the tag with
-                        // another entry (it can be the same bin).
-                        if hit.is_some_and(|other| other != (start_chunk, num_chunks)) {
-                            return Err(PirError::ambiguous_index_entry());
-                        }
+                    if found_info[sh_idx].is_some() {
                         log::info!(
                             "[PIR-AUDIT] HarmonyPIR INDEX[sh={}] extra probe at h={} (group={}, bin={}) — tracked for Merkle uniformity",
                             sh_idx, h, pbc_group, target_bin,
@@ -403,7 +401,12 @@ impl HarmonyClient {
                         continue;
                     }
 
-                    if let Some(entry) = hit {
+                    let my_tag = script_hashes[sh_idx].tag(tag_seed);
+                    if let Some(entry) = find_entry_in_index_result(
+                        answer,
+                        &my_tag[..db_info.tag_size()],
+                        db_info.index_slot_size(),
+                    )? {
                         let is_whale = entry.1 == 0;
                         log::info!(
                             "[PIR-AUDIT] HarmonyPIR INDEX[sh={}] FOUND at h={} (group={}, bin={}): start_chunk={}, num_chunks={}, whale={}",

@@ -1,7 +1,6 @@
 //! Scanning a decrypted INDEX bin for the queried fingerprint tag.
 
 use super::helpers::*;
-use super::*;
 
 #[test]
 fn test_scan_index_bin_hit() {
@@ -54,10 +53,11 @@ fn test_scan_index_bin_refuses_other_widths() {
     assert_eq!(ir.entry_id, 9);
     assert_eq!(ir.byte_offset, 5000);
     assert_eq!(ir.num_entries, 2);
-    // A second slot with the tag and another entry is ambiguous; the same
-    // slot seen twice is not.
+    // The first matching slot is returned; `tag_matches` flags a second one
+    // with another entry.
     let mut two = entry.repeat(3);
     two[15..23].fill(0x17);
+    two[38..42].copy_from_slice(&10u32.to_le_bytes());
     assert_eq!(
         scan_index_bin_with_layout(&two, tag, 3, 15)
             .unwrap()
@@ -65,11 +65,9 @@ fn test_scan_index_bin_refuses_other_widths() {
             .entry_id,
         9
     );
-    two[38..42].copy_from_slice(&10u32.to_le_bytes());
-    assert!(matches!(
-        scan_index_bin_with_layout(&two, tag, 3, 15),
-        Err(PirError::VerificationFailed(ref message)) if message.contains("ambiguous")
-    ));
+    let mut matches = crate::tag_matches::TagMatches::default();
+    matches.scan(&two, tag, 15);
+    assert!(matches.is_ambiguous());
     // A tag or a slot of another width is an error, not a miss.
     assert!(scan_index_bin_with_layout(&entry, &wide, 1, 15).is_err());
     assert!(scan_index_bin_with_layout(&entry, &wide, 1, 23).is_err());

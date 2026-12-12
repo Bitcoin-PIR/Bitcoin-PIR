@@ -1162,7 +1162,7 @@ impl OnionClient {
             db_info.chunk_k,
         );
 
-        let (index_results, index_traces) = self
+        let (index_results, index_traces, ambiguous) = self
             .query_index_level(script_hashes, db_info, &params)
             .await?;
 
@@ -1265,6 +1265,15 @@ impl OnionClient {
                  (db_id={} has no onionpir_merkle section)",
                 db_info.db_id
             );
+        }
+
+        // Two slots with a script's tag and different entries among its
+        // probed bins: the result is unverified, whatever the proofs say.
+        for (qi, _) in ambiguous.iter().enumerate().filter(|(_, &a)| a) {
+            log::warn!(
+                "[PIR-AUDIT] OnionPIR INDEX entry of query #{qi} is ambiguous: result kept with merkle_verified = false"
+            );
+            crate::tag_matches::mark_unverified(&mut results[qi]);
         }
 
         Ok(results)
