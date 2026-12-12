@@ -357,11 +357,11 @@ fn output_text(output: &Output) -> String {
 }
 
 fn plist_key(xml: &mut String, key: &str) {
-    let _ = write!(xml, "<key>{}</key>\n", xml_escape(key));
+    let _ = writeln!(xml, "<key>{}</key>", xml_escape(key));
 }
 
 fn plist_string(xml: &mut String, value: &str) {
-    let _ = write!(xml, "<string>{}</string>\n", xml_escape(value));
+    let _ = writeln!(xml, "<string>{}</string>", xml_escape(value));
 }
 
 fn xml_escape(value: &str) -> String {
