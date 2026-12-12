@@ -83,7 +83,10 @@ ATTESTED_BUILDER_BIN=${ATTESTED_BUILDER_BIN:-$ATTESTED_BUILDER_REPO/target/relea
 SKIP_BUILDER_CARGO_BUILD=${SKIP_BUILDER_CARGO_BUILD:-0}
 # Native snapshot/delta v2 producer that writes the raw OnionPIR tables with
 # 7680-byte bins and leaves the NTT form to the serving host (`onion_prepare`).
-ATTESTED_BUILDER_REQUIRED_GIT_COMMIT=${ATTESTED_BUILDER_REQUIRED_GIT_COMMIT:-da75f1612387dc89e155ec723e664989c31a0b6d}
+# 8611f3fd is the first attested-builder commit with DB_SCHEMA=3 (DB V3
+# snapshot and delta builds, BuildEvidence version 3); it builds DB V2 as
+# da75f161 did.
+ATTESTED_BUILDER_REQUIRED_GIT_COMMIT=${ATTESTED_BUILDER_REQUIRED_GIT_COMMIT:-8611f3fd774429b6fbe87073b46e365aea1d9152}
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 DRACUT_MODULE_DIR="$SCRIPT_DIR/dracut"
@@ -124,7 +127,7 @@ ATTESTED_BUILDER_GIT_COMMIT=$(current_git_commit "$ATTESTED_BUILDER_REPO")
     exit 1
 }
 if [ "$ATTESTED_BUILDER_GIT_COMMIT" != "$ATTESTED_BUILDER_REQUIRED_GIT_COMMIT" ]; then
-    echo "error: native full-build-v2 requires attested-builder $ATTESTED_BUILDER_REQUIRED_GIT_COMMIT" >&2
+    echo "error: the builder UKI requires attested-builder $ATTESTED_BUILDER_REQUIRED_GIT_COMMIT" >&2
     echo "       build host has $ATTESTED_BUILDER_GIT_COMMIT" >&2
     exit 1
 fi

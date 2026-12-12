@@ -33,6 +33,7 @@ case "$lane" in
     cargo test --timings --locked --manifest-path vendor/bitcoinpir-oram/Cargo.toml
     cargo check --locked -p oram-server --all-targets
     cargo clippy --locked -p oram-server --bin oram_server --no-deps -- -D warnings
+    bash scripts/test_tier3_builder_runner_modes.sh
     ;;
   *) usage >&2; exit 2 ;;
 esac
