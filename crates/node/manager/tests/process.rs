@@ -1,10 +1,17 @@
 #![cfg(unix)]
 
-use bpir_desktop_lib::config::ServiceSettings;
-use bpir_desktop_lib::process::{ProcessManager, ProcessStatus};
+use pir_node_manager::config::ServiceSettings;
+use pir_node_manager::process::{Events, LogLine, ProcessManager, ProcessSnapshot, ProcessStatus};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
+
+struct NoEvents;
+
+impl Events for NoEvents {
+    fn status(&self, _: &ProcessSnapshot) {}
+    fn log(&self, _: &LogLine) {}
+}
 
 #[tokio::test]
 async fn fake_sidecar_reports_listening_and_stops_cleanly() {
@@ -22,8 +29,11 @@ async fn fake_sidecar_reports_listening_and_stops_cleanly() {
     settings.server_binary = Some(script);
     settings.active_catalog = Some(catalog);
 
-    let app = tauri::test::mock_app();
-    let manager = Arc::new(ProcessManager::new(app.handle().clone(), &settings));
+    let manager = Arc::new(ProcessManager::new(
+        Arc::new(NoEvents),
+        Vec::new(),
+        &settings,
+    ));
     let started = manager.start(settings).await.unwrap();
     assert_eq!(started.status, ProcessStatus::Starting);
     tokio::time::timeout(Duration::from_secs(2), async {

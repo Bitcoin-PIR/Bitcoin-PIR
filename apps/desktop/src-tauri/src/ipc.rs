@@ -1,7 +1,7 @@
-use crate::config::{local_endpoint, ConfigSnapshot, ConfigStore, DesktopSettings};
-use crate::health::{probe, HealthReport};
-use crate::process::{ProcessSnapshot, ProcessStatus};
 use crate::service::ServiceManager;
+use pir_node_manager::config::{local_endpoint, ConfigSnapshot, ConfigStore, DesktopSettings};
+use pir_node_manager::health::{probe, HealthReport};
+use pir_node_manager::process::{ProcessSnapshot, ProcessStatus};
 use pir_runtime_core::config::ServerConfig;
 use serde::Serialize;
 use std::collections::HashMap;

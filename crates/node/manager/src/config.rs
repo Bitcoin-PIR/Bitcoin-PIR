@@ -5,6 +5,28 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// The application identifier: names the per-user directories below.
+pub const APP_IDENTIFIER: &str = "org.bitcoinpir.node";
+
+/// Where `node.toml` lives, and where a new `node.toml` puts its data.
+pub struct NodeDirs {
+    pub config: PathBuf,
+    pub data: PathBuf,
+}
+
+impl NodeDirs {
+    /// The per-user directories of [`APP_IDENTIFIER`], computed the way
+    /// Tauri computes an app's.
+    pub fn platform() -> Result<Self, String> {
+        let config = dirs::config_dir().ok_or("No per-user configuration directory")?;
+        let data = dirs::data_dir().ok_or("No per-user data directory")?;
+        Ok(Self {
+            config: config.join(APP_IDENTIFIER),
+            data: data.join(APP_IDENTIFIER).join("data"),
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeRole {
@@ -218,6 +240,11 @@ impl ConfigStore {
         })
     }
 
+    /// The path of `node.toml`.
+    pub fn settings_path(&self) -> &Path {
+        &self.settings_path
+    }
+
     pub fn settings(&self) -> DesktopSettings {
         self.settings.lock().expect("settings mutex").clone()
     }
@@ -419,7 +446,7 @@ fn absolute_string(parent: &Path, path: &Path) -> String {
     .into_owned()
 }
 
-pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+pub fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("{} has no parent directory", path.display()))?;

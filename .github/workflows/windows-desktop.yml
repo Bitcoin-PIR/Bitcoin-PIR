@@ -53,8 +53,8 @@ jobs:
         run: node scripts/prepare-sidecar.mjs --release
       - name: Sidecar runs
         run: apps/desktop/src-tauri/binaries/unified_server-x86_64-pc-windows-msvc.exe --version
-      - name: Desktop crate tests
-        run: cargo test --locked -p bpir-desktop
+      - name: Desktop, manager and bpir-node tests
+        run: cargo test --locked -p bpir-desktop -p pir-node-manager -p bpir-node
       - name: MSI bundle (MSVC shell, MinGW sidecar)
         working-directory: apps/desktop
         run: |

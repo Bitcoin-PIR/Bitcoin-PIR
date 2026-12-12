@@ -1,9 +1,9 @@
 #![cfg(unix)]
 
-use bpir_desktop_lib::config::{ServiceSettings, Supervisor};
 use bpir_desktop_lib::launchd::LaunchdManager;
-use bpir_desktop_lib::process::ProcessStatus;
 use bpir_desktop_lib::service::ServiceManager;
+use pir_node_manager::config::{NodeRole, ServiceSettings, Supervisor};
+use pir_node_manager::process::ProcessStatus;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
@@ -52,7 +52,7 @@ async fn launchd_backend_writes_persistent_configuration_and_owns_the_service() 
     settings.log_dir = Some(logs.clone());
     settings.server_binary = Some(binary.clone());
     settings.active_catalog = Some(catalog);
-    settings.role = bpir_desktop_lib::config::NodeRole::Secondary;
+    settings.role = NodeRole::Secondary;
     settings.serve_queries = true;
     settings.extra_args = vec!["--identity-server-id".into(), "node & one".into()];
 

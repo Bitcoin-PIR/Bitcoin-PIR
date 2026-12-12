@@ -22,7 +22,8 @@ Clients report `merkleVerified` and database/attestation checks to the caller.
 - `crates/sdk/` — `pir-sdk`, `pir-sdk-client`, `pir-sdk-wasm`
 - `crates/trust/` — `pir-identity`, `pir-attest-verify`, `pir-db-attest`, `pir-credit`
 - `crates/directory/nostr/` — Nostr service-directory codec
-- `apps/` — `server` (`unified_server`), `oram-server` (`oram_server`), `admin` (`bpir-admin`), `directory-relay`, `desktop`
+- `crates/node/manager/` — `pir-node-manager`: `node.toml` and the supervised server processes
+- `apps/` — `server` (`unified_server`), `oram-server` (`oram_server`), `admin` (`bpir-admin`), `directory-relay`, `desktop`, `node` (`bpir-node`)
 - [tools/db-builder](tools/db-builder), [web](web), [scripts](scripts), [deploy](deploy), [docs/history](docs/history/README.md)
 
 See [web/src/attest-pin.ts](web/src/attest-pin.ts) for pinned release hashes, [scripts/production-status.sh](scripts/production-status.sh) for live host state, [docs/history/README.md](docs/history/README.md) for historical records, and <https://github.com/Bitcoin-PIR/protocol-proofs> for protocol proofs.

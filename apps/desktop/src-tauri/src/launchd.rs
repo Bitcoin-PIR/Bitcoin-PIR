@@ -1,5 +1,6 @@
-use crate::config::{build_argv, write_atomic, ServiceSettings};
-use crate::process::{resolve_server_binary, ProcessSnapshot, ProcessStatus};
+use crate::process::sidecar_candidates;
+use pir_node_manager::config::{build_argv, write_atomic, ServiceSettings};
+use pir_node_manager::process::{resolve_server_binary, ProcessSnapshot, ProcessStatus};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -156,7 +157,7 @@ impl<R: Runtime> LaunchdManager<R> {
         if !catalog.exists() {
             return Err(format!("Catalog does not exist: {}", catalog.display()));
         }
-        let binary = resolve_server_binary(&self.app, &settings);
+        let binary = resolve_server_binary(&settings, &sidecar_candidates(&self.app));
         if !binary.exists() {
             return Err(format!(
                 "unified_server does not exist: {}",
@@ -356,11 +357,11 @@ fn output_text(output: &Output) -> String {
 }
 
 fn plist_key(xml: &mut String, key: &str) {
-    let _ = write!(xml, "<key>{}</key>\n", xml_escape(key));
+    let _ = writeln!(xml, "<key>{}</key>", xml_escape(key));
 }
 
 fn plist_string(xml: &mut String, value: &str) {
-    let _ = write!(xml, "<string>{}</string>\n", xml_escape(value));
+    let _ = writeln!(xml, "<string>{}</string>", xml_escape(value));
 }
 
 fn xml_escape(value: &str) -> String {
