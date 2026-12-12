@@ -326,9 +326,11 @@ fn active_markdown_does_not_copy_attest_pin_hex_values() {
     );
 
     let mut md_files = Vec::new();
+    // `.claude` is a checkout's own agent state (git ignores it), not the
+    // repository's prose.
     collect_files(
         &root,
-        &["target", "vendor", ".git", "node_modules"],
+        &["target", "vendor", ".git", "node_modules", ".claude"],
         &mut md_files,
     );
     for path in md_files {
@@ -439,7 +441,7 @@ fn retained_markdown_relative_links_resolve() {
     let mut files = Vec::new();
     collect_files(
         &root,
-        &["target", "vendor", ".git", "node_modules"],
+        &["target", "vendor", ".git", "node_modules", ".claude"],
         &mut files,
     );
 
@@ -512,7 +514,13 @@ fn web_html_github_repo_links_resolve() {
         "https://github.com/Bitcoin-PIR/Bitcoin-PIR/tree/main/",
     ];
     let mut files = Vec::new();
-    collect_files(&root.join("web"), &["node_modules", "dist"], &mut files);
+    // `dist` and `dist-web` are build output: a stale one links what the
+    // sources no longer do.
+    collect_files(
+        &root.join("web"),
+        &["node_modules", "dist", "dist-web"],
+        &mut files,
+    );
     for path in files {
         if path.extension().and_then(|e| e.to_str()) != Some("html") {
             continue;
