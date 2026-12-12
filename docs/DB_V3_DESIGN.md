@@ -146,7 +146,7 @@ A local `unified_server` served this database. Its gas card lists `dpf_index_rou
 
 | Batch | DB V2 (CPU-ms) | DB V3 (CPU-ms) |
 | --- | ---: | ---: |
-| 1 (with key registration; DB V3: the tree-top fetch) | `313,800` | `306,550` |
+| 1 (with key registration and the tree-top fetch) | `313,800` | `306,550` |
 | 2 | `319,640` | `310,370` |
 | 3 | `320,090` | `310,250` |
 | 4 | `320,650` | `311,410` |
