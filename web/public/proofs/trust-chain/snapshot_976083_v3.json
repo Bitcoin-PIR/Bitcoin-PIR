@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 1,
+  "proofType": "BitcoinPIR/database-authenticity/trust-chain/v1",
+  "id": "snapshot_976083_v3",
+  "description": "Native full-build DB V3 snapshot (7680-byte OnionPIR bins with in-bin Merkle paths) anchor bound to a BHTM Merkle leaf under a Milan SEV-SNP-attested root.",
+  "anchor": {
+    "network": "mainnet",
+    "dbId": 1,
+    "buildKind": "snapshot",
+    "fromHeight": 0,
+    "fromBlockHashHex": "0000000000000000000000000000000000000000000000000000000000000000",
+    "height": 976083,
+    "blockHashHex": "000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161",
+    "muhashHex": "0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f",
+    "bucketSuperRootHex": "9235b798d694763f5808a0047089744b314f9f32600123849884e3210eba19de",
+    "onionSuperRootHex": "d2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102"
+  },
+  "databaseProof": {
+    "builderBinarySha256Hex": "b1ee513e68a57d5d7c756c4438a4326f3eafccf688c02969a6a361e8f6fa270e",
+    "builderGitCommit": "8611f3fd774429b6fbe87073b46e365aea1d9152",
+    "paramsHashHex": "4cd1d27c99946ce2a1fea3e686188b141dde52fd53dc9a47b7f481e1ceeb8723",
+    "networkMagicHex": "f9beb4d9",
+    "artifacts": {
+      "allArtifactsManifest": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/all-artifacts.manifest.sha256",
+        "sha256": "e9056330ff028bbfb32d0a4fe2ef2f4a8acba0ed0b65e47edb8b7ba3a88bde74",
+        "size": 2825
+      },
+      "arkPem": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/ark.pem",
+        "sha256": "8c109952166431ffad8cb9a3d54f3d20ffbbb58164f0d54be3457bf0ece9e0d8",
+        "size": 2277
+      },
+      "askPem": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/ask.pem",
+        "sha256": "8da3a65af1cb7cb90a21fac78431a2431a9ee7811f48c36569c53fb80ad31fee",
+        "size": 2325
+      },
+      "buildEvidence": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/build-evidence.bin",
+        "sha256": "0f96b59ecf6cb818697e1da95ad9a1480ce3a8d444b30ceab321c7cfe8a42e63",
+        "size": 522
+      },
+      "databaseManifest": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/database.manifest.sha256",
+        "sha256": "3ac31a9c25123ddf2df7b5dd5dc03fa795ba583e828dbb142803e92cd5b574b7",
+        "size": 2735
+      },
+      "rootBundlePayload": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/root-bundle-payload.bin",
+        "sha256": "654e90618cd7e6f4bc06d4536a5763a0d1d0590898330846acb38999886225b3",
+        "size": 1414
+      },
+      "serverDbManifest": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/server-db-MANIFEST.toml",
+        "sha256": "2aadf73fe60032881ccd286426638e9caf8ba1061f63401a6b63589326f9f26c",
+        "size": 2396
+      },
+      "sevSnpReport": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/build-evidence.sev-snp-report.bin",
+        "sha256": "155bca2cc4b9735123de554ee3183d68ce19b99ead1fda5c3196fee91fd5b605",
+        "size": 1184
+      },
+      "vcekPem": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/vcek.pem",
+        "sha256": "92c3e34efa7f1af82b46dd9633223fa221c169c58e5152932cb3784c97d97750",
+        "size": 1887
+      }
+    }
+  },
+  "bhtmProof": {
+    "amdProduct": "Milan",
+    "chunk": "mainnet-954921-976083",
+    "leafIndex": 21162,
+    "treeSize": 21163,
+    "leafHashHex": "cf40da502f0fb5729c85eb6f305c17923e9963676f6e3c40e6c55a1281ecd6c2",
+    "treeRootHex": "e9850aaa9df7bfc31a85822fc359e73c75523143a391fe5f38e2d1c0e117bfe8",
+    "attestationVersion": 2,
+    "jobVersion": 1,
+    "jobSha256Hex": "9ab7217a3b4cd770c988849f75bb8b03b2f9e8369c65a0f0f334597c99fbcff4",
+    "streamingUkiMeasurementHex": "133962711534e59d0c55b7b1998f74a58d61f051f1d5a5e3a01353e42600b344f3ca804d10b0a9629d429d6bd3572ee3",
+    "reportDataDomain": "BitcoinPIR/blockhash-to-muhash/report-data/v2",
+    "reportDataScheme": "sha512(domain || attestation)",
+    "artifacts": {
+      "leafProof": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/height-976083.leaf-proof.json",
+        "sha256": "5b852bb7b2968421868e0d8a05e94d1e4033fa244e517ac1649c308809782f7a",
+        "size": 3074
+      },
+      "attestation": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/attestation.bin",
+        "sha256": "5fd63cc2a1432145396f7e3554ab8995482e46777f2c6bf5ed0c88d557fc76f3",
+        "size": 916
+      },
+      "reportData": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/report-data.bin",
+        "sha256": "ea0004535bddabbfe8babc796dc1c9674a578e7e21c18076a164c4f9e5a6a7bc",
+        "size": 64
+      },
+      "sevSnpReport": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/sev-snp-report.bin",
+        "sha256": "a09bbe3a7fc724e2dc034c27d416a17df284698fcf932b359bd52560790e6c01",
+        "size": 1184
+      },
+      "stats": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/stats.json",
+        "sha256": "53c46649a162be514d9c01bb21a4c33b33389b5526fcc57dcd597968286536c3",
+        "size": 3474
+      },
+      "job": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/job.json",
+        "sha256": "9ab7217a3b4cd770c988849f75bb8b03b2f9e8369c65a0f0f334597c99fbcff4",
+        "size": 1321
+      },
+      "verifyBhtmQuote": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/verify-bhtm-quote.txt",
+        "sha256": "8db4b17c8b37e97591aa399fb58f80c9b86f055f09503b8e0bca1971dcdcf964",
+        "size": 1310
+      },
+      "amdSnpVerify": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/amd-snp-verify.txt",
+        "sha256": "91f91722dcd6804dbcb24a90bad02e2ec3071cf619fe32d292c158a31c5d6abd",
+        "size": 401
+      },
+      "arkPem": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/ark.pem",
+        "sha256": "8c109952166431ffad8cb9a3d54f3d20ffbbb58164f0d54be3457bf0ece9e0d8",
+        "size": 2277
+      },
+      "askPem": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/ask.pem",
+        "sha256": "8da3a65af1cb7cb90a21fac78431a2431a9ee7811f48c36569c53fb80ad31fee",
+        "size": 2325
+      },
+      "vcekPem": {
+        "path": "/proofs/trust-chain/snapshot_976083/bhtm/vcek.pem",
+        "sha256": "92c3e34efa7f1af82b46dd9633223fa221c169c58e5152932cb3784c97d97750",
+        "size": 1887
+      }
+    }
+  }
+}

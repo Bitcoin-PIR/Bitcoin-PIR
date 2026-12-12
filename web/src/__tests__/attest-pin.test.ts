@@ -13,6 +13,7 @@ import {
   PIR2_TIER3_PIN,
   PRODUCTION_DB_PROOF_PINS,
   PRODUCTION_ONION_DB_PROOF_V2_PINS,
+  PRODUCTION_ONIONPIR_DB_PROOF_PINS,
   PRODUCTION_ORAM_DB_PROOF_V2_PINS,
   applySevSnpPlatformFloor,
   pinAcceptsBinary,
@@ -110,6 +111,7 @@ describe('pin prose hygiene', () => {
     for (const pin of [
       ...PRODUCTION_DB_PROOF_PINS,
       ...PRODUCTION_ONION_DB_PROOF_V2_PINS,
+      ...PRODUCTION_ONIONPIR_DB_PROOF_PINS,
       ...PRODUCTION_ORAM_DB_PROOF_V2_PINS,
     ]) {
       addHex(pin.fromBlockHashHex);

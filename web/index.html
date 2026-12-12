@@ -1522,7 +1522,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
     </section>
 
     <script type="module">
-        import { BatchPirClientAdapter, OnionPirWebClient, HarmonyPirClientAdapter, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeysForSchema, catalogSchemaVersion, syncSchemaVersion, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, mergeDeltaIntoHarmonySnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
+        import { BatchPirClientAdapter, OnionPirWebClient, HarmonyPirClientAdapter, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeysForSchema, catalogSchemaVersion, syncSchemaVersion, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, mergeDeltaIntoHarmonySnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ONIONPIR_DB_PROOF_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
         import { ORAM_PAUSED_MESSAGE, ORAM_PROVIDER, PIR1_PROVIDER, PIR2_PROVIDER, PRODUCTION_DIRECTORY, PRODUCTION_ORAM_BATCH_PLANNER } from './src/production-providers.js';
         import { deploymentBoundV1 } from './src/index.ts';
         import { DIRECTORY_SLOTS_V1, describeDirectoryCatalogV1, describeDirectoryTrustV1, directoryBindingMismatchV1, directoryProviderChoicesV1, fetchLiveServerInfoV1, refreshNostrDirectoryV1 } from './src/index.ts';
@@ -3104,6 +3104,17 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             refreshSyncStateUI();
         }
 
+        // The databases a two-server backend (DPF, HarmonyPIR) offers in its
+        // Advanced selector. The catalog is the first server's alone, and a
+        // query needs the database on both. While pir1 lists a DB V2 and a
+        // DB V3 snapshot side by side, the pair shares the ones of the sync
+        // schema only, so the others are left out.
+        function pairDatabases(catalog) {
+            if (!catalog) return [];
+            const schema = syncSchemaVersion(catalog);
+            return catalog.databases.filter(db => catalogSchemaVersion(db) === schema);
+        }
+
         function populateDbSelector() {
             const catalog = client?.getCatalog();
             const select = document.getElementById('dbSelect');
@@ -3111,12 +3122,13 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             const infoSpan = document.getElementById('dbInfo');
             select.innerHTML = '';
 
-            if (!catalog || catalog.databases.length <= 1) {
+            const databases = pairDatabases(catalog);
+            if (databases.length <= 1) {
                 advancedDetails.style.display = 'none';
                 return;
             }
 
-            for (const db of catalog.databases) {
+            for (const db of databases) {
                 const opt = document.createElement('option');
                 opt.value = db.dbId;
                 if (db.dbType === 0) {
@@ -3642,10 +3654,15 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
         }
 
         function opUpdateDataIntegritySummary() {
-            const statuses = PRODUCTION_ONION_DB_PROOF_V2_PINS.map(pin => opDatabaseProofs.get(pin.dbId));
+            // A pin for a database the server does not list has nothing to check.
+            const listed = opClient?.getCatalog()?.databases.map(db => db.dbId);
+            const statuses = PRODUCTION_ONIONPIR_DB_PROOF_PINS
+                .filter(pin => !listed || listed.includes(pin.dbId))
+                .map(pin => opDatabaseProofs.get(pin.dbId));
             if (statuses.some(status => status && status.state !== 'verified')) {
                 opSetDataIntegrity('no', 'Database proof or trusted tree-top binding failed');
             } else if (
+                statuses.length > 0 &&
                 statuses.every(status => status?.state === 'verified') &&
                 opClient?.isConnected()
             ) {
@@ -3653,6 +3670,16 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             } else {
                 opSetDataIntegrity('checking', 'Verifying database roots and tree-tops');
             }
+        }
+
+        // The proof and anchor badges describe one database: the one the
+        // Advanced selector points at (db 0 until the user picks another).
+        function opRenderSelectedDatabaseProof(dbId) {
+            const info = opDatabaseProofs.get(dbId)
+                ?? { state: 'unavailable', dbId, error: 'this client pins no proof for this database' };
+            renderDatabaseProofBadge('op-dbProofBadge', 'OnionPIR', info);
+            verifyAndRenderBitcoinAnchorBadge('op-bitcoinAnchorBadge', 'OnionPIR', info, PRODUCTION_ONIONPIR_DB_PROOF_PINS)
+                .catch(error => log(`OnionPIR anchor verification failed: ${error.message}`, 'error'));
         }
 
         // OnionPIR SyncController — owns snapshot cache + lastSyncedHeight for
@@ -3740,6 +3767,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             if (!opClient) return;
             if (newDbId === opClient.getDbId()) return;
             opClient.setDbId(newDbId);
+            opRenderSelectedDatabaseProof(newDbId);
             // Refresh the info label for the new selection.
             const catalog = opClient.getCatalog();
             if (catalog) {
@@ -3773,16 +3801,14 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                     expectedArkFingerprint: provider.expectedArkFingerprint,
                     expectedServerPin: provider.serverPin,
                     pinnedOperatorPubkey: provider.operatorPubkey,
-                    databaseProofPins: PRODUCTION_ONION_DB_PROOF_V2_PINS,
+                    databaseProofPins: PRODUCTION_ONIONPIR_DB_PROOF_PINS,
                     onConnectionStateChange: (state, message) => {
                         log(`OnionPIR: ${state}${message ? ' - ' + message : ''}`,
                             state === 'connected' ? 'success' : state === 'disconnected' ? 'error' : 'info');
                     },
                     onDatabaseProof: (dbId, info) => {
                         opDatabaseProofs.set(dbId, info);
-                        renderDatabaseProofBadge('op-dbProofBadge', 'OnionPIR', info);
-                        verifyAndRenderBitcoinAnchorBadge('op-bitcoinAnchorBadge', 'OnionPIR', info)
-                            .catch(error => log(`OnionPIR anchor verification failed: ${error.message}`, 'error'));
+                        if (dbId === ((candidate ?? opClient)?.getDbId() ?? 0)) opRenderSelectedDatabaseProof(dbId);
                         opUpdateDataIntegritySummary();
                     },
                     onLog: (msg, level) => log(msg, level),
@@ -4174,12 +4200,13 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             const infoSpan = document.getElementById('hp-dbInfo');
             select.innerHTML = '';
 
-            if (!catalog || catalog.databases.length <= 1) {
+            const databases = pairDatabases(catalog);
+            if (databases.length <= 1) {
                 advancedDetails.style.display = 'none';
                 return;
             }
 
-            for (const db of catalog.databases) {
+            for (const db of databases) {
                 const opt = document.createElement('option');
                 opt.value = db.dbId;
                 if (db.dbType === 0) {
