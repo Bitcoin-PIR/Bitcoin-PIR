@@ -294,7 +294,15 @@ fn main() {
         let mut partition_data: u64 = 0;
         let mut partition_whale_skipped: u64 = 0;
 
-        for (script_hash, mut entries) in map.drain() {
+        // Groups are written in script-key order within a partition, the
+        // order of the attested builder. A `HashMap` iterates in an order
+        // seeded per process: two builds of one snapshot would write their
+        // chunks, and with them the INDEX and CHUNK cuckoo tables and the
+        // bucket Merkle trees, differently.
+        let mut groups: Vec<(Vec<u8>, Vec<ShortenedEntry>)> = map.into_iter().collect();
+        groups.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+        for (script_hash, mut entries) in groups {
             if entries.len() > MAX_UTXOS_PER_SPK {
                 // Write a sentinel index entry: num_chunks=0 (whale)
                 index_writer.write_all(&script_hash).unwrap();
@@ -366,7 +374,6 @@ fn main() {
             partition_padding += padding as u64;
             partition_data += data_len as u64;
         }
-        drop(map);
 
         total_groups_written += partition_groups;
         total_blocks_written += partition_blocks;
@@ -456,8 +463,9 @@ fn main() {
     println!();
     println!("[6] Writing excluded whale addresses to {}...", whales_path);
 
-    // Sort whales by UTXO count descending
-    whale_entries.sort_by(|a, b| b.1.cmp(&a.1));
+    // Sort whales by UTXO count descending, equal counts by script key (the
+    // attested builder's order).
+    whale_entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     {
         let whale_file = File::create(&whales_path).expect("create whale addresses file");
