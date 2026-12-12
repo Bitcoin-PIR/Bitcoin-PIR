@@ -9,8 +9,68 @@
 //!
 //! The file carries no key width: DB V2 keys are 20 bytes, DB V3 keys 32.
 
-use pir_core::codec::try_read_varint;
+use pir_core::codec::{try_read_varint, write_varint};
+use std::collections::HashMap;
+use std::io::{self, Write};
 use std::ops::Range;
+
+/// An outpoint the range spent; it was unspent at the start height.
+pub struct SpentRef {
+    pub txid: [u8; 32],
+    pub vout: u32,
+}
+
+/// A UTXO the range created and left unspent at the end height.
+pub struct NewUtxo {
+    pub txid: [u8; 32],
+    pub vout: u32,
+    pub amount: u64,
+}
+
+/// What the range changed for one script.
+#[derive(Default)]
+pub struct ScriptDelta {
+    pub spent: Vec<SpentRef>,
+    pub new_utxos: Vec<NewUtxo>,
+}
+
+/// Write a grouped delta file.
+///
+/// Scripts go in key order and a script's outpoints in `(txid, vout)` order,
+/// so the file depends on the delta alone, not on the iteration order of the
+/// maps that collected it. The attested builder writes the same order.
+pub fn write_grouped_delta<W: Write>(
+    out: &mut W,
+    deltas: HashMap<Vec<u8>, ScriptDelta>,
+) -> io::Result<()> {
+    let mut deltas: Vec<(Vec<u8>, ScriptDelta)> = deltas.into_iter().collect();
+    deltas.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    out.write_all(&(deltas.len() as u32).to_le_bytes())?;
+    let mut body = Vec::new();
+    for (key, mut delta) in deltas {
+        delta
+            .spent
+            .sort_unstable_by_key(|spent| (spent.txid, spent.vout));
+        delta
+            .new_utxos
+            .sort_unstable_by_key(|new| (new.txid, new.vout));
+        body.clear();
+        body.extend_from_slice(&key);
+        write_varint(delta.spent.len() as u64, &mut body);
+        for spent in &delta.spent {
+            body.extend_from_slice(&spent.txid);
+            write_varint(spent.vout as u64, &mut body);
+        }
+        write_varint(delta.new_utxos.len() as u64, &mut body);
+        for new in &delta.new_utxos {
+            body.extend_from_slice(&new.txid);
+            write_varint(new.vout as u64, &mut body);
+            write_varint(new.amount, &mut body);
+        }
+        out.write_all(&body)?;
+    }
+    Ok(())
+}
 
 /// Byte ranges of one script's key and of its delta body.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,3 +130,6 @@ fn varint(data: &[u8], pos: &mut usize) -> Option<u64> {
     *pos += consumed;
     Some(value)
 }
+
+#[cfg(test)]
+mod tests;
