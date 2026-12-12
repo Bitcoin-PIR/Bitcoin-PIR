@@ -208,7 +208,7 @@ load_kv_file "$BAKED_ENV" \
 [[ "${BAKED_BUILDER_REQUIRED_GIT_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] ||
     fail "baked builder required commit is missing or malformed"
 [[ "${BAKED_BUILDER_GIT_COMMIT:-}" == "$BAKED_BUILDER_REQUIRED_GIT_COMMIT" ]] ||
-    fail "baked builder commit does not match required native-full-build-v2 pin"
+    fail "baked builder commit does not match the required native full-build pin"
 
 [[ -r "$CONFIG" ]] || fail "missing runtime config: $CONFIG"
 load_kv_file "$CONFIG" \
@@ -222,8 +222,15 @@ if [[ "$MODE" == reattest-existing-v2 ]]; then
     run_reattest_v2
     exit 0
 fi
+# The database schema a mode builds, and with it the BuildEvidence version
+# the run must end with: DB V2 (20-byte HASH160 script keys) is evidence
+# version 2, DB V3 (32-byte SHA-256 keys, in-bin OnionPIR Merkle) version 3.
 case "$MODE" in
-    native-full-build-v2-snapshot)
+    native-full-build-v3-snapshot) DB_SCHEMA=3 ;;
+    *) DB_SCHEMA=2 ;;
+esac
+case "$MODE" in
+    native-full-build-v2-snapshot | native-full-build-v3-snapshot)
         BUILD_KIND=snapshot
         PIPELINE=$SNAPSHOT_PIPELINE
         require_env SNAPSHOT
@@ -261,7 +268,7 @@ case "$MODE" in
         ANCHOR_HEIGHT=$TO_ANCHOR_HEIGHT
         ANCHOR_HASH=${TO_ANCHOR_HASH:-}
         ;;
-    *) fail "MODE must be native-full-build-v2-snapshot, native-full-build-v2-delta, or reattest-existing-v2" ;;
+    *) fail "MODE must be native-full-build-v2-snapshot, native-full-build-v2-delta, native-full-build-v3-snapshot, or reattest-existing-v2" ;;
 esac
 
 require_env CORE_VERSION
@@ -312,6 +319,7 @@ STATUS_FILE="$OUT_BASE/builder-tier3-$RUN_ID.status"
     printf 'status=running\n'
     printf 'mode=%s\n' "$MODE"
     printf 'build_kind=%s\n' "$BUILD_KIND"
+    printf 'db_schema=%s\n' "$DB_SCHEMA"
     printf 'direct_oram_eligible=pending\n'
     printf 'run_id=%s\n' "$RUN_ID"
     printf 'out_dir=%s\n' "$OUT_DIR"
@@ -350,7 +358,8 @@ export BIN
 export RELEASE=1
 export ROOTS_ONLY=0
 export STAGE_SERVER_DB=1
-export BUILD_EVIDENCE_VERSION=2
+export DB_SCHEMA
+export BUILD_EVIDENCE_VERSION=$DB_SCHEMA
 export WRITE_BUILD_EVIDENCE=1
 export EMIT_SEV_SNP_QUOTE=1
 export TEE_PLATFORM=sev-snp
@@ -361,7 +370,7 @@ export BUILDER_GIT_COMMIT=${BAKED_BUILDER_GIT_COMMIT:-unknown}
 # only; a serving host derives the NTT form (BitcoinPIR `onion_prepare`).
 export ONION_ENTRY_SIZE=${ONION_ENTRY_SIZE:-7680}
 [[ "$ONION_ENTRY_SIZE" == "7680" ]] ||
-    fail "native full-build-v2 requires ONION_ENTRY_SIZE=7680, got $ONION_ENTRY_SIZE"
+    fail "a native full build requires ONION_ENTRY_SIZE=7680, got $ONION_ENTRY_SIZE"
 export PARTITIONS=${PARTITIONS:-4}
 export ISSUED_AT=${ISSUED_AT:-0}
 export PRUNE_INTERMEDIATES=${PRUNE_INTERMEDIATES:-0}
@@ -404,23 +413,24 @@ echo "[bpir-builder-run] verifying build evidence and SEV-SNP report_data"
 "$BIN" verify-build-evidence "${VERIFY_ARGS[@]}" | tee "$OUT_DIR/build-evidence.verify.txt"
 
 # Production Direct ORAM requires the native pipeline to have emitted
-# predecessor-free full-build-v2 evidence. Fail closed before publishing
-# `latest` or an eligibility claim.
+# predecessor-free full-build evidence of the version of the schema this mode
+# builds. Fail closed before publishing `latest` or an eligibility claim: a
+# builder that does not know DB_SCHEMA would have built DB V2.
 evidence_version=$(verified_evidence_field "$OUT_DIR/build-evidence.verify.txt" evidence_version)
 evidence_mode=$(verified_evidence_field "$OUT_DIR/build-evidence.verify.txt" evidence_mode)
 predecessor_evidence=$(verified_evidence_field \
     "$OUT_DIR/build-evidence.verify.txt" predecessor_evidence_sha256)
 predecessor_report=$(verified_evidence_field \
     "$OUT_DIR/build-evidence.verify.txt" predecessor_report_sha256)
-if [[ "$evidence_version" != 2 || "$evidence_mode" != full_build ||
+if [[ "$evidence_version" != "$DB_SCHEMA" || "$evidence_mode" != full_build ||
       "$predecessor_evidence" != none || "$predecessor_report" != none ]]; then
     {
         printf 'direct_oram_eligible=no\n'
-        printf 'direct_oram_blocker=attested-builder-full-build-v2-required\n'
+        printf 'direct_oram_blocker=attested-builder-full-build-v%s-required\n' "$DB_SCHEMA"
         printf 'observed_evidence_version=%s\n' "${evidence_version:-missing-or-ambiguous}"
         printf 'observed_evidence_mode=%s\n' "${evidence_mode:-missing-or-ambiguous}"
     } >> "$STATUS_FILE"
-    fail "attested-builder did not emit predecessor-free full-build-v2 evidence"
+    fail "attested-builder did not emit predecessor-free full-build-v$DB_SCHEMA evidence"
 fi
 
 ln -sfn "$OUT_DIR" "$OUT_BASE/latest"
@@ -429,6 +439,7 @@ ln -sfn "$OUT_DIR" "$OUT_BASE/latest"
     printf 'exit_code=0\n'
     printf 'mode=%s\n' "$MODE"
     printf 'build_kind=%s\n' "$BUILD_KIND"
+    printf 'db_schema=%s\n' "$DB_SCHEMA"
     printf 'direct_oram_eligible=yes\n'
     printf 'out_dir=%s\n' "$OUT_DIR"
     printf 'summary=%s\n' "$OUT_DIR/build-summary.txt"
