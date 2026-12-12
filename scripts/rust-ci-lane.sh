@@ -21,7 +21,7 @@ case "$lane" in
   core)
     cargo fmt --all -- --check
     cargo test --timings --locked -p pir-core -p pir-channel -p pir-runtime-core -p pir-sdk -p pir-sdk-client -p pir-sdk-wasm -p pir-identity -p pir-attest-verify -p pir-db-attest -p pir-credit -p pir-directory-nostr -p bitcoinpir-directory-relay -p bpir-admin
-    cargo clippy --timings --locked --all-targets --no-deps -p pir-core -p pir-credit -p pir-directory-nostr -p bitcoinpir-directory-relay -p bpir-admin -- -D warnings
+    cargo clippy --timings --locked --all-targets --no-deps -p pir-core -p pir-credit -p pir-directory-nostr -p bitcoinpir-directory-relay -p bpir-admin -p pir-sdk-client -- -D warnings
     ;;
   runtime-default-security)
     cargo check --timings --locked -p runtime --bin unified_server; cargo test --locked -p runtime --lib hint_pool; cargo test --locked -p runtime --bin unified_server; cargo test --locked -p pir-server-common

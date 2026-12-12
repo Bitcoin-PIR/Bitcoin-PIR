@@ -1064,10 +1064,18 @@ pub(in crate::protocol) fn encode_lp_bytes_u32(buf: &mut Vec<u8>, body: &[u8]) {
     buf.extend_from_slice(body);
 }
 
+/// The fields every attest response starts with: SEV-SNP report, manifest
+/// roots, binary SHA-256, server static X25519 key.
+pub(in crate::protocol) type AttestHead = (Vec<u8>, Vec<[u8; 32]>, [u8; 32], [u8; 32]);
+
+/// The fields every attest response ends with: git revision, then the ARK,
+/// ASK and VCEK certificates (PEM).
+pub(in crate::protocol) type AttestTail = (String, Vec<u8>, Vec<u8>, Vec<u8>);
+
 pub(in crate::protocol) fn decode_attest_head(
     data: &[u8],
     pos: &mut usize,
-) -> io::Result<(Vec<u8>, Vec<[u8; 32]>, [u8; 32], [u8; 32])> {
+) -> io::Result<AttestHead> {
     if data.len() - *pos < 4 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1138,7 +1146,7 @@ pub(in crate::protocol) fn decode_attest_head(
 pub(in crate::protocol) fn decode_attest_tail(
     data: &[u8],
     pos: &mut usize,
-) -> io::Result<(String, Vec<u8>, Vec<u8>, Vec<u8>)> {
+) -> io::Result<AttestTail> {
     if *pos + 2 > data.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

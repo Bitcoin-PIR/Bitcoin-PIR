@@ -118,9 +118,9 @@ fn fastprp_wrapper_aes256_bijection_cache_and_group_key_sensitivity() {
     assert_eq!(sorted, (0..domain).collect::<Vec<_>>());
 
     let restored = FastPrpWrapper::from_cache_256(&key1, domain, &p1.save_cache());
-    for x in 0..domain {
+    for (x, &expected) in batch.iter().enumerate() {
         let y = p1.forward(x);
-        assert_eq!(y, batch[x]);
+        assert_eq!(y, expected);
         assert_eq!(restored.forward(x), y);
         assert_eq!(restored.inverse(y), x);
     }
