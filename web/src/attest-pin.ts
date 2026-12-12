@@ -171,14 +171,14 @@ export function pinAcceptsBinary(
  */
 export const PIR2_TIER3_PIN: ServerAttestPin = {
   // MEASUREMENT is the offline sev-snp-measure prediction for this UKI +
-  // pinned OVMF on 4 Milan vCPUs. The runtime binary is `oram_server` of r15,
-  // built on pir1 from main 7685d209 (`--locked --release`, strip
+  // pinned OVMF on 4 Milan vCPUs. The runtime binary is `oram_server` of r16,
+  // built on pir1 from main a963fbb5 (`--locked --release`, strip
   // --strip-debug, rustc 1.94.1); the measured startup reconstructs db0 from
-  // the native 976083 inputs. UKI tier3-20261211T121606Z-3f802bbdf051.efi.
+  // the native 976083 inputs. UKI tier3-20261212T030057Z-7557551ded2c.efi.
   measurementHex:
-    '893717b5ec01d8c62b8b341a2e2cced7c5ec689c777d5160799025e7aee113f1aaae83177672aef9cdc2ef26baefddcc',
+    'de4feecdde66787ede469ce242f1eb5da1874c81e42d7fd5e81e9f0fa4cc63e2250ed04b6144aeda255c9e19a3b252a5',
   binarySha256Hex:
-    '587c86bce164ba67f7b109a151fc3ea4fd3532e98ccd0cab7644f4f12076e926',
+    'd6e7be3341ba2441c6e662f4074803a12d3cafe88b2aa7b0a6c4f8ddd25a8c33',
   requireHybridChannel: true,
   description: 'weikeng2.bitcoinpir.org (VPSBG server 26939, AMD Milan SEV-SNP, base 976083: Direct ORAM only, best-effort free)',
 };
@@ -216,14 +216,17 @@ export const PIR2_MACBOOK_PIN: ServerAttestPin = {
  */
 export const PIR1_PIN: ServerAttestPin = {
   // No measurementHex — Hetzner has no SEV.
-  // unified_server from the pir1 Flow D build of 38d2e098 (OnionPIR D2 N=4096
-  // 7680-byte bins, Intel HEXL 1.2.6 statically linked, host-derived NTT
-  // tables, 4-term min-cost shape policy, short-batch validation, PIR1_2026_12
-  // gas calibration), `--locked --release` + strip --strip-debug, rustc 1.94.1.
+  // unified_server of r16 from the pir1 Flow D build of a963fbb5 (OnionPIR D2
+  // N=4096 7680-byte bins, Intel HEXL 1.2.6 statically linked, host-derived NTT
+  // tables, DB V3 with the 8-byte keyed tag, PIR1_2026_12 gas calibration),
+  // `--locked --release` + strip --strip-debug, rustc 1.94.1. The transition
+  // build is the one pir1 runs until its switch (38d2e098).
   binarySha256Hex:
+    'd628ac6bf00e38c2b8a4bbc45dc938ecffcdb8cf513fc19f29c993410e12c123',
+  transitionBinarySha256Hex:
     '2775380c0f9e337f03a561a7401c65beba930defc1e0c7f12c35605572e678f4',
   requireHybridChannel: true,
-  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server 38d2e098 + Intel HEXL 1.2.6: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
+  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server a963fbb5 + Intel HEXL 1.2.6: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
 };
 
 /**
