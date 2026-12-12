@@ -297,12 +297,12 @@ fn onion_layout_supports_n4096_pq_entry_sizes_and_rejects_bad_merkle_arity() {
         let params = BuildParamsV2 {
             index_bins_per_table: 565_684,
             chunk_bins_per_table: 1_064_454,
-            onion: layout.clone(),
+            onion: layout,
         };
         assert_eq!(params.encode().len(), 96);
         assert_ne!(params.params_hash(), baseline.params_hash());
 
-        let mut bad_arity = layout.clone();
+        let mut bad_arity = layout;
         bad_arity.merkle_arity = expected_arity - 1;
         assert!(matches!(
             bad_arity.validate(),
