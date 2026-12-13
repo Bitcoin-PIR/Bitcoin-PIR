@@ -1,4 +1,18 @@
-import type { DatabaseConfig, DesktopSettings, ServerConfig, ServiceSettings } from "../ipc";
+import type { DatabaseConfig, DesktopSettings, ProcessStatus, ServerConfig, ServiceSettings } from "../ipc";
+
+/** Which of Start, Stop and Restart are greyed out. Stop stays available
+ * after a failure: nothing runs then, and it clears the failure back to
+ * "stopped". */
+export function disabledControls(
+  status: ProcessStatus,
+  hasCatalog: boolean,
+): { start: boolean; stop: boolean; restart: boolean } {
+  return {
+    start: !hasCatalog || ["starting", "running", "stopping"].includes(status),
+    stop: ["stopped", "stopping"].includes(status),
+    restart: !hasCatalog || ["starting", "stopping"].includes(status),
+  };
+}
 
 export function databaseKey(database: DatabaseConfig): string {
   return `${database.name}\0${database.path}`;

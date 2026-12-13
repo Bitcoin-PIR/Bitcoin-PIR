@@ -22,6 +22,7 @@ import {
 } from "./ipc";
 import {
   databaseKey,
+  disabledControls,
   makeDatabaseDraft,
   moveDatabase,
   newService,
@@ -155,9 +156,10 @@ function renderProcess(): void {
   byId("process-error").textContent = processSnapshot?.last_error ?? "";
   byId("process-error").classList.toggle("hidden", !processSnapshot?.last_error);
   const hasCatalog = Boolean(config && currentService().active_catalog);
-  byId<HTMLButtonElement>("start-node").disabled = !hasCatalog || ["starting", "running", "stopping"].includes(status);
-  byId<HTMLButtonElement>("stop-node").disabled = ["stopped", "failed", "stopping"].includes(status);
-  byId<HTMLButtonElement>("restart-node").disabled = !hasCatalog || ["starting", "stopping"].includes(status);
+  const disabled = disabledControls(status, hasCatalog);
+  byId<HTMLButtonElement>("start-node").disabled = disabled.start;
+  byId<HTMLButtonElement>("stop-node").disabled = disabled.stop;
+  byId<HTMLButtonElement>("restart-node").disabled = disabled.restart;
   if (!healthDirty && processSnapshot) byId<HTMLInputElement>("health-endpoint").value = processSnapshot.endpoint;
 }
 
