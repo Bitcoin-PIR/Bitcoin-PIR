@@ -7,7 +7,9 @@
 //!   cargo run -p pir-sdk-client --example simple_query -- \
 //!     --server0 ws://127.0.0.1:8091 \
 //!     --server1 ws://127.0.0.1:8092 \
-//!     76a914...88ac
+//!     <64 hex characters>
+//!
+//! A script hash is SHA-256 of the scriptPubKey.
 
 use pir_sdk_client::{DpfClient, PirClient, ScriptHash};
 
@@ -41,24 +43,20 @@ fn parse_args() -> (String, String, Vec<ScriptHash>) {
                 println!("  --server1, -s1 <url>  Server 1 URL (default: ws://127.0.0.1:8092)");
                 println!("  --help, -h            Show this help");
                 println!();
-                println!("Script hash format: 40 hex characters (20 bytes)");
+                println!("Script hash format: 64 hex characters (SHA-256 of the scriptPubKey)");
                 std::process::exit(0);
             }
             arg if !arg.starts_with('-') => {
                 // Parse as hex script hash
-                if arg.len() == 40 {
-                    let mut hash = [0u8; 20];
-                    if let Ok(bytes) = hex::decode(arg) {
-                        if bytes.len() == 20 {
-                            hash.copy_from_slice(&bytes);
-                            script_hashes.push(hash);
-                        }
-                    }
-                } else {
-                    eprintln!(
-                        "Warning: Invalid script hash '{}' (expected 40 hex chars)",
+                let hash = hex::decode(arg)
+                    .ok()
+                    .and_then(|bytes| ScriptHash::try_from(bytes.as_slice()).ok());
+                match hash {
+                    Some(hash) => script_hashes.push(hash),
+                    None => eprintln!(
+                        "Warning: Invalid script hash '{}' (expected 64 hex chars)",
                         arg
-                    );
+                    ),
                 }
             }
             _ => {

@@ -14,7 +14,7 @@ fn framed(payload: &[u8]) -> Vec<u8> {
 
 fn encode_test_response(db_id: u8, items: &[OramLookupItem]) -> Vec<u8> {
     let mut payload = Vec::new();
-    payload.push(RESP_ORAM_LOOKUP);
+    payload.push(RESP_ORAM_LOOKUP_V2);
     payload.push(db_id);
     payload.extend_from_slice(&(items.len() as u16).to_le_bytes());
     for item in items {
@@ -44,7 +44,7 @@ fn append_frame_padding(mut frame: Vec<u8>, padding_len: usize) -> Vec<u8> {
 
 #[tokio::test]
 async fn lookup_raw_sends_expected_frame_and_decodes_response() {
-    let script_hash = [7u8; SCRIPT_HASH_SIZE];
+    let script_hash = [7u8; SCRIPT_HASH_V3_SIZE];
     let item = OramLookupItem {
         found: true,
         whale: false,
@@ -70,7 +70,7 @@ async fn lookup_raw_sends_expected_frame_and_decodes_response() {
 
 #[tokio::test]
 async fn lookup_raw_ignores_trailing_response_padding() {
-    let script_hash = [7u8; SCRIPT_HASH_SIZE];
+    let script_hash = [7u8; SCRIPT_HASH_V3_SIZE];
     let item = OramLookupItem {
         found: true,
         whale: false,
@@ -99,22 +99,23 @@ async fn lookup_raw_ignores_trailing_response_padding() {
 
 #[test]
 fn encode_lookup_request_matches_wire_format() {
-    let a = [1u8; SCRIPT_HASH_SIZE];
-    let b = [2u8; SCRIPT_HASH_SIZE];
+    let a = [1u8; SCRIPT_HASH_V3_SIZE];
+    let b = [2u8; SCRIPT_HASH_V3_SIZE];
     let encoded = encode_oram_lookup_request(4, &[a, b]).unwrap();
 
-    assert_eq!(&encoded[..4], &(44u32).to_le_bytes());
-    assert_eq!(encoded[4], REQ_ORAM_LOOKUP);
+    assert_eq!(&encoded[..4], &(68u32).to_le_bytes());
+    assert_eq!(encoded[4], 0x61);
     assert_eq!(encoded[5], 4);
     assert_eq!(&encoded[6..8], &(2u16).to_le_bytes());
-    assert_eq!(&encoded[8..28], &a);
-    assert_eq!(&encoded[28..48], &b);
+    assert_eq!(&encoded[8..40], &a);
+    assert_eq!(&encoded[40..72], &b);
+    assert_eq!(encoded.len(), 72);
 }
 
 #[test]
 fn encode_padded_lookup_request_marks_empty_slots() {
-    let a = [1u8; SCRIPT_HASH_SIZE];
-    let b = [2u8; SCRIPT_HASH_SIZE];
+    let a = [1u8; SCRIPT_HASH_V3_SIZE];
+    let b = [2u8; SCRIPT_HASH_V3_SIZE];
     let slots = [
         OramLookupSlot::present(a),
         OramLookupSlot::empty(),
@@ -122,20 +123,28 @@ fn encode_padded_lookup_request_marks_empty_slots() {
     ];
     let encoded = encode_oram_lookup_slots_request(4, &slots).unwrap();
 
-    assert_eq!(&encoded[..4], &(69u32).to_le_bytes());
-    assert_eq!(encoded[4], REQ_ORAM_LOOKUP);
+    assert_eq!(&encoded[..4], &(105u32).to_le_bytes());
+    assert_eq!(encoded[4], 0x61);
     assert_eq!(encoded[5], 4);
     assert_eq!(&encoded[6..8], &ORAM_LOOKUP_PADDED_MARKER.to_le_bytes());
     assert_eq!(&encoded[8..10], &3u16.to_le_bytes());
     assert_eq!(&encoded[10..13], &[1, 0, 1]);
-    assert_eq!(&encoded[13..33], &a);
-    assert_eq!(&encoded[33..53], &[0u8; SCRIPT_HASH_SIZE]);
-    assert_eq!(&encoded[53..73], &b);
+    assert_eq!(&encoded[13..45], &a);
+    assert_eq!(&encoded[45..77], &[0u8; SCRIPT_HASH_V3_SIZE]);
+    assert_eq!(&encoded[77..109], &b);
+    assert_eq!(encoded.len(), 109);
+
+    // A request whose slots are all present is the unpadded request.
+    let all_present = [OramLookupSlot::present(a), OramLookupSlot::present(b)];
+    assert_eq!(
+        encode_oram_lookup_slots_request(4, &all_present).unwrap(),
+        encode_oram_lookup_request(4, &[a, b]).unwrap()
+    );
 }
 
 #[tokio::test]
 async fn query_batch_decodes_utxos_and_preserves_raw_chunk_data() {
-    let script_hash = [9u8; SCRIPT_HASH_SIZE];
+    let script_hash = [9u8; SCRIPT_HASH_V3_SIZE];
     let raw = pir_core::codec::serialize_utxo_data(&[pir_core::codec::UtxoEntry {
         txid: [0xab; 32],
         vout: 2,
@@ -165,8 +174,8 @@ async fn query_batch_decodes_utxos_and_preserves_raw_chunk_data() {
 
 #[tokio::test]
 async fn query_batch_padded_strips_empty_slot_results() {
-    let a = [9u8; SCRIPT_HASH_SIZE];
-    let b = [10u8; SCRIPT_HASH_SIZE];
+    let a = [9u8; SCRIPT_HASH_V3_SIZE];
+    let b = [10u8; SCRIPT_HASH_V3_SIZE];
     let raw_a = pir_core::codec::serialize_utxo_data(&[pir_core::codec::UtxoEntry {
         txid: [0xab; 32],
         vout: 2,
@@ -215,7 +224,7 @@ async fn query_batch_padded_strips_empty_slot_results() {
 
 #[test]
 fn padded_lookup_slots_rejects_too_many_real_hashes() {
-    let script_hashes = [[1u8; SCRIPT_HASH_SIZE], [2u8; SCRIPT_HASH_SIZE]];
+    let script_hashes = [[1u8; SCRIPT_HASH_V3_SIZE], [2u8; SCRIPT_HASH_V3_SIZE]];
     match padded_lookup_slots(&script_hashes, 1) {
         Err(PirError::Protocol(msg)) => assert!(msg.contains("smaller than real")),
         other => panic!("expected padded slot protocol error, got {:?}", other),
@@ -226,7 +235,7 @@ fn padded_lookup_slots_rejects_too_many_real_hashes() {
 async fn lookup_raw_rejects_oversized_batch_before_send() {
     let mut client = OramClient::new("mock://oram");
     client.connect_with_transport(Box::new(MockTransport::new("mock://oram")));
-    let script_hashes = vec![[0u8; SCRIPT_HASH_SIZE]; MAX_ORAM_LOOKUP_SCRIPTHASHES + 1];
+    let script_hashes = vec![[0u8; SCRIPT_HASH_V3_SIZE]; MAX_ORAM_LOOKUP_SCRIPTHASHES + 1];
 
     match client.lookup_raw(&script_hashes, 0).await {
         Err(PirError::Protocol(msg)) => assert!(msg.contains("exceeds maximum")),
@@ -234,31 +243,39 @@ async fn lookup_raw_rejects_oversized_batch_before_send() {
     }
 }
 
-/// The HASH160 entry points need no catalog, but refuse a database the
-/// cached catalog lists as DB V3 before anything is sent: the mock has no
-/// reply queued, so a request would surface as a transport error instead.
+/// A lookup is answered with `RESP_ORAM_LOOKUP_V2` for the database asked
+/// for. Any other response variant, or another `db_id`, is an error.
 #[tokio::test]
-async fn hash160_lookups_refuse_a_known_v3_database_before_send() {
-    let mut catalog = delta_tests::catalog(pir_sdk::DatabaseKind::Full);
-    catalog.databases[0].schema = DbSchema::V3;
-    let db_id = catalog.databases[0].db_id;
-    let mut client = OramClient::new("mock://oram");
-    client.connect_with_transport(Box::new(MockTransport::new("mock://oram")));
-    client.catalog = Some(catalog);
+async fn lookup_rejects_another_response_variant_or_database() {
+    let item = OramLookupItem {
+        found: false,
+        whale: false,
+        start_chunk_id: 0,
+        num_chunks: 0,
+        raw_chunk_data: Vec::new(),
+    };
+    let key = [7u8; SCRIPT_HASH_V3_SIZE];
 
-    let keys = [[7u8; SCRIPT_HASH_SIZE]];
-    let slots = [OramLookupSlot::present(keys[0])];
-    let refused = |error: PirError| matches!(error, PirError::InvalidScriptHash(_));
-    assert!(refused(client.lookup_raw(&keys, db_id).await.unwrap_err()));
-    assert!(refused(
-        client.lookup_raw_slots(&slots, db_id).await.unwrap_err()
+    let mut other_variant = encode_test_response(3, std::slice::from_ref(&item));
+    other_variant[4] = 0x60;
+    let mut mock = MockTransport::new("mock://oram");
+    mock.enqueue_response(other_variant);
+    let mut client = OramClient::new("mock://oram");
+    client.connect_with_transport(Box::new(mock));
+    assert!(matches!(
+        client.lookup_raw(&[key], 3).await,
+        Err(PirError::UnexpectedResponse { .. })
     ));
-    assert!(refused(client.query_batch(&keys, db_id).await.unwrap_err()));
-    assert!(refused(
+
+    let mut mock = MockTransport::new("mock://oram");
+    mock.enqueue_response(encode_test_response(4, std::slice::from_ref(&item)));
+    let mut client = OramClient::new("mock://oram");
+    client.connect_with_transport(Box::new(mock));
+    assert!(matches!(
         client
-            .query_batch_padded(&keys, 4, db_id)
-            .await
-            .unwrap_err()
+            .lookup_raw_slots(&[OramLookupSlot::present(key), OramLookupSlot::empty()], 3)
+            .await,
+        Err(PirError::Decode(_))
     ));
 }
 

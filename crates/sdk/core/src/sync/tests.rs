@@ -1,5 +1,4 @@
 use super::*;
-use crate::DbSchema;
 
 #[test]
 fn decode_delta_data_rejects_a_hostile_count_without_allocating_it() {
@@ -85,7 +84,7 @@ fn test_compute_sync_plan_empty_catalog() {
     assert!(result.is_err());
 }
 
-fn pair_db(db_id: u8, schema: DbSchema, name: &str) -> DatabaseInfo {
+fn pair_db(db_id: u8, name: &str) -> DatabaseInfo {
     DatabaseInfo {
         db_id,
         kind: DatabaseKind::Full,
@@ -103,22 +102,18 @@ fn pair_db(db_id: u8, schema: DbSchema, name: &str) -> DatabaseInfo {
         chunk_master_seed: 2,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema,
     }
 }
 
 #[test]
 fn a_pair_shares_the_databases_both_servers_list() {
-    // The first server lists a DB V2 and a DB V3 snapshot; the second holds
-    // the DB V2 one only, under another name.
+    // The first server lists two snapshots; the second holds the first one
+    // only, under another name.
     let first = DatabaseCatalog {
-        databases: vec![
-            pair_db(0, DbSchema::V2, "main"),
-            pair_db(1, DbSchema::V3, "main-v3"),
-        ],
+        databases: vec![pair_db(0, "main"), pair_db(1, "extra")],
     };
     let second = DatabaseCatalog {
-        databases: vec![pair_db(0, DbSchema::V2, "pir2")],
+        databases: vec![pair_db(0, "pir2")],
     };
     let shared = first.shared_with(&second);
     assert_eq!(shared.databases.len(), 1);
@@ -128,20 +123,19 @@ fn a_pair_shares_the_databases_both_servers_list() {
     );
     assert_eq!(second.shared_with(&first).databases.len(), 1);
 
-    // 32-byte keys have no database on the pair; 20-byte keys plan db 0.
-    assert!(compute_sync_plan_for_schema(&shared, DbSchema::V3, None).is_err());
-    let plan = compute_sync_plan_for_schema(&shared, DbSchema::V2, None).unwrap();
+    // A sync over the pair plans the shared database.
+    let plan = compute_sync_plan(&shared, None).unwrap();
     assert_eq!(plan.steps.len(), 1);
     assert_eq!(plan.steps[0].db_id, 0);
 
     // One `db_id`, two different databases: not shared.
-    let mut other = pair_db(0, DbSchema::V2, "main");
+    let mut other = pair_db(0, "main");
     other.index_master_seed = 9;
     let differing = DatabaseCatalog {
         databases: vec![other],
     };
     assert!(first.shared_with(&differing).databases.is_empty());
-    let mut other = pair_db(0, DbSchema::V2, "main");
+    let mut other = pair_db(0, "main");
     other.height = 101;
     let differing = DatabaseCatalog {
         databases: vec![other],
@@ -174,7 +168,6 @@ fn test_compute_sync_plan_at_tip() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: DbSchema::V2,
     });
 
     let plan = compute_sync_plan(&catalog, Some(100)).unwrap();
@@ -202,7 +195,6 @@ fn test_compute_sync_plan_fresh() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: DbSchema::V2,
     });
 
     let plan = compute_sync_plan(&catalog, None).unwrap();
@@ -239,7 +231,6 @@ fn build_chained_catalog(base: u32, step: u32, num_deltas: u8) -> DatabaseCatalo
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: DbSchema::V2,
     });
     let mut prev = base;
     for i in 0..num_deltas {
@@ -261,7 +252,6 @@ fn build_chained_catalog(base: u32, step: u32, num_deltas: u8) -> DatabaseCatalo
             chunk_master_seed: 0,
             anchor_kind: 0,
             anchor_bytes: Vec::new(),
-            schema: DbSchema::V2,
         });
         prev = next;
     }
@@ -331,7 +321,6 @@ fn test_compute_sync_plan_no_full_snapshot() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: DbSchema::V2,
     });
     // last_height = None → fresh sync → NoSyncPath
     assert!(compute_sync_plan(&catalog, None).is_err());
@@ -364,7 +353,6 @@ fn test_find_delta_chain_picks_shortest_path() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: DbSchema::V2,
     });
     // 3-step scenic route (1m → 1.005m → 1.010m → 1.020m).
     for (id, base, tip) in [
@@ -389,7 +377,6 @@ fn test_find_delta_chain_picks_shortest_path() {
             chunk_master_seed: 0,
             anchor_kind: 0,
             anchor_bytes: Vec::new(),
-            schema: DbSchema::V2,
         });
     }
     // 1-step shortcut (1m → 1.020m).
@@ -412,7 +399,6 @@ fn test_find_delta_chain_picks_shortest_path() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: DbSchema::V2,
     });
 
     let plan = compute_sync_plan(&catalog, Some(1_000_000)).unwrap();
@@ -447,7 +433,6 @@ fn test_find_delta_chain_no_path_returns_fresh() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: DbSchema::V2,
     });
     // Orphan delta (base height doesn't match anything in the
     // catalog reachable from last_height).
@@ -470,7 +455,6 @@ fn test_find_delta_chain_no_path_returns_fresh() {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: DbSchema::V2,
     });
 
     // last_height = 500_000 → no chain to tip → fresh sync.

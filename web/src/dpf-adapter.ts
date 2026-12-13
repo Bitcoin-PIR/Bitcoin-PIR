@@ -9,7 +9,7 @@
  * reports its verdict in `merkleVerified`.
  */
 
-import { DB_SCHEMA_VERSION, SCRIPT_KEY_LENGTH } from './constants.js';
+import { SCRIPT_KEY_LENGTH } from './constants.js';
 import { hexToBytes } from './hash.js';
 import {
   requireDbV3Entry,
@@ -168,7 +168,7 @@ export class BatchPirClientAdapter {
     onProgress?.('Level 1', 'sending batched INDEX queries');
     requireDbV3Entry(this.catalog, dbId);
     const packed = packScriptHashes(scriptHashes);
-    const handles = await client.queryBatchVerified(packed, dbId, DB_SCHEMA_VERSION);
+    const handles = await client.queryBatchVerified(packed, dbId);
     onProgress?.('Decode', `translating ${handles.length} results`);
     return handles.map((handle) => {
       try {

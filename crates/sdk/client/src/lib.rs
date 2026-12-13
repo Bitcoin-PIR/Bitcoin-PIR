@@ -22,7 +22,8 @@
 //!     client.connect().await.unwrap();
 //!
 //!     // Query for a script hash
-//!     let script_hash: ScriptHash = [0u8; 20]; // your HASH160 script hash
+//!     // SHA-256 of the scriptPubKey to look up
+//!     let script_hash: ScriptHash = [0u8; 32];
 //!     let result = client.sync(&[script_hash], None).await.unwrap();
 //!
 //!     // Process results
@@ -94,16 +95,15 @@ pub use connection::{
     DEFAULT_MAX_BACKOFF_DELAY, DEFAULT_MAX_CONNECT_ATTEMPTS, DEFAULT_REQUEST_TIMEOUT,
 };
 pub use db_proof::{
-    fetch_database_proof, fetch_database_proof_any, fetch_database_proof_v2, verify_database_proof,
-    verify_database_proof_v2, verify_database_proof_v2_response, DatabaseProofBundle,
-    DatabaseProofPolicy, VerifiedDatabaseRoots,
+    fetch_database_proof_v2, verify_database_proof_v2, verify_database_proof_v2_response,
+    DatabaseProofBundle, DatabaseProofPolicy, VerifiedDatabaseRoots,
 };
 pub use dpf::DpfClient;
 pub use harmony::{
     HarmonyClient, HintProgress, PRP_FASTPRP, PRP_FASTPRP_256, PRP_HMR12, PRP_HMR12_256,
 };
 pub use onion::OnionClient;
-pub use oram::{OramClient, OramKeySlot, OramLookupItem, OramLookupResult, OramLookupSlot};
+pub use oram::{OramClient, OramLookupItem, OramLookupResult, OramLookupSlot};
 pub use transport::PirTransport;
 #[cfg(target_arch = "wasm32")]
 pub use wasm_iroh_transport::WasmIrohTransport;
@@ -112,7 +112,6 @@ pub use wasm_transport::WasmWebSocketTransport;
 
 // Re-export SDK types
 pub use pir_sdk::{
-    compute_sync_plan, merge_delta, merge_delta_batch, DatabaseCatalog, DatabaseInfo, DbSchema,
-    DualSchemaPirClient, PirBackendType, PirClient, PirError, PirResult, QueryResult, ScriptHash,
-    ScriptKey, SyncPlan, SyncResult,
+    compute_sync_plan, merge_delta, merge_delta_batch, DatabaseCatalog, DatabaseInfo,
+    PirBackendType, PirClient, PirError, PirResult, QueryResult, ScriptHash, SyncPlan, SyncResult,
 };

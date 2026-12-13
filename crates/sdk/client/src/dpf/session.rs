@@ -406,15 +406,6 @@ impl DpfClient {
         script_hashes: &[ScriptHash],
         db_id: u8,
     ) -> PirResult<Vec<QueryResult>> {
-        self.query_keys_with_inspector(&v2_script_keys(script_hashes), db_id)
-            .await
-    }
-
-    pub async fn query_keys_with_inspector(
-        &mut self,
-        script_hashes: &[ScriptKey],
-        db_id: u8,
-    ) -> PirResult<Vec<QueryResult>> {
         if !self.is_connected() {
             return Err(PirError::NotConnected);
         }
@@ -429,7 +420,7 @@ impl DpfClient {
 
         let step = SyncStep::from_db_info(&db_info);
         let (results, traces) = self
-            .execute_step_traced_keys(script_hashes, &step, &db_info)
+            .execute_step_traced(script_hashes, &step, &db_info)
             .await?;
         Ok(results
             .into_iter()
@@ -511,56 +502,12 @@ impl DpfClient {
         run
     }
 
-    /// Dual-schema progress-aware sync, preserving the V2 observer contract.
-    pub async fn sync_keys_with_progress(
-        &mut self,
-        script_keys: &[ScriptKey],
-        last_height: Option<u32>,
-        progress: &dyn SyncProgress,
-    ) -> PirResult<SyncResult> {
-        let run = async {
-            require_fresh_sync(last_height)?;
-            if !self.is_connected() {
-                self.connect().await?;
-            }
-            let catalog = match &self.catalog {
-                Some(catalog) => catalog.clone(),
-                None => self.fetch_catalog().await?,
-            };
-            let plan =
-                compute_sync_plan_for_schema(&catalog, batch_schema(script_keys)?, last_height)?;
-            self.run_sync_plan_keys(script_keys, &plan, None, progress)
-                .await
-        }
-        .await;
-        if let Err(error) = &run {
-            progress.on_error(error);
-        }
-        run
-    }
-
     /// Run `plan` on top of `cached_results` (see [`require_sync_base`]),
     /// firing `progress` per step. Shared by `sync`, `sync_with_plan` and
     /// [`sync_with_progress`](Self::sync_with_progress).
     pub(super) async fn run_sync_plan(
         &mut self,
         script_hashes: &[ScriptHash],
-        plan: &SyncPlan,
-        cached_results: Option<&[Option<QueryResult>]>,
-        progress: &dyn SyncProgress,
-    ) -> PirResult<SyncResult> {
-        self.run_sync_plan_keys(
-            &v2_script_keys(script_hashes),
-            plan,
-            cached_results,
-            progress,
-        )
-        .await
-    }
-
-    pub(super) async fn run_sync_plan_keys(
-        &mut self,
-        script_hashes: &[ScriptKey],
         plan: &SyncPlan,
         cached_results: Option<&[Option<QueryResult>]>,
         progress: &dyn SyncProgress,
@@ -586,7 +533,7 @@ impl DpfClient {
             .map(|r| r.to_vec())
             .unwrap_or_else(|| vec![None; script_hashes.len()]);
 
-        validate_sync_plan(&catalog, plan, script_hashes)?;
+        validate_sync_plan(&catalog, plan)?;
         for step in &plan.steps {
             let db = catalog
                 .get(step.db_id)
@@ -612,9 +559,7 @@ impl DpfClient {
                 .ok_or(PirError::DatabaseNotFound(step.db_id))?
                 .clone();
 
-            let step_results = self
-                .execute_step_keys(script_hashes, step, &db_info)
-                .await?;
+            let step_results = self.execute_step(script_hashes, step, &db_info).await?;
             // Single coarse tick per step: `execute_step` reports no finer progress.
             progress.on_step_progress(step_idx, 1.0);
 

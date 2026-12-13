@@ -227,40 +227,25 @@ fn unpack_script_hashes_empty_input_ok() {
 }
 
 #[test]
-fn unpack_script_hashes_multiple_of_20_ok() {
+fn unpack_script_hashes_multiple_of_32_ok() {
     let mut buf = Vec::new();
     for i in 0..3u8 {
-        buf.extend(std::iter::repeat(i).take(20));
+        buf.extend(std::iter::repeat(i).take(32));
     }
     let out = unpack_script_hashes(&buf).unwrap();
     assert_eq!(out.len(), 3);
-    assert_eq!(out[0], [0u8; 20]);
-    assert_eq!(out[1], [1u8; 20]);
-    assert_eq!(out[2], [2u8; 20]);
+    assert_eq!(out[0], [0u8; 32]);
+    assert_eq!(out[1], [1u8; 32]);
+    assert_eq!(out[2], [2u8; 32]);
 }
 
 #[test]
 fn unpack_script_hashes_non_multiple_errors() {
-    let buf = vec![0u8; 19];
-    assert!(unpack_script_hashes(&buf).is_err());
-    let buf = vec![0u8; 21];
-    assert!(unpack_script_hashes(&buf).is_err());
-    let buf = vec![0u8; 41];
-    assert!(unpack_script_hashes(&buf).is_err());
-}
-
-#[test]
-fn unpack_script_keys_uses_explicit_schema() {
-    let ambiguous = vec![0u8; 160];
-    let v2 = unpack_script_keys(&ambiguous, 2).unwrap();
-    let v3 = unpack_script_keys(&ambiguous, 3).unwrap();
-    assert_eq!(v2.len(), 8);
-    assert_eq!(v3.len(), 5);
-    assert!(matches!(v2[0], ScriptKey::Hash160(hash) if hash == [0u8; 20]));
-    assert!(matches!(v3[0], ScriptKey::Sha256(hash) if hash == [0u8; 32]));
-    assert!(unpack_script_keys(&[0u8; 19], 2).is_err());
-    assert!(unpack_script_keys(&[0u8; 31], 3).is_err());
-    assert!(unpack_script_keys(&[0u8; 32], 1).is_err());
+    for len in [19, 20, 21, 31, 33, 40, 65] {
+        assert!(unpack_script_hashes(&vec![0u8; len]).is_err(), "{len}");
+    }
+    // 160 bytes are five 32-byte keys, never eight 20-byte ones.
+    assert_eq!(unpack_script_hashes(&[0u8; 160]).unwrap().len(), 5);
 }
 
 #[test]

@@ -3,7 +3,8 @@
 
 use super::*;
 use pir_core::params::{
-    CHUNK_SLOTS_PER_BIN, CHUNK_SLOT_SIZE, INDEX_SLOTS_PER_BIN, INDEX_SLOT_SIZE,
+    CHUNK_SLOTS_PER_BIN, CHUNK_SLOT_SIZE, INDEX_SLOTS_PER_BIN,
+    INDEX_SLOT_V3_SIZE as INDEX_SLOT_SIZE,
 };
 use pir_sdk::DatabaseKind;
 use std::collections::VecDeque;
@@ -11,7 +12,7 @@ use std::sync::Mutex;
 
 const BASE: u32 = 100;
 const TIP: u32 = 110;
-const ADDRS: [ScriptHash; 2] = [[0x11; 20], [0x22; 20]];
+const ADDRS: [ScriptHash; 2] = [[0x11; 32], [0x22; 32]];
 
 fn test_db(db_id: u8, kind: DatabaseKind, height: u32) -> DatabaseInfo {
     DatabaseInfo {
@@ -34,7 +35,6 @@ fn test_db(db_id: u8, kind: DatabaseKind, height: u32) -> DatabaseInfo {
         chunk_master_seed: 2,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: pir_sdk::DbSchema::V2,
     }
 }
 
@@ -292,72 +292,36 @@ async fn previous_results_never_change_what_is_sent() {
     assert_eq!(shapes[0], shapes[1]);
 }
 
-/// DB V2 and DB V3 databases listed side by side: the plan is checked
-/// against the keys and against itself before the first request, and each
-/// key schema syncs over its own chain.
+/// The plan is checked against the catalog before the first request: a step
+/// that names a database the catalog does not list is refused, whatever the
+/// position of the step.
 #[tokio::test]
-async fn a_plan_that_crosses_schemas_is_refused_before_sending() {
+async fn a_plan_that_names_an_unlisted_database_is_refused_before_sending() {
     let (mut client, sent) = zero_db_client();
-    let mut catalog = full_plus_delta_catalog();
-    for mut db in [
-        test_db(2, DatabaseKind::Full, BASE + 5),
-        test_db(3, DatabaseKind::Delta { base_height: BASE }, TIP),
-    ] {
-        db.schema = pir_sdk::DbSchema::V3;
-        catalog.databases.push(db);
-    }
+    let catalog = full_plus_delta_catalog();
     client.catalog = Some(catalog.clone());
 
-    let v2_keys = v2_script_keys(&ADDRS);
-    let v3_keys = [ScriptKey::Sha256([0x33; 32])];
-    let v2_plan = compute_sync_plan(&catalog, None).unwrap();
-    let v3_plan = compute_sync_plan_for_schema(&catalog, pir_sdk::DbSchema::V3, None).unwrap();
+    let plan = compute_sync_plan(&catalog, None).unwrap();
     assert_eq!(
-        v2_plan.steps.iter().map(|s| s.db_id).collect::<Vec<_>>(),
+        plan.steps.iter().map(|s| s.db_id).collect::<Vec<_>>(),
         [0, 1]
     );
-    assert_eq!(
-        v3_plan.steps.iter().map(|s| s.db_id).collect::<Vec<_>>(),
-        [2]
-    );
-    // The chain a schema-blind planner builds: V3 snapshot, then a V2 delta.
-    let crossed = SyncPlan {
-        steps: vec![v3_plan.steps[0].clone(), v2_plan.steps[1].clone()],
-        is_fresh_sync: true,
-        target_height: TIP,
-    };
-
-    let refused: [(&[ScriptKey], &SyncPlan); 5] = [
-        (&v3_keys, &v2_plan),
-        (&v2_keys, &v3_plan),
-        (&v2_keys, &crossed),
-        (&v3_keys, &crossed),
-        (&[], &crossed),
-    ];
-    for (keys, plan) in refused {
-        let error = client
-            .sync_keys_with_plan(keys, plan, None)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(
-                error,
-                PirError::InvalidScriptHash(_) | PirError::InvalidState(_)
-            ),
-            "{error}"
-        );
+    for unlisted_step in 0..plan.steps.len() {
+        let mut unlisted = plan.clone();
+        unlisted.steps[unlisted_step].db_id = 9;
+        for keys in [&ADDRS[..], &[]] {
+            let error = client
+                .sync_with_plan(keys, &unlisted, None)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, PirError::DatabaseNotFound(9)), "{error}");
+        }
     }
     assert!(sent.lock().unwrap().is_empty());
 
-    // HASH160 keys still sync over the V2 snapshot and delta.
-    for legacy_api in [true, false] {
-        let result = if legacy_api {
-            client.sync(&ADDRS, None).await.unwrap()
-        } else {
-            client.sync_keys(&v2_keys, None).await.unwrap()
-        };
-        assert_eq!(result.synced_height, TIP);
-        let ids = take_db_ids(&sent);
-        assert!(!ids.is_empty() && ids.iter().all(|&id| id <= 1), "{ids:?}");
-    }
+    // The plan of the catalog itself syncs over the snapshot and the delta.
+    let result = client.sync(&ADDRS, None).await.unwrap();
+    assert_eq!(result.synced_height, TIP);
+    let ids = take_db_ids(&sent);
+    assert!(!ids.is_empty() && ids.iter().all(|&id| id <= 1), "{ids:?}");
 }

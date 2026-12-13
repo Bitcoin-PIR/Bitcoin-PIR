@@ -40,7 +40,7 @@ impl WalletState {
 fn generate_test_addresses(count: usize) -> Vec<ScriptHash> {
     (0..count)
         .map(|i| {
-            let mut hash = [0u8; 20];
+            let mut hash = [0u8; 32];
             // Generate deterministic but varied hashes
             let seed = (i as u64).wrapping_mul(0x9e3779b97f4a7c15);
             hash[0..8].copy_from_slice(&seed.to_le_bytes());

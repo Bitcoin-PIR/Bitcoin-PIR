@@ -1,10 +1,10 @@
-//! Phase 2.3 cross-language diff: dump OnionPIR leakage profiles to JSON.
+//! Cross-language diff: dump OnionPIR leakage profiles to JSON.
 //!
 //! Connects to an OnionPIR-enabled server, runs a fixed corpus of
 //! script-hash queries through `OnionClient` while a
 //! `BufferingLeakageRecorder` captures every wire-observable round, and
-//! emits a JSON document on stdout. The vitest test
-//! `web/src/__tests__/onion_leakage_diff.test.ts` (Phase 2.3 step D)
+//! writes a JSON document. The vitest test
+//! `web/src/__tests__/onion_leakage_diff.test.ts`
 //! reads this JSON and asserts the standalone TypeScript
 //! `OnionPirWebClient` produces a structurally equal profile for each
 //! query — the operational form of "the two implementations leak the
@@ -22,9 +22,10 @@
 //! OnionPIR FFI (SEAL) prints diagnostic lines to stdout — JSON to a
 //! file keeps the corpus parseable.
 //!
-//! Corpus shape: two distinct not-found script-hashes. Not-found is the
-//! deterministic path — no CHUNK rounds, no per-query data dependence.
-//! The TS port should produce byte-identical profiles for both.
+//! Corpus shape: two distinct not-found script hashes (32 bytes, the width
+//! of SHA-256 of a scriptPubKey). Not-found is the deterministic path — no
+//! per-query data dependence. The TS port should produce byte-identical
+//! profiles for both.
 //!
 //! Output JSON shape:
 //!
@@ -98,9 +99,9 @@ fn parse_args() -> Args {
 /// structurally equal profiles. The bytes are arbitrary but deterministic
 /// — the vitest port replays the same hex strings.
 fn corpus() -> Vec<ScriptHash> {
-    let mut a = [0u8; 20];
-    let mut b = [0u8; 20];
-    for i in 0..20 {
+    let mut a = [0u8; 32];
+    let mut b = [0u8; 32];
+    for i in 0..32 {
         a[i] = (i as u8).wrapping_mul(17);
         b[i] = (i as u8).wrapping_mul(31).wrapping_add(7);
     }

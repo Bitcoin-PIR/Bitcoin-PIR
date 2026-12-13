@@ -4,84 +4,13 @@
 
 use pir_core::params::TableParams;
 
-/// A 20-byte DB V2 script hash (HASH160 of the script).
-pub type ScriptHash = [u8; 20];
-/// A 32-byte DB V3 script hash (SHA-256 of the script).
-pub type ScriptHashV3 = [u8; 32];
+/// A script hash: SHA-256 of the scriptPubKey.
+pub type ScriptHash = [u8; 32];
 
-/// Script key accepted by dual-schema clients.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum ScriptKey {
-    Hash160([u8; 20]),
-    Sha256([u8; 32]),
-}
-
-impl ScriptKey {
-    pub fn as_bytes(&self) -> &[u8] {
-        match self {
-            Self::Hash160(hash) => hash,
-            Self::Sha256(hash) => hash,
-        }
-    }
-
-    pub const fn schema(&self) -> DbSchema {
-        match self {
-            Self::Hash160(_) => DbSchema::V2,
-            Self::Sha256(_) => DbSchema::V3,
-        }
-    }
-
-    pub fn schema_version(&self) -> u8 {
-        match self {
-            Self::Hash160(_) => 2,
-            Self::Sha256(_) => 3,
-        }
-    }
-
-    pub fn derive_groups(&self, k: usize) -> [usize; 3] {
-        match self {
-            Self::Hash160(hash) => pir_core::hash::derive_groups_3(hash, k),
-            Self::Sha256(hash) => pir_core::hash::derive_groups_3_v3(hash, k),
-        }
-    }
-
-    pub fn cuckoo_hash(&self, key: u64, bins: usize) -> usize {
-        match self {
-            Self::Hash160(hash) => pir_core::hash::cuckoo_hash(hash, key, bins),
-            Self::Sha256(hash) => pir_core::hash::cuckoo_hash_v3(hash, key, bins),
-        }
-    }
-
-    /// The 8-byte fingerprint tag of this key under `seed`.
-    pub fn tag(&self, seed: u64) -> [u8; 8] {
-        match self {
-            Self::Hash160(hash) => pir_core::hash::compute_tag(seed, hash).to_le_bytes(),
-            Self::Sha256(hash) => pir_core::hash::compute_tag_v3(seed, hash),
-        }
-    }
-}
-
-impl From<ScriptHash> for ScriptKey {
-    fn from(hash: ScriptHash) -> Self {
-        Self::Hash160(hash)
-    }
-}
-
-impl From<ScriptHashV3> for ScriptKey {
-    fn from(hash: ScriptHashV3) -> Self {
-        Self::Sha256(hash)
-    }
-}
-
-/// Database script-key and INDEX tag layout.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum DbSchema {
-    #[default]
-    V2,
-    V3,
-}
+/// Schema version of the databases this SDK queries: 32-byte script hashes
+/// and 8-byte INDEX tags. It is the version byte of the catalog's schema
+/// extension and of the cuckoo table headers.
+pub const DB_SCHEMA_VERSION: u8 = 3;
 
 /// A single UTXO entry returned from a PIR query.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,9 +141,6 @@ pub struct DatabaseInfo {
     /// Raw anchor bytes matching `anchor_kind` (empty / 36 / 72). Use
     /// [`DatabaseInfo::chain_anchor`] to reconstruct the typed anchor.
     pub anchor_bytes: Vec<u8>,
-    /// Script-key schema. Missing metadata defaults to DB V2.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub schema: DbSchema,
 }
 
 impl DatabaseInfo {
@@ -237,36 +163,17 @@ impl DatabaseInfo {
             && self.chunk_master_seed == other.chunk_master_seed
             && self.anchor_kind == other.anchor_kind
             && self.anchor_bytes == other.anchor_bytes
-            && self.schema == other.schema
     }
 
-    pub fn schema_version(&self) -> u8 {
-        match self.schema {
-            DbSchema::V2 => 2,
-            DbSchema::V3 => 3,
-        }
-    }
-
-    pub fn script_hash_len(&self) -> usize {
-        match self.schema {
-            DbSchema::V2 => 20,
-            DbSchema::V3 => 32,
-        }
-    }
-
-    pub fn tag_size(&self) -> usize {
-        match self.schema {
-            DbSchema::V2 => 8,
-            DbSchema::V3 => 8,
-        }
-    }
-
+    /// Bytes of one INDEX slot of the DPF and HarmonyPIR tables: the tag and
+    /// the 5 bytes that locate the chunks.
     pub fn index_slot_size(&self) -> usize {
-        self.tag_size() + 4 + 1
+        pir_core::params::INDEX_SLOT_V3_SIZE
     }
 
+    /// Bytes of one INDEX slot of the OnionPIR table.
     pub fn onion_index_slot_size(&self) -> usize {
-        self.tag_size() + 4 + 2 + 1
+        pir_core::params::ONION_INDEX_SLOT_V3_SIZE
     }
 
     /// Returns the base height (0 for full snapshots).
@@ -293,7 +200,7 @@ impl DatabaseInfo {
     /// Verify the server-delivered cuckoo seeds were honestly derived from
     /// the chain anchor.
     ///
-    /// For a v2 database (anchor present), recomputes the INDEX + CHUNK
+    /// For an anchored database, recomputes the INDEX + CHUNK
     /// master seeds (and the INDEX tag seed) from `(block_hash, height)`
     /// and checks they equal the seeds the server sent. Returns `Ok(())`
     /// for legacy databases (no anchor) or on a match; `Err(reason)` on
@@ -310,7 +217,7 @@ impl DatabaseInfo {
             return Ok(()); // legacy DB — nothing to verify
         };
         let index_hdr = CuckooHeader {
-            schema_version: self.schema_version(),
+            schema_version: DB_SCHEMA_VERSION,
             bins_per_table: self.index_bins as usize,
             master_seed: self.index_master_seed,
             tag_seed: self.tag_seed,
@@ -323,7 +230,7 @@ impl DatabaseInfo {
             Some(domain::INDEX_TAG_FINGERPRINT),
         )?;
         let chunk_hdr = CuckooHeader {
-            schema_version: self.schema_version(),
+            schema_version: DB_SCHEMA_VERSION,
             bins_per_table: self.chunk_bins as usize,
             master_seed: self.chunk_master_seed,
             tag_seed: 0,
@@ -416,18 +323,6 @@ impl DatabaseCatalog {
                         .get(db.db_id)
                         .is_some_and(|theirs| db.same_database(theirs))
                 })
-                .cloned()
-                .collect(),
-        }
-    }
-
-    /// The databases of one script-key schema, each under its own `db_id`.
-    pub fn with_schema(&self, schema: DbSchema) -> Self {
-        Self {
-            databases: self
-                .databases
-                .iter()
-                .filter(|db| db.schema == schema)
                 .cloned()
                 .collect(),
         }

@@ -55,19 +55,14 @@ use crate::db_proof::{
 };
 #[cfg(feature = "onion")]
 use crate::protocol::reject_error_response;
-#[cfg(feature = "onion")]
-use crate::protocol::validate_script_keys;
-use crate::protocol::{
-    batch_schema, encode_request, request_catalog, v2_script_keys, validate_sync_plan,
-};
+use crate::protocol::{encode_request, request_catalog, validate_sync_plan};
 use crate::transport::PirTransport;
 use crate::verified_roots::VerifiedRootState;
 use async_trait::async_trait;
 use pir_sdk::{
-    compute_sync_plan, compute_sync_plan_for_schema, merge_delta_batch, require_fresh_sync,
-    require_sync_base, DatabaseCatalog, DatabaseInfo, DualSchemaPirClient, Instant,
-    LeakageRecorder, PirBackendType, PirClient, PirError, PirMetrics, PirResult, QueryResult,
-    RoundKind, RoundProfile, ScriptHash, ScriptKey, SyncPlan, SyncResult, SyncStep,
+    compute_sync_plan, merge_delta_batch, require_fresh_sync, require_sync_base, DatabaseCatalog,
+    DatabaseInfo, Instant, LeakageRecorder, PirBackendType, PirClient, PirError, PirMetrics,
+    PirResult, QueryResult, RoundKind, RoundProfile, ScriptHash, SyncPlan, SyncResult, SyncStep,
 };
 use std::sync::Arc;
 
@@ -165,11 +160,10 @@ use pir_core::merkle::Hash256;
 #[cfg(feature = "onion")]
 use std::collections::{HashMap, HashSet};
 
-/// DATA Merkle leaf of one fetched entry: `(hash, group, bin, path)`. For a
-/// DB V3 database the leaf is `(entry leaf hash, 0, entry_id, in-bin path)`:
-/// one CHUNK tree over the packed entries.
+/// DATA Merkle leaf of one fetched entry: `(entry leaf hash, in-bin path)`.
+/// Its leaf index in the CHUNK tree is the `entry_id` it is keyed by.
 #[cfg(feature = "onion")]
-type DataLeaf = (Hash256, usize, u32, Vec<u8>);
+type DataLeaf = (Hash256, Vec<u8>);
 
 /// `query_chunk_level` output: decrypted chunk payloads and the DATA Merkle
 /// leaf per entry id, plus each query's owned entry ids.
@@ -182,7 +176,7 @@ type ChunkLevelOutput = (HashMap<u32, Vec<u8>>, HashMap<u32, DataLeaf>, Vec<Vec<
 const REQ_GET_INFO_JSON: u8 = 0x03;
 /// Response: JSON server info payload.
 const RESP_GET_INFO_JSON: u8 = 0x03;
-// `REQ_GET_DB_CATALOG` / `RESP_DB_CATALOG` come from `crate::protocol`.
+// `REQ_GET_DB_CATALOG_V2` / `RESP_DB_CATALOG_V2` come from `crate::protocol`.
 
 /// Request: register FHE keys for a client.
 #[cfg(feature = "onion")]
@@ -434,7 +428,8 @@ struct FheState {
 ///     let mut client = OnionClient::new("ws://onion-server:8093");
 ///     client.connect().await.unwrap();
 ///
-///     let script_hash: ScriptHash = [0u8; 20]; // your HASH160 script hash
+///     // SHA-256 of the scriptPubKey to look up
+///     let script_hash: ScriptHash = [0u8; 32];
 ///     let result = client.sync(&[script_hash], None).await.unwrap();
 ///
 ///     if let Some(qr) = &result.results[0] {
@@ -456,10 +451,11 @@ pub struct OnionClient {
     /// section, while heights and anchors are copied from the standard
     /// catalog when that catalog is available.
     catalog: Option<DatabaseCatalog>,
-    /// Unmodified `REQ_GET_DB_CATALOG` response used exclusively to verify
-    /// DB proof bundles. A v1 proof commits the DPF table geometry, not the
-    /// OnionPIR query geometry, so substituting `catalog` here would reject
-    /// every production proof (or, worse, validate against the wrong shape).
+    /// Unmodified `REQ_GET_DB_CATALOG_V2` response used exclusively to verify
+    /// DB proof bundles. A proof's catalog checks cover the DPF table
+    /// geometry, not the OnionPIR query geometry, so substituting `catalog`
+    /// here would reject every production proof (or, worse, validate against
+    /// the wrong shape).
     proof_catalog: Option<DatabaseCatalog>,
     /// Per-DB OnionPIR-specific parameters. Keyed by db_id.
     onion_params: std::collections::HashMap<u8, OnionDbParams>,
@@ -485,7 +481,7 @@ pub struct OnionClient {
     metrics_recorder: Option<Arc<dyn PirMetrics>>,
     /// Optional leakage recorder. When installed, every transport-level
     /// roundtrip (info / catalog fetch, FHE key registration, INDEX +
-    /// CHUNK FHE PIR queries, Merkle tree-tops + sibling rounds) emits
+    /// CHUNK FHE PIR queries, Merkle tree-tops) emits
     /// a structured [`RoundProfile`] on `server_id = 0` (single-server
     /// backend).
     leakage_recorder: Option<Arc<dyn LeakageRecorder>>,
@@ -540,13 +536,12 @@ impl OnionClient {
         verify_database_proof_v2(&db, &bundle, policy)
     }
 
-    /// Select the unmodified standard-catalog entry for v1 DB-proof
-    /// verification. JSON-only Onion servers may remain usable in advisory
-    /// mode, but can never satisfy strict proof verification.
+    /// Select the unmodified standard-catalog entry for DB-proof
+    /// verification.
     fn proof_database_info(&self, db_id: u8) -> PirResult<DatabaseInfo> {
         let catalog = self.proof_catalog.as_ref().ok_or_else(|| {
             PirError::VerificationFailed(
-                "OnionPIR strict verification requires REQ_GET_DB_CATALOG; \
+                "OnionPIR strict verification requires the standard database catalog; \
                  server provided only OnionPIR query geometry"
                     .into(),
             )
@@ -566,81 +561,68 @@ impl OnionClient {
             .as_ref()
             .ok_or_else(|| PirError::InvalidState("no catalog".into()))?;
         let db_id = roots.db_id;
-        let verified_layout = roots.onion_layout_v2;
-        if let Some(layout) = verified_layout {
-            let query_db = catalog
-                .get(db_id)
-                .ok_or(PirError::DatabaseNotFound(db_id))?;
-            let proof_db = self
-                .proof_catalog
-                .as_ref()
-                .and_then(|catalog| catalog.get(db_id))
-                .ok_or_else(|| {
-                    PirError::VerificationFailed(
-                        "OnionPIR root installation requires the standard database catalog".into(),
-                    )
-                })?;
-            if query_db.index_bins != layout.index_bins_per_table
-                || query_db.chunk_bins != layout.chunk_bins_per_table
-                || query_db.index_k != layout.index_k as u8
-                || query_db.chunk_k != layout.chunk_k as u8
-                || query_db.tag_seed != proof_db.tag_seed
-                // The Onion info JSON may deliver its own cuckoo seeds. Queries
-                // are placed with them, so they must be the chain-derived
-                // seeds of the proof catalog: with other seeds every probe
-                // lands in a real bin that verifies and holds another script.
-                || query_db.index_master_seed != proof_db.index_master_seed
-                || query_db.chunk_master_seed != proof_db.chunk_master_seed
+        // The typed layout binds the query geometry to the proof; roots
+        // without it are not installed.
+        let layout = roots.onion_layout_v2.ok_or_else(|| {
+            PirError::VerificationFailed(format!(
+                "verified roots of db_id {db_id} carry no Onion layout"
+            ))
+        })?;
+        let query_db = catalog
+            .get(db_id)
+            .ok_or(PirError::DatabaseNotFound(db_id))?;
+        let proof_db = self
+            .proof_catalog
+            .as_ref()
+            .and_then(|catalog| catalog.get(db_id))
+            .ok_or_else(|| {
+                PirError::VerificationFailed(
+                    "OnionPIR root installation requires the standard database catalog".into(),
+                )
+            })?;
+        if query_db.index_bins != layout.index_bins_per_table
+            || query_db.chunk_bins != layout.chunk_bins_per_table
+            || query_db.index_k != layout.index_k as u8
+            || query_db.chunk_k != layout.chunk_k as u8
+            || query_db.tag_seed != proof_db.tag_seed
+            // The Onion info JSON may deliver its own cuckoo seeds. Queries
+            // are placed with them, so they must be the chain-derived
+            // seeds of the proof catalog: with other seeds every probe
+            // lands in a real bin that verifies and holds another script.
+            || query_db.index_master_seed != proof_db.index_master_seed
+            || query_db.chunk_master_seed != proof_db.chunk_master_seed
+        {
+            return Err(PirError::VerificationFailed(format!(
+                "server Onion query geometry disagrees with proof v2 for db_id {db_id}"
+            )));
+        }
+        #[cfg(feature = "onion")]
+        {
+            let merkle = self.onion_merkle.get(&db_id).ok_or_else(|| {
+                PirError::VerificationFailed(format!(
+                    "db_id {db_id} has no OnionPIR Merkle metadata"
+                ))
+            })?;
+            // One tree per INDEX group and one CHUNK tree, with the
+            // sibling levels in the bins.
+            if layout.merkle_arity != 2
+                || layout.in_bin_merkle_levels as usize != pir_core::onion_merkle_v3::IN_BIN_LEVELS
+                || merkle.index_trees != layout.index_k as usize
             {
                 return Err(PirError::VerificationFailed(format!(
-                    "server Onion query geometry disagrees with proof v2 for db_id {db_id}"
+                    "server Onion Merkle geometry disagrees with proof v2 for db_id {db_id}"
                 )));
-            }
-            #[cfg(feature = "onion")]
-            {
-                let merkle = self.onion_merkle.get(&db_id).ok_or_else(|| {
-                    PirError::VerificationFailed(format!(
-                        "db_id {db_id} has no OnionPIR Merkle metadata"
-                    ))
-                })?;
-                // DB V3: one tree per INDEX group and one CHUNK tree, siblings
-                // in the bins, no sibling DB. DB V2: one tree and one sibling
-                // DB per group of either kind.
-                let in_bin = layout.in_bin_merkle_levels > 0;
-                let (data_trees, expected_index_rows, expected_chunk_rows) = if in_bin {
-                    (1, 0, 0)
-                } else {
-                    let arity = layout.merkle_arity as usize;
-                    (
-                        layout.chunk_k as usize,
-                        (layout.index_bins_per_table as usize).div_ceil(arity),
-                        (layout.chunk_bins_per_table as usize).div_ceil(arity),
-                    )
-                };
-                if merkle.arity != layout.merkle_arity as usize
-                    || merkle.in_bin_levels != layout.in_bin_merkle_levels as usize
-                    || merkle.index.k != layout.index_k as usize
-                    || merkle.data.k != data_trees
-                    || merkle.index.num_pt != expected_index_rows
-                    || merkle.data.num_pt != expected_chunk_rows
-                {
-                    return Err(PirError::VerificationFailed(format!(
-                        "server Onion Merkle geometry disagrees with proof v2 for db_id {db_id}"
-                    )));
-                }
             }
         }
         self.verified_roots.install(catalog, roots)?;
-        if let Some(layout) = verified_layout {
-            self.onion_params.insert(
-                db_id,
-                OnionDbParams {
-                    total_packed: layout.total_packed_entries as usize,
-                    index_slots_per_bin: layout.index_slots_per_bin as usize,
-                    index_slot_size: layout.index_slot_size as usize,
-                },
-            );
-        }
+        self.onion_params.insert(
+            db_id,
+            OnionDbParams {
+                total_packed: layout.total_packed_entries as usize,
+                index_slots_per_bin: layout.index_slots_per_bin as usize,
+                index_slot_size: layout.index_slot_size as usize,
+            },
+        );
         self.verified_tree_tops.remove(&db_id);
         Ok(())
     }
@@ -1054,10 +1036,11 @@ impl OnionClient {
 
         // Parse onionpir_merkle (optional). Populated per-DB so queries
         // against the main DB, deltas, and secondary DBs each pick up the
-        // right root + sibling-level layout.
+        // right root. A section of another layout than the in-bin one fails
+        // the fetch.
         #[cfg(feature = "onion")]
         {
-            self.onion_merkle = parse_onion_merkle_per_db(&json);
+            self.onion_merkle = parse_onion_merkle_per_db(&json)?;
         }
 
         // The standard catalog supplies heights, names, seeds and anchors;
@@ -1087,31 +1070,14 @@ impl OnionClient {
         catalog
     }
 
-    /// Execute a single sync step for a batch of script hashes.
-    #[cfg(feature = "onion")]
-    #[allow(dead_code)]
-    #[tracing::instrument(level = "debug", skip_all, fields(backend = "onion", db_id = _step.db_id, step = %_step.name, height = _step.tip_height, num_queries = script_hashes.len()))]
-    async fn execute_step(
-        &mut self,
-        script_hashes: &[ScriptHash],
-        _step: &SyncStep,
-        db_info: &DatabaseInfo,
-    ) -> PirResult<Vec<Option<QueryResult>>> {
-        self.execute_step_keys(&v2_script_keys(script_hashes), _step, db_info)
-            .await
-    }
-
-    /// A typed proof states the size of the bins the server holds. The linked
+    /// A proof states the size of the bins the server holds. The linked
     /// OnionPIR parameter set must produce bins of that size, or no answer
     /// decrypts: refuse before anything is sent. A proof of another entry
     /// size still installs, so historical proofs stay verifiable.
     #[cfg(feature = "onion")]
     fn require_local_entry_size(&self, db_id: u8) -> PirResult<()> {
         match self.verified_roots.get(db_id) {
-            Some(roots)
-                if roots.onion_layout_v2.is_some()
-                    && roots.onion_entry_size as usize != packed_entry_size() =>
-            {
+            Some(roots) if roots.onion_entry_size as usize != packed_entry_size() => {
                 Err(PirError::VerificationFailed(format!(
                     "local OnionPIR entry size {} disagrees with the proven entry size {} of db_id {db_id}",
                     packed_entry_size(),
@@ -1122,17 +1088,18 @@ impl OnionClient {
         }
     }
 
+    /// Execute a single sync step for a batch of script hashes.
     #[cfg(feature = "onion")]
-    async fn execute_step_keys(
+    #[tracing::instrument(level = "debug", skip_all, fields(backend = "onion", db_id = _step.db_id, step = %_step.name, height = _step.tip_height, num_queries = script_hashes.len()))]
+    async fn execute_step(
         &mut self,
-        script_hashes: &[ScriptKey],
+        script_hashes: &[ScriptHash],
         _step: &SyncStep,
         db_info: &DatabaseInfo,
     ) -> PirResult<Vec<Option<QueryResult>>> {
         if script_hashes.is_empty() {
             return Ok(Vec::new());
         }
-        validate_script_keys(db_info, script_hashes)?;
         self.require_local_entry_size(db_info.db_id)?;
 
         let params = self
@@ -1177,14 +1144,14 @@ impl OnionClient {
                 None => {
                     log::info!(
                         "[PIR-AUDIT] OnionPIR scripthash {}: NOT FOUND",
-                        hex_short(script_hashes[idx].as_bytes())
+                        hex_short(&script_hashes[idx])
                     );
                     None
                 }
                 Some(ir) if ir.num_entries == 0 => {
                     log::info!(
                         "[PIR-AUDIT] OnionPIR scripthash {}: WHALE (excluded)",
-                        hex_short(script_hashes[idx].as_bytes())
+                        hex_short(&script_hashes[idx])
                     );
                     Some(QueryResult {
                         entries: Vec::new(),
@@ -1217,7 +1184,7 @@ impl OnionClient {
                     log::info!(
                         "[PIR-AUDIT] OnionPIR scripthash {}: FOUND {} UTXOs \
                          (entry_id={}, num_entries={}, byte_offset={})",
-                        hex_short(script_hashes[idx].as_bytes()),
+                        hex_short(&script_hashes[idx]),
                         entries.len(),
                         ir.entry_id,
                         ir.num_entries,
@@ -1321,16 +1288,14 @@ impl OnionClient {
             });
         }
 
-        // DATA leaves: post-M=16-removal (Phase 3 / WS-A) every query owns
-        // its *real* chunk entry_ids in `chunk_owned_per_query[idx]` — N
-        // for a found-with-N query, 0 for not-found / whale. A query
-        // "passes" iff ALL of its real DATA leaves verify to the per-group
-        // root. The same entry_id may be owned by multiple queries when
-        // their real chunk ranges overlap; tracking every owner in
+        // DATA leaves: every query owns its *real* chunk entry_ids in
+        // `chunk_owned_per_query[idx]` — N for a found-with-N query, 0 for
+        // not-found / whale. A query "passes" iff ALL of its real DATA
+        // leaves verify. The same entry_id may be owned by multiple queries
+        // when their real chunk ranges overlap; tracking every owner in
         // `entry_id_to_result` ensures a failure propagates to each owning
-        // query. (Found-vs-not-found is not leaked by the now-variable DATA
-        // leaf count: the per-group verifier still issues ≥1 all-dummy
-        // CHUNK-Merkle pass for a 0-leaf DATA tree — round-presence.)
+        // query. (The DATA leaf count is not on the wire: the leaves are
+        // checked locally against the connection's tree-tops.)
         let mut entry_id_to_result: HashMap<u32, Vec<usize>> = HashMap::new();
         for (idx, owned) in chunk_owned_per_query.iter().enumerate() {
             for &eid in owned {
@@ -1338,7 +1303,7 @@ impl OnionClient {
             }
         }
 
-        for (eid, (hash, pbc_group, bin, path)) in data_merkle {
+        for (eid, (hash, path)) in data_merkle {
             let owners = match entry_id_to_result.get(eid) {
                 Some(o) => o,
                 None => continue, // entry fetched but no owning query — shouldn't happen
@@ -1346,8 +1311,8 @@ impl OnionClient {
             for &owner in owners {
                 leaves.push(OnionMerkleLeaf {
                     tree: OnionTreeKind::Data,
-                    pbc_group: *pbc_group,
-                    bin: *bin,
+                    pbc_group: 0,
+                    bin: *eid,
                     hash: *hash,
                     path: path.clone(),
                     result_idx: owner,
@@ -1371,21 +1336,12 @@ impl OnionClient {
             results.len(),
         );
 
-        let (client_id, secret_key) = {
-            let fhe = self
-                .fhe
-                .as_ref()
-                .ok_or_else(|| PirError::InvalidState("FHE not initialised".into()))?;
-            (fhe.client_id, fhe.secret_key.clone())
-        };
         let leakage = self.leakage_recorder.clone();
         let conn = self.conn.as_mut().ok_or(PirError::NotConnected)?;
         let verdicts = verify_onion_merkle_batch(
             conn,
             &info,
             &leaves,
-            client_id,
-            &secret_key,
             db_info.db_id,
             leakage,
             &mut self.onion_tree_tops,
@@ -1433,7 +1389,6 @@ impl OnionClient {
 
     /// Fail-closed fallback when the `onion` feature is disabled.
     #[cfg(not(feature = "onion"))]
-    #[allow(dead_code)]
     #[tracing::instrument(level = "debug", skip_all, fields(backend = "onion", db_id = _step.db_id, step = %_step.name, height = _step.tip_height, num_queries = script_hashes.len()))]
     async fn execute_step(
         &mut self,
@@ -1447,22 +1402,8 @@ impl OnionClient {
             script_hashes.len()
         )))
     }
-
-    #[cfg(not(feature = "onion"))]
-    async fn execute_step_keys(
-        &mut self,
-        script_keys: &[ScriptKey],
-        _step: &SyncStep,
-        _db_info: &DatabaseInfo,
-    ) -> PirResult<Vec<Option<QueryResult>>> {
-        Err(PirError::BackendState(format!(
-            "OnionPIR support is not compiled in; cannot query {} script key(s)",
-            script_keys.len()
-        )))
-    }
 }
 
-mod dual;
 mod fhe_query;
 mod helpers;
 

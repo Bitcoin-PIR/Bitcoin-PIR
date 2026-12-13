@@ -4,7 +4,7 @@
 //! to the same `unified_server` binary and share a handful of primitives:
 //!
 //! * the `[4B len LE][1B variant][payload]` request frame,
-//! * the `REQ_GET_DB_CATALOG` / `RESP_DB_CATALOG` shape defined by
+//! * the `REQ_GET_DB_CATALOG_V2` / `RESP_DB_CATALOG_V2` shape defined by
 //!   [`runtime::protocol`], and
 //! * the generic `RESP_ERROR = 0xff` envelope the server uses for soft errors.
 //!
@@ -14,88 +14,29 @@
 //! whenever the catalog layout changed.
 
 use crate::transport::PirTransport;
+use pir_core::params::{SCRIPT_HASH_V3_SIZE, TAG_V3_SIZE};
 use pir_sdk::{
-    DatabaseCatalog, DatabaseInfo, DatabaseKind, DbSchema, PirError, PirResult, ScriptHash,
-    ScriptKey, SyncPlan,
+    DatabaseCatalog, DatabaseInfo, DatabaseKind, PirError, PirResult, SyncPlan, DB_SCHEMA_VERSION,
 };
 
-pub(crate) fn v2_script_keys(script_hashes: &[ScriptHash]) -> Vec<ScriptKey> {
-    script_hashes
-        .iter()
-        .copied()
-        .map(ScriptKey::Hash160)
-        .collect()
-}
-
-pub(crate) fn validate_script_keys(db: &DatabaseInfo, keys: &[ScriptKey]) -> PirResult<()> {
-    if let Some((index, _)) = keys
-        .iter()
-        .enumerate()
-        .find(|(_, key)| key.schema() != db.schema)
-    {
-        return Err(PirError::InvalidScriptHash(format!(
-            "script key {index} has schema {}, but DB {} uses schema {}",
-            keys[index].schema_version(),
-            db.db_id,
-            db.schema_version()
-        )));
-    }
-    Ok(())
-}
-
-/// The one schema of a key batch. An empty batch plans as DB V3, the schema
-/// of the production databases.
-pub(crate) fn batch_schema(keys: &[ScriptKey]) -> PirResult<DbSchema> {
-    let schema = keys.first().map_or(DbSchema::V3, ScriptKey::schema);
-    match keys.iter().position(|key| key.schema() != schema) {
-        Some(index) => Err(PirError::InvalidScriptHash(format!(
-            "script key {index} has schema {}, but key 0 has schema {}",
-            keys[index].schema_version(),
-            keys[0].schema_version()
-        ))),
-        None => Ok(schema),
-    }
-}
-
-/// Check, before any network work, that every step of `plan` names a catalog
-/// database of one schema, the schema of `keys`. A chain never crosses
-/// schemas: a snapshot result cannot be merged with a delta of the other.
-pub(crate) fn validate_sync_plan(
-    catalog: &DatabaseCatalog,
-    plan: &SyncPlan,
-    keys: &[ScriptKey],
-) -> PirResult<()> {
-    let mut plan_schema = None;
+/// Check, before any network work, that every step of `plan` names a database
+/// of `catalog`.
+pub(crate) fn validate_sync_plan(catalog: &DatabaseCatalog, plan: &SyncPlan) -> PirResult<()> {
     for step in &plan.steps {
-        let db = catalog
+        catalog
             .get(step.db_id)
             .ok_or(PirError::DatabaseNotFound(step.db_id))?;
-        validate_script_keys(db, keys)?;
-        if *plan_schema.get_or_insert(db.schema) != db.schema {
-            return Err(PirError::InvalidState(format!(
-                "sync plan mixes DB schemas at {} (db_id {})",
-                step.name, step.db_id
-            )));
-        }
     }
     Ok(())
 }
 
 // ─── Wire constants (mirror `runtime::protocol`) ────────────────────────────
 
-/// Request-catalog variant byte. Supported by both Harmony roles
-/// (hint + query) and the DPF/Onion `unified_server` builds — the match arm
-/// in `unified_server.rs::REQ_GET_DB_CATALOG` runs before any role check.
-pub(crate) const REQ_GET_DB_CATALOG: u8 = 0x02;
-
-/// Successful catalog response variant.
-pub(crate) const RESP_DB_CATALOG: u8 = 0x02;
-
-/// Schema-aware catalog: every database, DB V3 included. The legacy
-/// `REQ_GET_DB_CATALOG` answer carries the DB V2 entries only.
+/// Request-catalog variant byte. Every role answers it: the server handles
+/// it before any role check.
 pub(crate) const REQ_GET_DB_CATALOG_V2: u8 = 0x16;
 
-/// Successful schema-aware catalog response variant.
+/// Successful catalog response variant.
 pub(crate) const RESP_DB_CATALOG_V2: u8 = 0x16;
 
 /// Generic server-side error envelope:
@@ -163,39 +104,13 @@ pub(crate) fn encode_request(variant: u8, payload: &[u8]) -> Vec<u8> {
 
 // ─── Catalog fetch ──────────────────────────────────────────────────────────
 
-/// Fetch the server's database catalog over `transport`.
-///
-/// Asks for the schema-aware catalog first. A server that predates it answers
-/// `RESP_ERROR` and keeps the connection; the legacy request then returns all
-/// such a server can hold, DB V2 entries. `rounds` receives the
-/// `(request, response)` wire size of each exchange.
+/// Fetch the server's database catalog over `transport`. `rounds` receives
+/// the `(request, response)` wire size of the exchange.
 pub(crate) async fn request_catalog(
     transport: &mut dyn PirTransport,
     rounds: &mut Vec<(u64, u64)>,
 ) -> PirResult<DatabaseCatalog> {
-    let mut response = catalog_round(transport, REQ_GET_DB_CATALOG_V2, rounds).await?;
-    let mut expected = RESP_DB_CATALOG_V2;
-    if response.first() == Some(&RESP_ERROR) {
-        response = catalog_round(transport, REQ_GET_DB_CATALOG, rounds).await?;
-        expected = RESP_DB_CATALOG;
-    }
-    reject_error_response(&response, "database catalog")?;
-    match response.first() {
-        None => Err(PirError::Protocol("empty catalog response".into())),
-        Some(&variant) if variant == expected => decode_catalog(&response[1..]),
-        Some(&variant) => Err(PirError::UnexpectedResponse {
-            expected: "RESP_DB_CATALOG",
-            actual: format!("0x{variant:02x}"),
-        }),
-    }
-}
-
-async fn catalog_round(
-    transport: &mut dyn PirTransport,
-    variant: u8,
-    rounds: &mut Vec<(u64, u64)>,
-) -> PirResult<Vec<u8>> {
-    let request = encode_request(variant, &[]);
+    let request = encode_request(REQ_GET_DB_CATALOG_V2, &[]);
     let response = transport.roundtrip(&request).await?;
     // `roundtrip` strips the 4-byte length prefix; add it back so the size
     // matches what a wire-level observer sees.
@@ -203,24 +118,35 @@ async fn catalog_round(
         request.len() as u64,
         (response.len() as u64).saturating_add(4),
     ));
-    Ok(response)
+    reject_error_response(&response, "database catalog")?;
+    match response.first() {
+        None => Err(PirError::Protocol("empty catalog response".into())),
+        Some(&RESP_DB_CATALOG_V2) => decode_catalog(&response[1..]),
+        Some(&variant) => Err(PirError::UnexpectedResponse {
+            expected: "RESP_DB_CATALOG_V2",
+            actual: format!("0x{variant:02x}"),
+        }),
+    }
 }
 
 // ─── Catalog decoding ───────────────────────────────────────────────────────
 
-/// Decode a `DatabaseCatalog` from the body of a `RESP_DB_CATALOG` message.
+/// Decode a `DatabaseCatalog` from the body of a `RESP_DB_CATALOG_V2` message.
 ///
-/// `data` is expected to start at the first byte AFTER the `RESP_DB_CATALOG`
-/// variant byte — callers slice off the leading byte before calling this.
+/// `data` is expected to start at the first byte AFTER the response variant
+/// byte — callers slice off the leading byte before calling this.
 ///
 /// Wire format matches `runtime::protocol::encode_db_catalog`:
 /// `[1B num_dbs][entry...]*` where each entry is
-/// `[1B db_id][1B db_type][1B name_len][name][29B fixed]`.
+/// `[1B db_id][1B db_type][1B name_len][name][29B fixed]`, followed by two
+/// extension blocks with one record per entry:
+/// `[1B 0x01]` then `[8B index_master_seed][8B chunk_master_seed][1B
+/// anchor_kind][anchor]`, and `[1B 0x02]` then `[1B schema_version][1B
+/// script_hash_len][1B tag_size]`.
 ///
-/// `num_dbs` is a single byte — a prior u16 read silently accepted
-/// single-entry catalogs (since `db_id == 0x00` made the high byte zero)
-/// but then pushed the cursor off-by-one into every subsequent field,
-/// producing "truncated catalog name" against real servers.
+/// Every entry must carry the schema record `(3, 32, 8)`: the SDK computes
+/// its queries for that layout only. A catalog without the schema block, or
+/// with another record, is a decode error.
 pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
     if data.is_empty() {
         return Err(PirError::Decode("catalog too short".into()));
@@ -291,19 +217,16 @@ pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
             dpf_n_index,
             dpf_n_chunk,
             has_bucket_merkle,
-            // Patched from the trailing ext section below; defaults for a
-            // legacy server that doesn't emit it.
+            // Filled from the seed extension block below.
             index_master_seed: 0,
             chunk_master_seed: 0,
             anchor_kind: 0,
             anchor_bytes: Vec::new(),
-            schema: DbSchema::V2,
         });
     }
 
-    // Trailing ext section (CATALOG_EXT_V1): per-entry master seeds + anchor.
-    // Mirrors runtime::protocol::encode_db_catalog. Absent against a
-    // pre-ext server — leave the defaults above.
+    // Seed extension block (CATALOG_EXT_V1): per-entry master seeds + anchor.
+    // Mirrors runtime::protocol::encode_db_catalog.
     const CATALOG_EXT_V1: u8 = 0x01;
     if pos < data.len() && data[pos] == CATALOG_EXT_V1 {
         pos += 1;
@@ -336,30 +259,35 @@ pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
             pos += n;
         }
     }
+    // Schema extension block (CATALOG_EXT_V2): one record per entry.
     const CATALOG_EXT_V2: u8 = 0x02;
-    if pos < data.len() && data[pos] == CATALOG_EXT_V2 {
+    if !databases.is_empty() {
+        if data.get(pos) != Some(&CATALOG_EXT_V2) {
+            return Err(PirError::Decode(
+                "catalog has no schema extension: its databases cannot be queried".into(),
+            ));
+        }
         pos += 1;
-        for db in databases.iter_mut() {
+        for db in &databases {
             if pos + 3 > data.len() {
                 return Err(PirError::Decode(
                     "truncated catalog schema extension".into(),
                 ));
             }
-            db.schema = match (data[pos], data[pos + 1], data[pos + 2]) {
-                (2, 20, 8) => DbSchema::V2,
-                (3, 32, 8) => DbSchema::V3,
-                tuple => {
-                    return Err(PirError::Decode(format!(
-                        "invalid catalog schema tuple {tuple:?}"
-                    )));
-                }
-            };
+            let record = (data[pos], data[pos + 1], data[pos + 2]);
+            if record != DB_SCHEMA_RECORD {
+                return Err(PirError::Decode(format!(
+                    "DB {} ({}) has schema record {record:?} (version, script hash bytes, tag \
+                     bytes); only {DB_SCHEMA_RECORD:?} is supported",
+                    db.db_id, db.name
+                )));
+            }
             pos += 3;
         }
     }
 
     // Refuse a database whose delivered seeds don't match its embedded
-    // chain anchor (no-op for legacy DBs without an anchor).
+    // chain anchor (no-op for a database without an anchor).
     for db in &databases {
         validate_db_geometry(db)?;
         db.verify_anchor_seeds().map_err(|e| {
@@ -371,6 +299,14 @@ pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
     }
     Ok(DatabaseCatalog { databases })
 }
+
+/// The schema record of a catalog entry: schema version, script hash bytes
+/// and INDEX tag bytes.
+const DB_SCHEMA_RECORD: (u8, u8, u8) = (
+    DB_SCHEMA_VERSION,
+    SCRIPT_HASH_V3_SIZE as u8,
+    TAG_V3_SIZE as u8,
+);
 
 /// Reject server-supplied database geometry that would wedge or crash
 /// the client.
@@ -400,9 +336,8 @@ pub(crate) fn validate_db_geometry(db: &DatabaseInfo) -> PirResult<()> {
 }
 
 /// A catalog answer of full snapshots `(db_id, height)` as a wire frame (with
-/// its length prefix), for the tests of the two-server clients. Entries carry
-/// no extension block: seeds and anchor decode to their defaults, the schema
-/// to DB V2.
+/// its length prefix), for the tests of the clients. The seeds are zero and
+/// the entries carry no anchor.
 #[cfg(test)]
 pub(crate) fn test_catalog_frame(databases: &[(u8, u32)]) -> Vec<u8> {
     let mut frame = vec![0, 0, 0, 0, RESP_DB_CATALOG_V2, databases.len() as u8];
@@ -416,6 +351,14 @@ pub(crate) fn test_catalog_frame(databases: &[(u8, u32)]) -> Vec<u8> {
         frame.extend_from_slice(&[4, 4]); // index_k, chunk_k
         frame.extend_from_slice(&0x1234u64.to_le_bytes()); // tag_seed
         frame.extend_from_slice(&[10, 10, 1]); // dpf_n_index, dpf_n_chunk, has_bucket_merkle
+    }
+    frame.push(0x01); // seed extension block
+    for _ in databases {
+        frame.extend_from_slice(&[0u8; 17]); // seeds, anchor kind 0
+    }
+    frame.push(0x02); // schema extension block
+    for _ in databases {
+        frame.extend_from_slice(&[DB_SCHEMA_RECORD.0, DB_SCHEMA_RECORD.1, DB_SCHEMA_RECORD.2]);
     }
     let payload_len = (frame.len() - 4) as u32;
     frame[..4].copy_from_slice(&payload_len.to_le_bytes());

@@ -46,14 +46,8 @@
 use std::sync::Arc;
 
 use pir_core::hash::derive_groups_3_v3;
-use pir_sdk::{
-    BufferingLeakageRecorder, DualSchemaPirClient, LeakageProfile, PirError, RoundKind, ScriptKey,
-};
+use pir_sdk::{BufferingLeakageRecorder, LeakageProfile, PirError, RoundKind, ScriptHash};
 use pir_sdk_client::{DatabaseProofPolicy, DpfClient, HarmonyClient, PirClient};
-
-/// The script key of the production databases: SHA-256 of the scriptPubKey
-/// (DB V3).
-type ScriptHash = pir_sdk::ScriptHashV3;
 
 // Live-server session helpers (attest, secure channel, database proof).
 // See `tests/common/mod.rs`.
@@ -93,10 +87,6 @@ fn onion_url() -> String {
 }
 
 // ─── Test corpus ────────────────────────────────────────────────────────────
-
-fn script_keys(shs: &[ScriptHash]) -> Vec<ScriptKey> {
-    shs.iter().copied().map(ScriptKey::Sha256).collect()
-}
 
 /// Two distinct scripthashes — both extremely unlikely to exist
 /// on-chain, so both queries follow the not-found path. The
@@ -356,7 +346,7 @@ async fn dpf_query_profile(shs: &[ScriptHash]) -> QueryProfile {
         let main = common::main_db(&catalog)?;
         let (k_index, k_chunk, db_id) = (main.index_k as usize, main.chunk_k as usize, main.db_id);
         common::admit_dpf_live(&mut client, db_id, &DatabaseProofPolicy::mainnet()).await?;
-        client.query_keys(&script_keys(shs), db_id).await?;
+        client.query_batch(shs, db_id).await?;
         client.disconnect().await.ok();
         Ok(QueryProfile {
             profile: recorder.take_profile("dpf"),
@@ -378,7 +368,7 @@ async fn harmony_query_profile(shs: &[ScriptHash]) -> QueryProfile {
         let main = common::main_db(&catalog)?;
         let (k_index, k_chunk, db_id) = (main.index_k as usize, main.chunk_k as usize, main.db_id);
         common::admit_harmony_live(&mut client, db_id, &DatabaseProofPolicy::mainnet()).await?;
-        client.query_keys(&script_keys(shs), db_id).await?;
+        client.query_batch(shs, db_id).await?;
         client.disconnect().await.ok();
         Ok(QueryProfile {
             profile: recorder.take_profile("harmony"),
@@ -401,7 +391,7 @@ async fn onion_query_profile(shs: &[ScriptHash]) -> QueryProfile {
         let main = common::main_db(&catalog)?;
         let (k_index, k_chunk, db_id) = (main.index_k as usize, main.chunk_k as usize, main.db_id);
         common::admit_onion_live(&mut client, db_id, &DatabaseProofPolicy::mainnet()).await?;
-        client.query_keys(&script_keys(shs), db_id).await?;
+        client.query_batch(shs, db_id).await?;
         client.disconnect().await.ok();
         Ok(QueryProfile {
             profile: recorder.take_profile("onion"),
@@ -584,7 +574,7 @@ async fn dpf_per_message_invariants_batch_2_not_found() {
 
 // ─── Multi-query simulator-property test (curated colliding pairs) ─────────
 
-/// Six DB V3 script keys curated by `examples/find_colliding_scripthashes.rs`
+/// Six script keys curated by `examples/find_colliding_scripthashes.rs`
 /// (seed = 0xCAFE_BABE_DEAD_BEEF, N = 1000, K = 75). The first four share
 /// `derive_groups_3_v3(_, K)[0] = 0`, so `batch_A = (a1, a2)` and
 /// `batch_B = (b1, b2)` both place all four INDEX Merkle items in PBC
@@ -1016,7 +1006,7 @@ async fn onion_per_message_invariants_not_found() {
     assert_no_onion_sibling_rounds(&profile);
 }
 
-/// A DB V3 OnionPIR bin carries the Merkle path of its content, so the
+/// An OnionPIR bin carries the Merkle path of its content, so the
 /// query that fetches a bin is also its proof: the client sends no Merkle
 /// round that could depend on what was found.
 #[cfg(feature = "onion")]
@@ -1028,7 +1018,7 @@ fn assert_no_onion_sibling_rounds(profile: &LeakageProfile) {
         assert_eq!(
             profile.count_of_kind(&kind),
             0,
-            "OnionPIR sent a Merkle sibling round ({kind:?}) to a DB V3 database",
+            "OnionPIR sent a Merkle sibling round ({kind:?})",
         );
     }
 }
@@ -1060,7 +1050,7 @@ async fn run_onion_batch_query(scripthashes: &[ScriptHash]) -> LeakageProfile {
 /// **Why this asserts equivalence across ALL three batches**, including
 /// the non-colliding `batch_C`, where DPF and Harmony assert
 /// *non*-equivalence: the `index_max_items_per_group_per_level` axis counts
-/// Merkle sibling passes, and OnionPIR has none. A DB V3 bin carries the
+/// Merkle sibling passes, and OnionPIR has none. A bin carries the
 /// Merkle path of its content, so the INDEX and CHUNK rounds are the whole
 /// transcript whichever PBC groups the two script keys share.
 #[cfg(feature = "onion")]
@@ -1155,7 +1145,7 @@ async fn dpf_found_vs_not_found_have_byte_identical_profiles() {
 /// NOT-FOUND query still produce **byte-identical** leakage profiles,
 /// because:
 ///   * round-presence — a not-found query still does one K_CHUNK CHUNK
-///     round, and the Merkle paths arrive inside the bins (DB V3), so no
+///     round, and the Merkle paths arrive inside the bins, so no
 ///     later round depends on what was found;
 ///   * each round is K-padded, so its recorded `items` /
 ///     `request_bytes` / `response_bytes` are fixed regardless of how

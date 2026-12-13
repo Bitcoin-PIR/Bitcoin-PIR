@@ -21,7 +21,6 @@ fn proof_test_db(index_bins: u32, chunk_bins: u32, height: u32) -> DatabaseInfo 
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: pir_sdk::DbSchema::V2,
     }
 }
 
@@ -33,10 +32,8 @@ fn framed_response(payload: Vec<u8>) -> Vec<u8> {
 }
 
 fn onion_info_response(index_bins: u32, chunk_bins: u32) -> Vec<u8> {
-    let index_num_pt = index_bins.div_ceil(104);
-    let chunk_num_pt = chunk_bins.div_ceil(104);
     let json = format!(
-        r#"{{"index_bins_per_table":{index_bins},"chunk_bins_per_table":{chunk_bins},"index_k":75,"chunk_k":80,"tag_seed":7,"onionpir":{{"total_packed_entries":1000,"index_bins_per_table":{index_bins},"chunk_bins_per_table":{chunk_bins},"index_k":75,"chunk_k":80,"tag_seed":7,"index_slots_per_bin":221,"index_slot_size":15}},"onionpir_merkle":{{"arity":104,"super_root":"{root}","tree_tops_hash":"{tops}","tree_tops_size":1,"index":{{"k":75,"num_pt":{index_num_pt}}},"data":{{"k":80,"num_pt":{chunk_num_pt}}}}}}}"#,
+        r#"{{"index_bins_per_table":{index_bins},"chunk_bins_per_table":{chunk_bins},"index_k":75,"chunk_k":80,"tag_seed":7,"onionpir":{{"total_packed_entries":1000,"index_bins_per_table":{index_bins},"chunk_bins_per_table":{chunk_bins},"index_k":75,"chunk_k":80,"tag_seed":7,"index_slots_per_bin":204,"index_slot_size":15}},"onionpir_merkle":{{"arity":2,"in_bin_levels":8,"super_root":"{root}","tree_tops_hash":"{tops}","tree_tops_size":1,"index":{{"k":75}},"data":{{"k":1}}}}}}"#,
         root = "00".repeat(32),
         tops = "11".repeat(32),
     );
@@ -65,6 +62,12 @@ fn standard_catalog_response(db: &DatabaseInfo) -> Vec<u8> {
     payload.push(db.dpf_n_index);
     payload.push(db.dpf_n_chunk);
     payload.push(u8::from(db.has_bucket_merkle));
+    // Seed extension block, then the schema extension block.
+    payload.push(0x01);
+    payload.extend_from_slice(&db.index_master_seed.to_le_bytes());
+    payload.extend_from_slice(&db.chunk_master_seed.to_le_bytes());
+    payload.push(0);
+    payload.extend_from_slice(&[0x02, 3, 32, 8]);
     framed_response(payload)
 }
 
@@ -81,7 +84,7 @@ fn proof_test_roots(height: u32) -> VerifiedDatabaseRoots {
         bucket_super_root: [3; 32],
         onion_super_root: [4; 32],
         onion_entry_size: 3328,
-        onion_layout_v2: Some(pir_db_attest::OnionQueryLayoutV2::current(
+        onion_layout_v2: Some(pir_db_attest::OnionQueryLayoutV2::v3(
             1_000, 10_273, 20_547, 3_328,
         )),
         params_hash: [5; 32],
@@ -91,33 +94,40 @@ fn proof_test_roots(height: u32) -> VerifiedDatabaseRoots {
     }
 }
 
-/// A DB V3 proof installs only over Merkle metadata that describes in-bin
-/// siblings: binary trees, 75 INDEX trees and one CHUNK tree, no sibling DB.
+/// The in-bin Merkle section of the info JSON, with `shape` as its layout
+/// fields.
+#[cfg(feature = "onion")]
+fn merkle_json(shape: &str) -> String {
+    format!(
+        r#"{{"onionpir_merkle":{{"super_root":"{}","tree_tops_hash":"{}","tree_tops_size":1,{shape}}}}}"#,
+        "00".repeat(32),
+        "11".repeat(32),
+    )
+}
+
+#[cfg(feature = "onion")]
+const IN_BIN_SHAPE: &str = r#""arity":2,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}"#;
+
+/// A proof installs only over Merkle metadata of its own geometry: binary
+/// trees with the sibling levels in the bins, one INDEX tree per PBC group
+/// and one CHUNK tree.
 #[cfg(feature = "onion")]
 #[test]
-fn db_v3_roots_install_only_over_in_bin_merkle_metadata() {
-    let mut db = proof_test_db(10_273, 20_547, 948_454);
-    db.schema = pir_sdk::DbSchema::V3;
+fn roots_install_only_over_matching_in_bin_merkle_metadata() {
+    let db = proof_test_db(10_273, 20_547, 948_454);
     let mut roots = proof_test_roots(db.height);
     roots.onion_entry_size = 7_680;
     roots.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2::v3(
         1_000, 10_273, 20_547, 7_680,
     ));
-    let merkle_json = |shape: &str| {
-        format!(
-            r#"{{"onionpir_merkle":{{"super_root":"{}","tree_tops_hash":"{}","tree_tops_size":1,{shape}}}}}"#,
-            "00".repeat(32),
-            "11".repeat(32),
-        )
-    };
-    let install = |shape: &str| {
+    let install = |shape: &str, roots: &VerifiedDatabaseRoots| {
         let mut client = OnionClient::new("wss://mock-onion");
         let catalog = DatabaseCatalog {
             databases: vec![db.clone()],
         };
         client.catalog = Some(catalog.clone());
         client.proof_catalog = Some(catalog);
-        client.onion_merkle = parse_onion_merkle_per_db(&merkle_json(shape));
+        client.onion_merkle = parse_onion_merkle_per_db(&merkle_json(shape)).unwrap();
         assert_eq!(client.onion_merkle.len(), 1, "{shape}");
         client
             .install_verified_database_roots(roots.clone())
@@ -125,22 +135,64 @@ fn db_v3_roots_install_only_over_in_bin_merkle_metadata() {
     };
 
     // 7,424 payload bytes of 15-byte slots.
-    assert_eq!(
-        install(r#""arity":2,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}"#).unwrap(),
-        494
+    assert_eq!(install(IN_BIN_SHAPE, &roots).unwrap(), 494);
+
+    // Another number of INDEX trees than the proof's.
+    let err = install(
+        r#""arity":2,"in_bin_levels":8,"index":{"k":74},"data":{"k":1}"#,
+        &roots,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("Merkle geometry disagrees"),
+        "{err}"
     );
-    // The DB V2 shape for the same bins: arity-240 trees with sibling DBs.
+
+    // A proof whose layout has no sibling levels in the bins.
+    let mut other_layout = roots.clone();
+    other_layout.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2::current(
+        1_000, 10_273, 20_547, 7_680,
+    ));
+    let err = install(IN_BIN_SHAPE, &other_layout).unwrap_err();
+    assert!(
+        err.to_string().contains("Merkle geometry disagrees"),
+        "{err}"
+    );
+}
+
+/// Merkle metadata of another layout than the in-bin one fails the info
+/// parse, for the main database and for a `databases` entry alike.
+#[cfg(feature = "onion")]
+#[test]
+fn merkle_metadata_of_another_layout_is_rejected() {
     for shape in [
         r#""arity":240,"index":{"k":75,"num_pt":43},"data":{"k":80,"num_pt":86}"#,
         r#""arity":2,"index":{"k":75,"num_pt":43},"data":{"k":1,"num_pt":86}"#,
-        r#""arity":2,"in_bin_levels":8,"index":{"k":74},"data":{"k":1}"#,
+        r#""arity":2,"in_bin_levels":8,"index":{"k":75},"data":{"k":80}"#,
     ] {
-        let err = install(shape).unwrap_err();
+        let main = merkle_json(shape);
         assert!(
-            err.to_string().contains("Merkle geometry disagrees"),
-            "{shape}: {err}"
+            matches!(parse_onion_merkle_per_db(&main), Err(PirError::Protocol(_))),
+            "{shape}"
+        );
+        let entry = format!(r#"{{"databases":[{{"db_id":1,{}]}}"#, &main[1..]);
+        assert!(
+            matches!(
+                parse_onion_merkle_per_db(&entry),
+                Err(PirError::Protocol(_))
+            ),
+            "{entry}"
         );
     }
+    // No section: no Merkle metadata, and no error.
+    assert!(parse_onion_merkle_per_db(r#"{"onionpir":{}}"#)
+        .unwrap()
+        .is_empty());
+    let entry = format!(
+        r#"{{"databases":[{{"db_id":1,{}]}}"#,
+        &merkle_json(IN_BIN_SHAPE)[1..]
+    );
+    assert_eq!(parse_onion_merkle_per_db(&entry).unwrap().len(), 2);
 }
 
 fn seed_test_session_bindings(client: &mut OnionClient, db: &DatabaseInfo) {
@@ -153,24 +205,14 @@ fn seed_test_session_bindings(client: &mut OnionClient, db: &DatabaseInfo) {
         db.db_id,
         OnionDbParams {
             total_packed: 1000,
-            index_slots_per_bin: 221,
+            index_slots_per_bin: 204,
             index_slot_size: 15,
         },
     );
     client.info_json = Some("{\"session\":\"old\"}".into());
     #[cfg(feature = "onion")]
     {
-        let merkle_json = r#"{
-            "onionpir_merkle": {
-                "arity": 104,
-                "super_root": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-                "tree_tops_hash": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
-                "tree_tops_size": 1245184,
-                "index": {"k": 75, "num_pt": 99},
-                "data": {"k": 80, "num_pt": 198}
-            }
-        }"#;
-        client.onion_merkle = parse_onion_merkle_per_db(merkle_json);
+        client.onion_merkle = parse_onion_merkle_per_db(&merkle_json(IN_BIN_SHAPE)).unwrap();
     }
     client
         .install_verified_database_roots(proof_test_roots(db.height))
@@ -179,17 +221,7 @@ fn seed_test_session_bindings(client: &mut OnionClient, db: &DatabaseInfo) {
 
     #[cfg(feature = "onion")]
     {
-        let merkle_json = r#"{
-            "onionpir_merkle": {
-                "arity": 104,
-                "super_root": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-                "tree_tops_hash": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
-                "tree_tops_size": 1245184,
-                "index": {"k": 75, "num_pt": 99},
-                "data": {"k": 80, "num_pt": 198}
-            }
-        }"#;
-        client.onion_merkle = parse_onion_merkle_per_db(merkle_json);
+        client.onion_merkle = parse_onion_merkle_per_db(&merkle_json(IN_BIN_SHAPE)).unwrap();
         client.fhe = Some(FheState {
             client_id: 7,
             secret_key: vec![1],
@@ -505,8 +537,10 @@ fn a_database_proven_with_another_entry_size_is_not_queried() {
     client.require_local_entry_size(db.db_id).unwrap();
 }
 
+/// Roots without the typed Onion layout cannot bind the query geometry:
+/// they are not installed, and the query parameters stay as they were.
 #[test]
-fn v1_roots_remain_installable_during_staged_v2_migration() {
+fn roots_without_an_onion_layout_are_not_installed() {
     let db = proof_test_db(10_273, 20_547, 948_454);
     let mut client = OnionClient::new("wss://mock-onion");
     client.catalog = Some(DatabaseCatalog {
@@ -517,16 +551,19 @@ fn v1_roots_remain_installable_during_staged_v2_migration() {
         db.db_id,
         OnionDbParams {
             total_packed: 777,
-            index_slots_per_bin: 221,
+            index_slots_per_bin: 204,
             index_slot_size: 15,
         },
     );
     let mut roots = proof_test_roots(db.height);
     roots.onion_layout_v2 = None;
 
-    client.install_verified_database_roots(roots).unwrap();
-
-    assert!(client.verified_database_roots(db.db_id).is_some());
+    let err = client.install_verified_database_roots(roots).unwrap_err();
+    assert!(
+        matches!(err, PirError::VerificationFailed(ref m) if m.contains("Onion layout")),
+        "{err}"
+    );
+    assert!(client.verified_database_roots(db.db_id).is_none());
     assert_eq!(
         client.onion_params.get(&db.db_id).unwrap().total_packed,
         777
@@ -642,7 +679,7 @@ async fn query_fails_without_onion_feature_with_or_without_roots() {
     use crate::transport::mock::MockTransport;
 
     let db = proof_test_db(10_273, 20_547, 948_454);
-    let script_hashes = [[0u8; 20]];
+    let script_hashes = [[0u8; 32]];
 
     for with_roots in [false, true] {
         let mut client = OnionClient::new("wss://mock-onion");

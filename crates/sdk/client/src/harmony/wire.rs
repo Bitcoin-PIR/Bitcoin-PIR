@@ -257,7 +257,7 @@ pub(crate) const REQ_HARMONY_HINTS_V2_HALF: u8 = 0x46;
 pub(crate) const REQ_HARMONY_BATCH_QUERY: u8 = 0x43;
 pub(crate) const RESP_HARMONY_BATCH_QUERY: u8 = 0x43;
 
-// `REQ_GET_DB_CATALOG` / `RESP_DB_CATALOG` / `RESP_ERROR` come from
+// `REQ_GET_DB_CATALOG_V2` / `RESP_DB_CATALOG_V2` / `RESP_ERROR` come from
 // `crate::protocol` — shared with `DpfClient` and `OnionClient`.
 
 // PRP_ALF (= 2) was removed 2026-05-12: ALF panicked on domain<65536

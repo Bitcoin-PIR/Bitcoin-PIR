@@ -7,7 +7,7 @@ use pir_sdk::DatabaseKind;
 
 const BASE: u32 = 940_611;
 const TIP: u32 = 948_454;
-const ADDRS: [ScriptHash; 2] = [[0x11; 20], [0x22; 20]];
+const ADDRS: [ScriptHash; 2] = [[0x11; 32], [0x22; 32]];
 
 fn test_db(db_id: u8, kind: DatabaseKind) -> DatabaseInfo {
     DatabaseInfo {
@@ -27,7 +27,6 @@ fn test_db(db_id: u8, kind: DatabaseKind) -> DatabaseInfo {
         chunk_master_seed: 0,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: pir_sdk::DbSchema::V2,
     }
 }
 

@@ -39,10 +39,10 @@ fn two_address_index_plan_fits_one_pbc_round() {
 async fn two_address_batch_uses_one_index_pair_and_one_chunk_pair() {
     let mut db_info = sample_db_info();
     db_info.has_bucket_merkle = true;
-    let script_hashes = [[0x39; 20], [0x3a; 20]];
+    let script_hashes = [[0x39; 32], [0x3a; 32]];
     let candidates: Vec<[usize; NUM_HASHES]> = script_hashes
         .iter()
-        .map(|hash| pir_core::hash::derive_groups_3(hash, db_info.index_k as usize))
+        .map(|hash| pir_core::hash::derive_groups_3_v3(hash, db_info.index_k as usize))
         .collect();
     let rounds =
         pir_core::pbc::pbc_plan_rounds(&candidates, db_info.index_k as usize, NUM_HASHES, 500);

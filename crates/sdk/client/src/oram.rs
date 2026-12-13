@@ -1,6 +1,6 @@
 //! Native TEE ORAM client.
 //!
-//! This client speaks the `REQ_ORAM_LOOKUP` opcode exposed by `oram_server`
+//! This client speaks the `REQ_ORAM_LOOKUP_V2` opcode exposed by `oram_server`
 //! when it is configured with ORAM-backed INDEX + CHUNK tables. The current production
 //! direction is the direct-entry layout (`utxo_chunks_index_nodust.bin` plus
 //! `utxo_chunks_nodust.bin`), while the server still supports the older
@@ -15,21 +15,18 @@ use crate::connection::WsConnection;
 use crate::db_proof::{
     fetch_database_proof_v2, verify_database_proof_v2, DatabaseProofPolicy, VerifiedDatabaseRoots,
 };
-use crate::protocol::{encode_request, request_catalog, validate_script_keys, RESP_ERROR};
+use crate::protocol::{encode_request, request_catalog, RESP_ERROR};
 use crate::transport::PirTransport;
 use crate::verified_roots::VerifiedRootState;
 #[cfg(target_arch = "wasm32")]
 use crate::wasm_transport::WasmWebSocketTransport;
-use pir_core::params::SCRIPT_HASH_SIZE;
+use pir_core::params::SCRIPT_HASH_V3_SIZE;
 use pir_sdk::{
-    DatabaseCatalog, DatabaseInfo, DbSchema, PirError, PirMetrics, PirResult, QueryResult,
-    ScriptHash, ScriptKey, UtxoEntry,
+    DatabaseCatalog, PirError, PirMetrics, PirResult, QueryResult, ScriptHash, UtxoEntry,
 };
 use std::sync::Arc;
 
-const REQ_ORAM_LOOKUP: u8 = 0x60;
 const REQ_ORAM_LOOKUP_V2: u8 = 0x61;
-const RESP_ORAM_LOOKUP: u8 = 0x60;
 const RESP_ORAM_LOOKUP_V2: u8 = 0x61;
 const MAX_ORAM_LOOKUP_SCRIPTHASHES: usize = 256;
 const ORAM_LOOKUP_PADDED_MARKER: u16 = u16::MAX;
@@ -51,39 +48,13 @@ impl OramLookupSlot {
 
     pub const fn empty() -> Self {
         Self {
-            script_hash: [0u8; SCRIPT_HASH_SIZE],
+            script_hash: [0u8; SCRIPT_HASH_V3_SIZE],
             present: false,
         }
     }
 }
 
-/// One typed dual-schema request slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OramKeySlot {
-    pub script_key: ScriptKey,
-    pub present: bool,
-}
-
-impl OramKeySlot {
-    pub const fn present(script_key: ScriptKey) -> Self {
-        Self {
-            script_key,
-            present: true,
-        }
-    }
-
-    pub const fn empty(schema: DbSchema) -> Self {
-        Self {
-            script_key: match schema {
-                DbSchema::V2 => ScriptKey::Hash160([0; 20]),
-                DbSchema::V3 => ScriptKey::Sha256([0; 32]),
-            },
-            present: false,
-        }
-    }
-}
-
-/// One decoded item from `RESP_ORAM_LOOKUP`.
+/// One decoded item from `RESP_ORAM_LOOKUP_V2`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OramLookupItem {
     pub found: bool,
@@ -189,10 +160,7 @@ impl OramClient {
         Ok(catalog)
     }
 
-    /// Fetch and verify the V2 attested-builder proof bundle for `db_id`.
-    ///
-    /// Direct ORAM is bound to the native V2 layout and must not silently
-    /// consume the legacy V1 proof slot used by DPF/Harmony clients.
+    /// Fetch and verify the attested-builder proof bundle for `db_id`.
     pub async fn verify_database_proof(
         &mut self,
         db_id: u8,
@@ -412,17 +380,10 @@ impl OramClient {
         script_hashes: &[ScriptHash],
         db_id: u8,
     ) -> PirResult<OramLookupResult> {
-        self.require_hash160_database(db_id)?;
         let request = encode_oram_lookup_request(db_id, script_hashes)?;
         let response = self.conn_mut()?.roundtrip(&request).await?;
         let result = decode_oram_lookup_response(&response)?;
-        if result.db_id != db_id {
-            return Err(PirError::Decode(format!(
-                "ORAM response db_id {} does not match request db_id {}",
-                result.db_id, db_id
-            )));
-        }
-        Ok(result)
+        Self::check_lookup_db_id(result, db_id)
     }
 
     /// Send one raw padded ORAM lookup request and return the decoded padded
@@ -433,44 +394,9 @@ impl OramClient {
         slots: &[OramLookupSlot],
         db_id: u8,
     ) -> PirResult<OramLookupResult> {
-        self.require_hash160_database(db_id)?;
         let request = encode_oram_lookup_slots_request(db_id, slots)?;
         let response = self.conn_mut()?.roundtrip(&request).await?;
         let result = decode_oram_lookup_response(&response)?;
-        if result.db_id != db_id {
-            return Err(PirError::Decode(format!(
-                "ORAM response db_id {} does not match request db_id {}",
-                result.db_id, db_id
-            )));
-        }
-        Ok(result)
-    }
-
-    /// Dual-schema lookup. The catalog selects 0x60 or 0x61; key/schema
-    /// mismatches fail before any request is sent.
-    pub async fn lookup_raw_keys(
-        &mut self,
-        script_keys: &[ScriptKey],
-        db_id: u8,
-    ) -> PirResult<OramLookupResult> {
-        let db_info = self.database_info(db_id)?;
-        validate_script_keys(&db_info, script_keys)?;
-        let request = encode_oram_lookup_keys_request(db_id, script_keys, &db_info)?;
-        let response = self.conn_mut()?.roundtrip(&request).await?;
-        let result = decode_oram_lookup_response_version(&response, db_info.schema)?;
-        Self::check_lookup_db_id(result, db_id)
-    }
-
-    /// Dual-schema padded lookup with explicit dummy slots.
-    pub async fn lookup_raw_key_slots(
-        &mut self,
-        slots: &[OramKeySlot],
-        db_id: u8,
-    ) -> PirResult<OramLookupResult> {
-        let db_info = self.database_info(db_id)?;
-        let request = encode_oram_lookup_key_slots_request(db_id, slots, &db_info)?;
-        let response = self.conn_mut()?.roundtrip(&request).await?;
-        let result = decode_oram_lookup_response_version(&response, db_info.schema)?;
         Self::check_lookup_db_id(result, db_id)
     }
 
@@ -482,65 +408,6 @@ impl OramClient {
             )));
         }
         Ok(result)
-    }
-
-    /// Dual-schema SDK query with catalog-selected opcode.
-    pub async fn query_keys(
-        &mut self,
-        script_keys: &[ScriptKey],
-        db_id: u8,
-    ) -> PirResult<Vec<Option<QueryResult>>> {
-        let started_at = self.fire_query_start(db_id, script_keys.len());
-        let raw = self.lookup_raw_keys(script_keys, db_id).await;
-        let success = raw.is_ok();
-        self.fire_query_end(db_id, script_keys.len(), success, started_at);
-        let raw = raw?;
-        if raw.items.len() != script_keys.len() {
-            return Err(PirError::Decode(format!(
-                "ORAM response item count {} does not match request count {}",
-                raw.items.len(),
-                script_keys.len()
-            )));
-        }
-        let is_delta = self.is_delta_db(db_id);
-        raw.items
-            .into_iter()
-            .map(|item| lookup_item_to_query_result(item, is_delta))
-            .collect()
-    }
-
-    /// Dual-schema padded SDK query.
-    pub async fn query_keys_padded(
-        &mut self,
-        script_keys: &[ScriptKey],
-        padded_slots: usize,
-        db_id: u8,
-    ) -> PirResult<Vec<Option<QueryResult>>> {
-        if script_keys.len() > padded_slots || padded_slots > MAX_ORAM_LOOKUP_SCRIPTHASHES {
-            return Err(PirError::Protocol("invalid ORAM padded slot count".into()));
-        }
-        let schema = self.database_info(db_id)?.schema;
-        let mut slots = Vec::with_capacity(padded_slots);
-        slots.extend(script_keys.iter().copied().map(OramKeySlot::present));
-        slots.resize(padded_slots, OramKeySlot::empty(schema));
-        let started_at = self.fire_query_start(db_id, padded_slots);
-        let raw = self.lookup_raw_key_slots(&slots, db_id).await;
-        let success = raw.is_ok();
-        self.fire_query_end(db_id, padded_slots, success, started_at);
-        let raw = raw?;
-        if raw.items.len() != padded_slots {
-            return Err(PirError::Decode(format!(
-                "ORAM padded response item count {} does not match padded slot count {}",
-                raw.items.len(),
-                padded_slots
-            )));
-        }
-        let is_delta = self.is_delta_db(db_id);
-        raw.items
-            .into_iter()
-            .take(script_keys.len())
-            .map(|item| lookup_item_to_query_result(item, is_delta))
-            .collect()
     }
 
     /// Query a database and decode found results into SDK `QueryResult`s.
@@ -605,28 +472,6 @@ impl OramClient {
             .collect()
     }
 
-    /// The HASH160 lookup entry points predate DB V3 and need no catalog.
-    /// When the cached catalog lists `db_id` as a DB V3 database, they refuse
-    /// before anything is sent: its keys are 32-byte SHA-256 hashes.
-    fn require_hash160_database(&self, db_id: u8) -> PirResult<()> {
-        match self.catalog.as_ref().and_then(|catalog| catalog.get(db_id)) {
-            Some(db) if db.schema != DbSchema::V2 => Err(PirError::InvalidScriptHash(format!(
-                "DB {db_id} uses schema {}; query it with 32-byte SHA-256 script keys",
-                db.schema_version()
-            ))),
-            _ => Ok(()),
-        }
-    }
-
-    fn database_info(&self, db_id: u8) -> PirResult<DatabaseInfo> {
-        self.catalog
-            .as_ref()
-            .ok_or_else(|| PirError::InvalidState("no catalog".into()))?
-            .get(db_id)
-            .cloned()
-            .ok_or(PirError::DatabaseNotFound(db_id))
-    }
-
     /// Whether the cached catalog lists `db_id` as a delta database. With no
     /// catalog the results are decoded as UTXO lists.
     fn is_delta_db(&self, db_id: u8) -> bool {
@@ -677,61 +522,6 @@ impl OramClient {
     }
 }
 
-fn encode_oram_lookup_keys_request(
-    db_id: u8,
-    script_keys: &[ScriptKey],
-    db_info: &DatabaseInfo,
-) -> PirResult<Vec<u8>> {
-    validate_script_keys(db_info, script_keys)?;
-    if script_keys.len() > MAX_ORAM_LOOKUP_SCRIPTHASHES {
-        return Err(PirError::Protocol("ORAM lookup batch is too large".into()));
-    }
-    let mut payload = Vec::with_capacity(3 + script_keys.len() * db_info.script_hash_len());
-    payload.push(db_id);
-    payload.extend_from_slice(&(script_keys.len() as u16).to_le_bytes());
-    for key in script_keys {
-        payload.extend_from_slice(key.as_bytes());
-    }
-    let opcode = if db_info.schema == DbSchema::V3 {
-        REQ_ORAM_LOOKUP_V2
-    } else {
-        REQ_ORAM_LOOKUP
-    };
-    Ok(encode_request(opcode, &payload))
-}
-
-fn encode_oram_lookup_key_slots_request(
-    db_id: u8,
-    slots: &[OramKeySlot],
-    db_info: &DatabaseInfo,
-) -> PirResult<Vec<u8>> {
-    if slots.len() > MAX_ORAM_LOOKUP_SCRIPTHASHES {
-        return Err(PirError::Protocol("ORAM lookup batch is too large".into()));
-    }
-    let keys: Vec<ScriptKey> = slots.iter().map(|slot| slot.script_key).collect();
-    validate_script_keys(db_info, &keys)?;
-    if slots.iter().all(|slot| slot.present) {
-        return encode_oram_lookup_keys_request(db_id, &keys, db_info);
-    }
-    let key_len = db_info.script_hash_len();
-    let mut payload = Vec::with_capacity(5 + slots.len() * (1 + key_len));
-    payload.push(db_id);
-    payload.extend_from_slice(&ORAM_LOOKUP_PADDED_MARKER.to_le_bytes());
-    payload.extend_from_slice(&(slots.len() as u16).to_le_bytes());
-    for slot in slots {
-        payload.push(u8::from(slot.present));
-    }
-    for slot in slots {
-        payload.extend_from_slice(slot.script_key.as_bytes());
-    }
-    let opcode = if db_info.schema == DbSchema::V3 {
-        REQ_ORAM_LOOKUP_V2
-    } else {
-        REQ_ORAM_LOOKUP
-    };
-    Ok(encode_request(opcode, &payload))
-}
-
 fn encode_oram_lookup_request(db_id: u8, script_hashes: &[ScriptHash]) -> PirResult<Vec<u8>> {
     if script_hashes.len() > MAX_ORAM_LOOKUP_SCRIPTHASHES {
         return Err(PirError::Protocol(format!(
@@ -740,13 +530,13 @@ fn encode_oram_lookup_request(db_id: u8, script_hashes: &[ScriptHash]) -> PirRes
             MAX_ORAM_LOOKUP_SCRIPTHASHES
         )));
     }
-    let mut payload = Vec::with_capacity(3 + script_hashes.len() * SCRIPT_HASH_SIZE);
+    let mut payload = Vec::with_capacity(3 + script_hashes.len() * SCRIPT_HASH_V3_SIZE);
     payload.push(db_id);
     payload.extend_from_slice(&(script_hashes.len() as u16).to_le_bytes());
     for sh in script_hashes {
         payload.extend_from_slice(sh);
     }
-    Ok(encode_request(REQ_ORAM_LOOKUP, &payload))
+    Ok(encode_request(REQ_ORAM_LOOKUP_V2, &payload))
 }
 
 fn encode_oram_lookup_slots_request(db_id: u8, slots: &[OramLookupSlot]) -> PirResult<Vec<u8>> {
@@ -765,7 +555,7 @@ fn encode_oram_lookup_slots_request(db_id: u8, slots: &[OramLookupSlot]) -> PirR
         return encode_oram_lookup_request(db_id, &script_hashes);
     }
 
-    let mut payload = Vec::with_capacity(5 + slots.len() * (1 + SCRIPT_HASH_SIZE));
+    let mut payload = Vec::with_capacity(5 + slots.len() * (1 + SCRIPT_HASH_V3_SIZE));
     payload.push(db_id);
     payload.extend_from_slice(&ORAM_LOOKUP_PADDED_MARKER.to_le_bytes());
     payload.extend_from_slice(&(slots.len() as u16).to_le_bytes());
@@ -775,7 +565,7 @@ fn encode_oram_lookup_slots_request(db_id: u8, slots: &[OramLookupSlot]) -> PirR
     for slot in slots {
         payload.extend_from_slice(&slot.script_hash);
     }
-    Ok(encode_request(REQ_ORAM_LOOKUP, &payload))
+    Ok(encode_request(REQ_ORAM_LOOKUP_V2, &payload))
 }
 
 fn padded_lookup_slots(
@@ -802,22 +592,10 @@ fn padded_lookup_slots(
 }
 
 fn decode_oram_lookup_response(response: &[u8]) -> PirResult<OramLookupResult> {
-    decode_oram_lookup_response_version(response, DbSchema::V2)
-}
-
-fn decode_oram_lookup_response_version(
-    response: &[u8],
-    schema: DbSchema,
-) -> PirResult<OramLookupResult> {
     if response.is_empty() {
         return Err(PirError::Protocol("empty ORAM lookup response".into()));
     }
-    let expected = if schema == DbSchema::V3 {
-        RESP_ORAM_LOOKUP_V2
-    } else {
-        RESP_ORAM_LOOKUP
-    };
-    if response[0] == expected {
+    if response[0] == RESP_ORAM_LOOKUP_V2 {
         return decode_oram_lookup_result(&response[1..]);
     }
     if response[0] == RESP_ERROR {
@@ -829,11 +607,7 @@ fn decode_oram_lookup_response_version(
         });
     }
     Err(PirError::UnexpectedResponse {
-        expected: if schema == DbSchema::V3 {
-            "RESP_ORAM_LOOKUP_V2 (0x61)"
-        } else {
-            "RESP_ORAM_LOOKUP (0x60)"
-        },
+        expected: "RESP_ORAM_LOOKUP_V2 (0x61)",
         actual: format!("0x{:02x}", response[0]),
     })
 }

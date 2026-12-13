@@ -81,15 +81,13 @@ pub async fn admit_dpf_live(
     Ok(())
 }
 
-/// The database the live tests query: the first DB V3 database of the
-/// catalog (32-byte SHA-256 script keys).
+/// The database the live tests query: the best full snapshot of the
+/// catalog.
 #[allow(dead_code)]
 pub fn main_db(catalog: &pir_sdk::DatabaseCatalog) -> PirResult<&pir_sdk::DatabaseInfo> {
     catalog
-        .databases
-        .iter()
-        .find(|db| db.schema == pir_sdk::DbSchema::V3)
-        .ok_or_else(|| PirError::NoSyncPath("the catalog lists no DB V3 database".into()))
+        .best_full_snapshot()
+        .ok_or_else(|| PirError::NoSyncPath("the catalog lists no full snapshot".into()))
 }
 
 /// `HintProgress` sink for test-side pre-fetch calls.

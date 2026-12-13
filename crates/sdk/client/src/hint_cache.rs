@@ -51,9 +51,17 @@ use std::path::PathBuf;
 /// (e.g. widening `group_id` to `u16`) bumps this to `PSH2`.
 pub const MAGIC: [u8; 4] = *b"PSH1";
 
-/// Blob layout version inside the `PSH1` family.
-pub const FORMAT_VERSION: u16 = 1;
-const FORMAT_VERSION_V3: u16 = 2;
+/// Blob layout version inside the `PSH1` family: the header ends with the
+/// [`SCHEMA_RECORD`].
+pub const FORMAT_VERSION: u16 = 2;
+
+/// The database schema record `[schema version, script hash bytes, tag
+/// bytes]`. It closes both the fingerprint preimage and the blob header.
+const SCHEMA_RECORD: [u8; 3] = [
+    pir_sdk::DB_SCHEMA_VERSION,
+    pir_core::params::SCRIPT_HASH_V3_SIZE as u8,
+    pir_core::params::TAG_V3_SIZE as u8,
+];
 
 /// Schema description hashed into each cache blob.
 ///
@@ -97,13 +105,12 @@ pub struct CacheKey {
     pub tag_seed: u64,
     pub index_k: u8,
     pub chunk_k: u8,
-    /// Cuckoo master seeds (chain-derived for v2 DBs). Folded into the
+    /// Cuckoo master seeds (chain-derived). Folded into the
     /// fingerprint so a database rebuilt at a *different chain anchor*
     /// invalidates a stale hint cache even if `height` is unchanged
     /// (e.g. a reorg producing a different block hash at the same height).
     pub index_master_seed: u64,
     pub chunk_master_seed: u64,
-    pub schema_version: u8,
 }
 
 impl CacheKey {
@@ -127,7 +134,6 @@ impl CacheKey {
             chunk_k: db_info.chunk_k,
             index_master_seed: db_info.index_master_seed,
             chunk_master_seed: db_info.chunk_master_seed,
-            schema_version: db_info.schema_version(),
         }
     }
 
@@ -154,7 +160,6 @@ impl CacheKey {
             chunk_k: db_info.chunk_k,
             index_master_seed: db_info.index_master_seed,
             chunk_master_seed: db_info.chunk_master_seed,
-            schema_version: db_info.schema_version(),
         }
     }
 
@@ -184,9 +189,7 @@ impl CacheKey {
         buf.push(self.chunk_k);
         buf.extend_from_slice(&self.index_master_seed.to_le_bytes());
         buf.extend_from_slice(&self.chunk_master_seed.to_le_bytes());
-        if self.schema_version >= 3 {
-            buf.extend_from_slice(&[self.schema_version, 32, 8]);
-        }
+        buf.extend_from_slice(&SCHEMA_RECORD);
         let full = pir_core::merkle::sha256(&buf);
         let mut out = [0u8; 16];
         out.copy_from_slice(&full[..16]);
@@ -261,12 +264,7 @@ pub fn encode_hints(key: &CacheKey, bundle: &HintBundle) -> Vec<u8> {
 
     // Header.
     buf.extend_from_slice(&MAGIC);
-    let format_version = if key.schema_version >= 3 {
-        FORMAT_VERSION_V3
-    } else {
-        FORMAT_VERSION
-    };
-    buf.extend_from_slice(&format_version.to_le_bytes());
+    buf.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     buf.extend_from_slice(&schema_hash);
     buf.extend_from_slice(&fp);
     buf.push(key.prp_backend);
@@ -279,9 +277,7 @@ pub fn encode_hints(key: &CacheKey, bundle: &HintBundle) -> Vec<u8> {
     buf.push(key.chunk_k);
     buf.extend_from_slice(&key.index_master_seed.to_le_bytes());
     buf.extend_from_slice(&key.chunk_master_seed.to_le_bytes());
-    if key.schema_version >= 3 {
-        buf.extend_from_slice(&[key.schema_version, 32, 8]);
-    }
+    buf.extend_from_slice(&SCHEMA_RECORD);
 
     // Main INDEX groups, sorted by group_id for deterministic output.
     let mut idx_ids: Vec<u8> = bundle.main_index.keys().copied().collect();
@@ -360,15 +356,13 @@ pub fn decode_hints(
     data: &[u8],
     expected_fingerprint: Option<&[u8; 16]>,
 ) -> PirResult<DecodedHints> {
-    // Minimum header: magic(4) + ver(2) + sha(32) + fp(16) +
-    //   backend(1) + db_id(1) + height(4) + index_bins(4) + chunk_bins(4) +
-    //   tag_seed(8) + index_k(1) + chunk_k(1) + num_main_index(4) +
-    //   num_main_chunk(4) + has_sibling(1) = 87 bytes.
-    // ...prefix... + index_k(1) + chunk_k(1) + index_master_seed(8)
-    // + chunk_master_seed(8) + main-index-count(4) + main-chunk-count(4)
-    // + has_sibling(1).
+    // Minimum blob: magic(4) + ver(2) + sha(32) + fp(16) + backend(1) +
+    // db_id(1) + height(4) + index_bins(4) + chunk_bins(4) + tag_seed(8) +
+    // index_k(1) + chunk_k(1) + index_master_seed(8) + chunk_master_seed(8) +
+    // schema record(3) + main-index-count(4) + main-chunk-count(4) +
+    // has_sibling(1).
     const MIN_HEADER_BYTES: usize =
-        4 + 2 + 32 + 16 + 1 + 1 + 4 + 4 + 4 + 8 + 1 + 1 + 8 + 8 + 4 + 4 + 1;
+        4 + 2 + 32 + 16 + 1 + 1 + 4 + 4 + 4 + 8 + 1 + 1 + 8 + 8 + 3 + 4 + 4 + 1;
     if data.len() < MIN_HEADER_BYTES {
         return Err(PirError::Decode(format!(
             "hint cache: buffer too short ({} < {})",
@@ -390,7 +384,7 @@ pub fn decode_hints(
 
     let fmt_ver = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap());
     pos += 2;
-    if !matches!(fmt_ver, FORMAT_VERSION | FORMAT_VERSION_V3) {
+    if fmt_ver != FORMAT_VERSION {
         return Err(PirError::Decode(format!(
             "hint cache: unsupported format version {fmt_ver}"
         )));
@@ -438,17 +432,12 @@ pub fn decode_hints(
     pos += 8;
     let chunk_master_seed = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
     pos += 8;
-    let schema_version = if fmt_ver == FORMAT_VERSION {
-        2
-    } else {
-        if pos + 3 > data.len() || data[pos..pos + 3] != [3, 32, 8] {
-            return Err(PirError::Decode(
-                "hint cache: invalid V3 schema extension".into(),
-            ));
-        }
-        pos += 3;
-        3
-    };
+    if data[pos..pos + 3] != SCHEMA_RECORD {
+        return Err(PirError::Decode(
+            "hint cache: unsupported database schema record".into(),
+        ));
+    }
+    pos += 3;
 
     // The master key is not on disk (security); callers re-attach.
     let key = CacheKey {
@@ -464,7 +453,6 @@ pub fn decode_hints(
         chunk_k,
         index_master_seed,
         chunk_master_seed,
-        schema_version,
     };
 
     // Per-group records: 1 byte id + 4 byte len + bytes (sibling records

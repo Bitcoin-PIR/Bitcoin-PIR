@@ -29,7 +29,7 @@ fn found(raw: Vec<u8>) -> OramLookupItem {
     }
 }
 
-pub(super) fn catalog(kind: DatabaseKind) -> DatabaseCatalog {
+fn catalog(kind: DatabaseKind) -> DatabaseCatalog {
     DatabaseCatalog {
         databases: vec![DatabaseInfo {
             db_id: 1,
@@ -48,7 +48,6 @@ pub(super) fn catalog(kind: DatabaseKind) -> DatabaseCatalog {
             chunk_master_seed: 2,
             anchor_kind: 0,
             anchor_bytes: Vec::new(),
-            schema: pir_sdk::DbSchema::V2,
         }],
     }
 }
@@ -76,7 +75,7 @@ async fn delta_results_keep_raw_bytes_without_decoding() {
         Some(catalog(DatabaseKind::Delta { base_height: 100 })),
     );
     let results = client
-        .query_batch(&[[9u8; SCRIPT_HASH_SIZE]], 1)
+        .query_batch(&[[9u8; SCRIPT_HASH_V3_SIZE]], 1)
         .await
         .unwrap();
     let qr = results[0].as_ref().unwrap();
@@ -91,7 +90,7 @@ async fn delta_results_keep_raw_bytes_without_decoding() {
         Some(catalog(DatabaseKind::Delta { base_height: 100 })),
     );
     let results = client
-        .query_batch_padded(&[[9u8; SCRIPT_HASH_SIZE]], 3, 1)
+        .query_batch_padded(&[[9u8; SCRIPT_HASH_V3_SIZE]], 3, 1)
         .await
         .unwrap();
     assert_eq!(
@@ -112,7 +111,7 @@ async fn full_results_are_still_decoded() {
         Some(catalog(DatabaseKind::Full)),
     );
     let results = client
-        .query_batch(&[[9u8; SCRIPT_HASH_SIZE]], 1)
+        .query_batch(&[[9u8; SCRIPT_HASH_V3_SIZE]], 1)
         .await
         .unwrap();
     assert_eq!(results[0].as_ref().unwrap().entries[0].amount_sats, 50_000);
@@ -120,7 +119,7 @@ async fn full_results_are_still_decoded() {
     // With no catalog the kind is unknown; results are decoded as before.
     let mut client = connected(encode_test_response(1, &[found(two_spent_record())]), None);
     assert!(client
-        .query_batch(&[[9u8; SCRIPT_HASH_SIZE]], 1)
+        .query_batch(&[[9u8; SCRIPT_HASH_V3_SIZE]], 1)
         .await
         .is_err());
 }

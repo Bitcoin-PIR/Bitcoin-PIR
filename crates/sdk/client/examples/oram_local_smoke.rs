@@ -3,18 +3,17 @@
 //! Usage:
 //!   cargo run -p pir-sdk-client --example oram_local_smoke -- \
 //!     --server ws://127.0.0.1:18091 \
-//!     4242424242424242424242424242424242424242
+//!     4242424242424242424242424242424242424242424242424242424242424242
 //!
-//! A script key is 40 hex characters (HASH160, a DB V2 database) or 64 (SHA-256,
-//! a DB V3 one). Without a key the lookup is for an absent key of the
-//! database's own schema.
+//! A script key is 64 hex characters: SHA-256 of the scriptPubKey. Without a
+//! key the lookup is for one absent key.
 
-use pir_sdk_client::{DbSchema, OramClient, PirError, ScriptKey};
+use pir_sdk_client::{OramClient, PirError, ScriptHash};
 
 struct Args {
     server: String,
     db_id: u8,
-    script_keys: Vec<ScriptKey>,
+    script_keys: Vec<ScriptHash>,
     expect_cleartext_reject: bool,
     padded_slots: Option<usize>,
 }
@@ -76,19 +75,15 @@ fn parse_args() -> Result<Args, String> {
     })
 }
 
-fn parse_script_key(value: &str) -> Result<ScriptKey, String> {
+fn parse_script_key(value: &str) -> Result<ScriptHash, String> {
     let bytes = hex::decode(value).map_err(|e| format!("invalid script key hex `{value}`: {e}"))?;
-    if let Ok(hash) = <[u8; 20]>::try_from(bytes.as_slice()) {
-        return Ok(ScriptKey::Hash160(hash));
-    }
-    <[u8; 32]>::try_from(bytes.as_slice())
-        .map(ScriptKey::Sha256)
-        .map_err(|_| {
-            format!(
-                "script key `{value}` decoded to {} bytes, expected 20 or 32",
-                bytes.len()
-            )
-        })
+    ScriptHash::try_from(bytes.as_slice()).map_err(|_| {
+        format!(
+            "script key `{value}` is {} bytes; a script key is the 32-byte SHA-256 of the \
+             scriptPubKey (64 hex characters)",
+            bytes.len()
+        )
+    })
 }
 
 #[tokio::main]
@@ -119,19 +114,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             db.db_id, db.name, db.height, db.index_bins, db.chunk_bins, db.index_k, db.chunk_k
         );
     }
+    if catalog.get(db_id).is_none() {
+        return Err(format!("db_id {db_id} is not in the catalog").into());
+    }
     if script_keys.is_empty() {
-        let schema = catalog
-            .get(db_id)
-            .ok_or_else(|| format!("db_id {db_id} is not in the catalog"))?
-            .schema;
-        script_keys.push(match schema {
-            DbSchema::V2 => ScriptKey::Hash160([0x42; 20]),
-            DbSchema::V3 => ScriptKey::Sha256([0x42; 32]),
-        });
+        script_keys.push([0x42; 32]);
     }
 
     if expect_cleartext_reject {
-        match client.lookup_raw_keys(&script_keys, db_id).await {
+        match client.lookup_raw(&script_keys, db_id).await {
             Err(PirError::ServerError(msg)) if msg.contains("encrypted channel") => {
                 println!("cleartext_reject=ok");
                 client.disconnect().await?;
@@ -170,16 +161,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let results = if let Some(padded_slots) = padded_slots {
         client
-            .query_keys_padded(&script_keys, padded_slots, db_id)
+            .query_batch_padded(&script_keys, padded_slots, db_id)
             .await?
     } else {
-        client.query_keys(&script_keys, db_id).await?
+        client.query_batch(&script_keys, db_id).await?
     };
     for (i, (script_key, result)) in script_keys.iter().zip(results.iter()).enumerate() {
-        println!(
-            "result[{i}].script_hash={}",
-            hex::encode(script_key.as_bytes())
-        );
+        println!("result[{i}].script_hash={}", hex::encode(script_key));
         match result {
             None => println!("result[{i}].found=false"),
             Some(qr) => {

@@ -3,18 +3,15 @@
 use crate::protocol::{encode_request, request_catalog, RESP_ERROR};
 use crate::transport::PirTransport;
 use pir_db_attest::{
-    build_kind_label, display_hash_hex, hex32, BuildKind, BuildParamsV2, BuildParamsV3,
+    build_kind_label, display_hash_hex, hex32, BuildKind, BuildParamsV3,
     ChainAnchor as AttestedChainAnchor, OnionQueryLayoutV2, ProofBundle, ProofDirectory,
-    EVIDENCE_VERSION_V1, EVIDENCE_VERSION_V2, EVIDENCE_VERSION_V3,
+    EVIDENCE_VERSION_V3,
 };
-use pir_sdk::{DatabaseCatalog, DatabaseInfo, DatabaseKind, DbSchema, PirError, PirResult};
+use pir_sdk::{DatabaseCatalog, DatabaseInfo, DatabaseKind, PirError, PirResult};
 use sha2::{Digest, Sha256};
 
-pub const REQ_GET_DB_PROOF: u8 = 0x0a;
-pub const RESP_DB_PROOF: u8 = 0x0a;
 pub const REQ_GET_DB_PROOF_V2: u8 = 0x0c;
 pub const RESP_DB_PROOF_V2: u8 = 0x0c;
-pub const DATABASE_PROOF_BUNDLE_VERSION: u16 = 1;
 pub const DATABASE_PROOF_BUNDLE_VERSION_V2: u16 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,15 +103,6 @@ impl VerifiedDatabaseRoots {
     }
 }
 
-pub async fn fetch_database_proof(
-    transport: &mut dyn PirTransport,
-    db_id: u8,
-) -> PirResult<DatabaseProofBundle> {
-    let request = encode_request(REQ_GET_DB_PROOF, &[db_id]);
-    let response = transport.roundtrip(&request).await?;
-    decode_database_proof_response(&response)
-}
-
 pub async fn fetch_database_proof_v2(
     transport: &mut dyn PirTransport,
     db_id: u8,
@@ -124,35 +112,17 @@ pub async fn fetch_database_proof_v2(
     decode_database_proof_v2_response(&response)
 }
 
-/// Fetch a database's proof with the v2 request, and with the v1 request where
-/// the server answers the v2 one with an error: a database served from a v1
-/// proof directory has no v2 proof. For tools that inspect a server of either
-/// generation; the query clients ask for the version they require.
-pub async fn fetch_database_proof_any(
-    transport: &mut dyn PirTransport,
-    db_id: u8,
-) -> PirResult<DatabaseProofBundle> {
-    let v2_error = match fetch_database_proof_v2(transport, db_id).await {
-        Err(PirError::ServerError(message)) => message,
-        other => return other,
-    };
-    fetch_database_proof(transport, db_id)
-        .await
-        .map_err(|error| match error {
-            PirError::ServerError(v1_error) => PirError::ServerError(format!(
-                "v2 proof request: {v2_error}; v1 proof request: {v1_error}"
-            )),
-            other => other,
-        })
-}
-
 pub async fn fetch_database_catalog(
     transport: &mut dyn PirTransport,
 ) -> PirResult<DatabaseCatalog> {
     request_catalog(transport, &mut Vec::new()).await
 }
 
-pub fn verify_database_proof(
+/// Verify a proof bundle against the catalog entry it is for and `policy`.
+///
+/// The bundle must carry BuildEvidence version 3; evidence of another
+/// version is rejected.
+pub fn verify_database_proof_v2(
     db_info: &DatabaseInfo,
     bundle: &DatabaseProofBundle,
     policy: &DatabaseProofPolicy,
@@ -173,20 +143,6 @@ pub fn verify_database_proof(
     Ok(roots)
 }
 
-pub fn verify_database_proof_v2(
-    db_info: &DatabaseInfo,
-    bundle: &DatabaseProofBundle,
-    policy: &DatabaseProofPolicy,
-) -> PirResult<VerifiedDatabaseRoots> {
-    let roots = verify_database_proof(db_info, bundle, policy)?;
-    if roots.onion_layout_v2.is_none() {
-        return Err(PirError::VerificationFailed(
-            "database proof v2 required".into(),
-        ));
-    }
-    Ok(roots)
-}
-
 pub fn verify_database_proof_v2_response(
     db_info: &DatabaseInfo,
     response_payload: &[u8],
@@ -196,43 +152,20 @@ pub fn verify_database_proof_v2_response(
     verify_database_proof_v2(db_info, &bundle, policy)
 }
 
-pub fn decode_database_proof_response(data: &[u8]) -> PirResult<DatabaseProofBundle> {
-    decode_database_proof_response_for(
-        data,
-        RESP_DB_PROOF,
-        DATABASE_PROOF_BUNDLE_VERSION,
-        "RESP_DB_PROOF (0x0a)",
-    )
-}
-
 pub fn decode_database_proof_v2_response(data: &[u8]) -> PirResult<DatabaseProofBundle> {
-    decode_database_proof_response_for(
-        data,
-        RESP_DB_PROOF_V2,
-        DATABASE_PROOF_BUNDLE_VERSION_V2,
-        "RESP_DB_PROOF_V2 (0x0c)",
-    )
-}
-
-fn decode_database_proof_response_for(
-    data: &[u8],
-    expected_opcode: u8,
-    expected_version: u16,
-    expected_label: &'static str,
-) -> PirResult<DatabaseProofBundle> {
     if data.is_empty() {
         return Err(PirError::Decode("db proof response empty".into()));
     }
     if data[0] == RESP_ERROR {
         return Err(PirError::ServerError(decode_error_message(data)));
     }
-    if data[0] != expected_opcode {
+    if data[0] != RESP_DB_PROOF_V2 {
         return Err(PirError::UnexpectedResponse {
-            expected: expected_label,
+            expected: "RESP_DB_PROOF_V2 (0x0c)",
             actual: format!("0x{:02x}", data[0]),
         });
     }
-    decode_database_proof_bundle(&data[1..], expected_version)
+    decode_database_proof_bundle(&data[1..])
 }
 
 fn verify_against_catalog_and_policy(
@@ -276,66 +209,31 @@ fn verify_against_catalog_and_policy(
     if let Some(expected) = policy.expected_params_hash {
         expect_arr("params_hash", &expected, &evidence.params_hash)?;
     }
-    let onion_layout_v2 = match evidence.version {
-        EVIDENCE_VERSION_V1 => {
-            if db_info.schema != DbSchema::V2 {
-                return Err(PirError::VerificationFailed(
-                    "V1 evidence cannot prove a V3 database".into(),
-                ));
-            }
-            None
-        }
-        EVIDENCE_VERSION_V2 | EVIDENCE_VERSION_V3 => {
-            let layout = evidence.onion_layout_v2.ok_or_else(|| {
-                PirError::VerificationFailed("typed evidence missing Onion layout".into())
-            })?;
-            layout
-                .validate()
-                .map_err(|e| PirError::VerificationFailed(format!("invalid Onion layout: {e}")))?;
-            if evidence.version == EVIDENCE_VERSION_V2 {
-                if db_info.schema != DbSchema::V2 {
-                    return Err(PirError::VerificationFailed(
-                        "V2 evidence cannot prove a V3 database".into(),
-                    ));
-                }
-                let params = BuildParamsV2 {
-                    index_bins_per_table: evidence.index_bins_per_table,
-                    chunk_bins_per_table: evidence.chunk_bins_per_table,
-                    onion: layout,
-                };
-                expect_arr(
-                    "params_hash_v2",
-                    &params.params_hash(),
-                    &evidence.params_hash,
-                )?;
-            } else {
-                if db_info.schema != DbSchema::V3 {
-                    return Err(PirError::VerificationFailed(
-                        "V3 evidence cannot prove a V2 database".into(),
-                    ));
-                }
-                let params = BuildParamsV3::current(
-                    evidence.index_bins_per_table,
-                    evidence.chunk_bins_per_table,
-                    layout,
-                );
-                params.validate().map_err(|e| {
-                    PirError::VerificationFailed(format!("invalid V3 build params: {e}"))
-                })?;
-                expect_arr(
-                    "params_hash_v3",
-                    &params.params_hash(),
-                    &evidence.params_hash,
-                )?;
-            }
-            Some(layout)
-        }
-        version => {
-            return Err(PirError::VerificationFailed(format!(
-                "unsupported evidence version {version}"
-            )));
-        }
-    };
+    if evidence.version != EVIDENCE_VERSION_V3 {
+        return Err(PirError::VerificationFailed(format!(
+            "unsupported build evidence version {}: only version {EVIDENCE_VERSION_V3} is accepted",
+            evidence.version
+        )));
+    }
+    let layout = evidence.onion_layout_v2.ok_or_else(|| {
+        PirError::VerificationFailed("build evidence is missing the Onion layout".into())
+    })?;
+    layout
+        .validate()
+        .map_err(|e| PirError::VerificationFailed(format!("invalid Onion layout: {e}")))?;
+    let params = BuildParamsV3::current(
+        evidence.index_bins_per_table,
+        evidence.chunk_bins_per_table,
+        layout,
+    );
+    params
+        .validate()
+        .map_err(|e| PirError::VerificationFailed(format!("invalid V3 build params: {e}")))?;
+    expect_arr(
+        "params_hash_v3",
+        &params.params_hash(),
+        &evidence.params_hash,
+    )?;
     if !policy.allowed_builder_binary_sha256.is_empty()
         && !policy
             .allowed_builder_binary_sha256
@@ -367,7 +265,7 @@ fn verify_against_catalog_and_policy(
 
     Ok(VerifiedDatabaseRoots {
         db_id: db_info.db_id,
-        // Filled from the exact verified bundle by `verify_database_proof`.
+        // Filled from the exact verified bundle by `verify_database_proof_v2`.
         manifest_root: [0; 32],
         build_kind: evidence.build_kind,
         from_height: evidence.from_anchor.height,
@@ -378,7 +276,7 @@ fn verify_against_catalog_and_policy(
         bucket_super_root: evidence.bucket_super_root,
         onion_super_root: evidence.onion_super_root,
         onion_entry_size: evidence.onion_entry_size,
-        onion_layout_v2,
+        onion_layout_v2: Some(layout),
         params_hash: evidence.params_hash,
         network_magic: evidence.network_magic,
         builder_binary_sha256: evidence.builder_binary_sha256,
@@ -386,15 +284,12 @@ fn verify_against_catalog_and_policy(
     })
 }
 
-fn decode_database_proof_bundle(
-    data: &[u8],
-    expected_version: u16,
-) -> PirResult<DatabaseProofBundle> {
+fn decode_database_proof_bundle(data: &[u8]) -> PirResult<DatabaseProofBundle> {
     if data.len() < 3 {
         return Err(PirError::Decode("db proof bundle too short".into()));
     }
     let version = u16::from_le_bytes(data[0..2].try_into().unwrap());
-    if version != expected_version {
+    if version != DATABASE_PROOF_BUNDLE_VERSION_V2 {
         return Err(PirError::Decode(format!(
             "unsupported db proof bundle version: {}",
             version
@@ -532,25 +427,14 @@ fn verify_catalog_query_parameters(db_info: &DatabaseInfo) -> PirResult<()> {
         db_info.dpf_n_chunk as usize,
     )?;
 
-    // DB V3 seeds live in their own domain (`seed/v2`); the two are never
-    // interchangeable, so the catalog schema selects the derivation.
-    let v3 = db_info.schema == DbSchema::V3;
     let (expected_tag_seed, expected_index_seed, expected_chunk_seed) = match db_info.chain_anchor()
     {
         Some(HeaderAnchor::Snapshot(anchor)) => {
-            let seeds = if v3 {
-                SnapshotSeeds::derive_v3(&anchor)
-            } else {
-                SnapshotSeeds::derive(&anchor)
-            };
+            let seeds = SnapshotSeeds::derive_v3(&anchor);
             (seeds.index_tag, seeds.index_master, seeds.chunk_master)
         }
         Some(HeaderAnchor::Delta(anchor)) => {
-            let seeds = if v3 {
-                DeltaSeeds::derive_v3(&anchor)
-            } else {
-                DeltaSeeds::derive(&anchor)
-            };
+            let seeds = DeltaSeeds::derive_v3(&anchor);
             (seeds.index_tag, seeds.index_master, seeds.chunk_master)
         }
         None => {

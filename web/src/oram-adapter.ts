@@ -11,7 +11,7 @@
 
 import type { ServerAttestPin } from './attest-pin.js';
 import type { DatabaseProofPin, DatabaseProofStatus } from './db-proof.js';
-import { DB_SCHEMA_VERSION, SCRIPT_KEY_LENGTH } from './constants.js';
+import { SCRIPT_KEY_LENGTH } from './constants.js';
 import { hexToBytes } from './hash.js';
 import { attestedRootBindsManifest } from './oram-source-proof.js';
 import {
@@ -211,8 +211,8 @@ export class OramPirClientAdapter {
       onProgress?.('ORAM', `lookup ${i + 1}/${batches.length} (${batch.length} script hash${batch.length === 1 ? '' : 'es'})`);
       const packed = packScriptHashes(batch);
       const raw = plan
-        ? await client.queryBatchPadded(packed, dbId, plan.paddedSlotCount, DB_SCHEMA_VERSION)
-        : await client.queryBatch(packed, dbId, DB_SCHEMA_VERSION);
+        ? await client.queryBatchPadded(packed, dbId, plan.paddedSlotCount)
+        : await client.queryBatch(packed, dbId);
       raw.forEach((value, j) => {
         const result = oramJsonResultToQueryResult(value);
         if (result) result.scriptHash = batch[j];
