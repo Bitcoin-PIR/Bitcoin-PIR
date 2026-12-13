@@ -3661,6 +3661,8 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 .map(pin => opDatabaseProofs.get(pin.dbId));
             if (statuses.some(status => status && status.state !== 'verified')) {
                 opSetDataIntegrity('no', 'Database proof or trusted tree-top binding failed');
+            } else if (opClient?.isConnected() && opClient.getMerkleRootTrust(opClient.getDbId()) === 'unanchored') {
+                opSetDataIntegrity('no', 'This client pins no proof for the selected database');
             } else if (
                 statuses.length > 0 &&
                 statuses.every(status => status?.state === 'verified') &&
@@ -3768,6 +3770,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             if (newDbId === opClient.getDbId()) return;
             opClient.setDbId(newDbId);
             opRenderSelectedDatabaseProof(newDbId);
+            opUpdateDataIntegritySummary();
             // Refresh the info label for the new selection.
             const catalog = opClient.getCatalog();
             if (catalog) {
@@ -4081,7 +4084,11 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                     const result = results[qi];
                     if (result && !result.isWhale && result.entries.length > 0) found++;
                     const section = renderResult(resultsContainer, spkHex, result);
-                    setResultMerkleState(section, !result || result.merkleVerified ? 'verified' : 'failed');
+                    // Without a pinned proof for this database there is no
+                    // root to verify against: neither a pass nor a failure.
+                    setResultMerkleState(section, opClient.getMerkleRootTrust(opClient.getDbId()) === 'unanchored'
+                        ? 'error'
+                        : !result || result.merkleVerified ? 'verified' : 'failed');
                 }
 
                 opSetProgress(100, `Done! ${found}/${N} addresses found`);

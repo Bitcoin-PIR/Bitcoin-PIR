@@ -88,6 +88,8 @@ export {
 
 export {
   OnionPirWebClient,
+  merkleRootTrust,
+  type MerkleRootTrust,
   type OnionPirClientConfig,
 } from './onionpir_client.js';
 
