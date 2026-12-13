@@ -6,13 +6,13 @@ use crate::{
     AeadPageStore, CircuitDirectChunkReader, CircuitDirectIndexReader, CircuitEvictionSchedule,
     CircuitOram, CircuitOramState, CircuitStoreAuthLayout, CircuitStoreAuthState,
     CircuitStressPattern, DirectChunkPackedBlockReader, DirectIndexPackedBlockReader, DirectLevel,
-    DirectOramDatasetBindingV1, DirectOramDatasetBindingV2, DirectOramEstimate, DirectOramSizing,
-    DirectTableInfo, DirectTableMetadata, EmbeddedTreePageStore, Error, FilePageStore,
-    FrontCachedPageStore, OramParams, PageStore, PathPageStore, Result, RingStressConfig,
-    RingStressReport, TieredMerklePageStore, TieredMerkleRootBuilder, TrustedBlockSource,
-    AEAD_OVERHEAD, DIRECT_CHUNK_RECORD_SIZE, DIRECT_INDEX_DEFAULT_HASH_FNS,
-    DIRECT_INDEX_DEFAULT_LOAD_FACTOR, DIRECT_INDEX_DEFAULT_SEED,
-    DIRECT_INDEX_DEFAULT_SLOTS_PER_BIN, DIRECT_INDEX_INPUT_RECORD_SIZE, DIRECT_SCRIPT_HASH_SIZE,
+    DirectOramDatasetBindingV2, DirectOramEstimate, DirectOramSizing, DirectTableInfo,
+    DirectTableMetadata, EmbeddedTreePageStore, Error, FilePageStore, FrontCachedPageStore,
+    OramParams, PageStore, PathPageStore, Result, RingStressConfig, RingStressReport,
+    TieredMerklePageStore, TieredMerkleRootBuilder, TrustedBlockSource, AEAD_OVERHEAD,
+    DIRECT_CHUNK_RECORD_SIZE, DIRECT_INDEX_DEFAULT_HASH_FNS, DIRECT_INDEX_DEFAULT_LOAD_FACTOR,
+    DIRECT_INDEX_DEFAULT_SEED, DIRECT_INDEX_DEFAULT_SLOTS_PER_BIN,
+    DIRECT_INDEX_INPUT_RECORD_V3_SIZE, DIRECT_SCRIPT_HASH_V3_SIZE,
     EMBEDDED_TREE_AUTH_BYTES_PER_PAGE,
 };
 use clap::{Parser, Subcommand, ValueEnum};
@@ -176,9 +176,6 @@ enum Command {
         /// Expected SHA-256 of utxo_chunks_nodust.bin.
         #[arg(long)]
         expected_chunks_sha256: Option<String>,
-        /// Build DB V3 images with 32-byte script keys and 37-byte INDEX records.
-        #[arg(long)]
-        schema_v3: bool,
         /// Fail closed unless certified DB evidence and expected direct source hashes match.
         #[arg(long)]
         strict_source_binding: bool,
@@ -513,7 +510,6 @@ where
             expected_bhtm_tree_root,
             expected_index_sha256,
             expected_chunks_sha256,
-            schema_v3,
             strict_source_binding,
         } => {
             let evidence_inputs = DirectBuildEvidenceInputs::parse(
@@ -536,7 +532,7 @@ where
                         .into(),
                 ));
             }
-            build_direct_images_with_schema(
+            build_direct_images(
                 &index_file,
                 &chunks_file,
                 &out_dir,
@@ -560,7 +556,6 @@ where
                 index_seed,
                 parse_seed(seed_hex.as_deref(), 0x0a)?,
                 evidence_inputs,
-                schema_v3,
             )?;
         }
         Command::BenchDirect {
@@ -1627,50 +1622,15 @@ fn direct_infos(
     index_load_factor: f64,
     index_seed: u64,
 ) -> Result<[DirectTableInfo; 2]> {
-    direct_infos_with_schema(
-        index_file,
-        chunks_file,
-        index_slots_per_bin,
-        index_hash_fns,
-        index_load_factor,
-        index_seed,
-        false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn direct_infos_with_schema(
-    index_file: &Path,
-    chunks_file: &Path,
-    index_slots_per_bin: usize,
-    index_hash_fns: usize,
-    index_load_factor: f64,
-    index_seed: u64,
-    schema_v3: bool,
-) -> Result<[DirectTableInfo; 2]> {
     Ok([
-        if schema_v3 {
-            DirectTableInfo::from_index_file_v3(
-                index_file,
-                index_slots_per_bin,
-                index_hash_fns,
-                index_load_factor,
-                index_seed,
-            )?
-        } else {
-            DirectTableInfo::from_index_file(
-                index_file,
-                index_slots_per_bin,
-                index_hash_fns,
-                index_load_factor,
-                index_seed,
-            )?
-        },
-        if schema_v3 {
-            DirectTableInfo::from_chunks_file_v3(chunks_file)?
-        } else {
-            DirectTableInfo::from_chunks_file(chunks_file)?
-        },
+        DirectTableInfo::from_index_file_v3(
+            index_file,
+            index_slots_per_bin,
+            index_hash_fns,
+            index_load_factor,
+            index_seed,
+        )?,
+        DirectTableInfo::from_chunks_file_v3(chunks_file)?,
     ])
 }
 
@@ -1939,9 +1899,6 @@ struct CertifiedDbBinding {
     to_muhash: [u8; 32],
     root_bundle_payload_sha256: Option<[u8; 32]>,
     server_db_manifest_sha256: Option<[u8; 32]>,
-    /// Version of the BuildEvidence the binding was read from; `None` for a
-    /// binding read from a root-bundle payload alone.
-    db_evidence_version: Option<u16>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1994,20 +1951,22 @@ struct DirectSourceFileEvidence {
     sha256_bytes: [u8; 32],
 }
 
-fn ctl_script_hash_len_v2() -> u32 {
-    20
-}
+/// `version` of a `[direct_oram]` section: the Direct ORAM source of a
+/// database with 32-byte script keys.
+const DIRECT_ORAM_MANIFEST_VERSION: u32 = 2;
 
 #[derive(Debug, Deserialize)]
 struct ServerDbManifestForDirect {
-    direct_oram: Option<DirectOramManifestSectionV1>,
+    direct_oram: Option<DirectOramManifestSection>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DirectOramManifestSectionV1 {
+struct DirectOramManifestSection {
     version: u32,
-    #[serde(default = "ctl_script_hash_len_v2")]
+    /// Bytes of a script key. A section without it reads as 0 and is
+    /// refused like any other width that is not 32.
+    #[serde(default)]
     script_hash_len: u32,
     index_sha256: String,
     index_bytes: u64,
@@ -2387,7 +2346,7 @@ fn load_direct_dataset_binding(
     sources: &DirectSourceFilesEvidence,
     infos: &[DirectTableInfo; 2],
     certified: Option<&CertifiedDbBinding>,
-) -> Result<Option<DirectOramDatasetBindingV1>> {
+) -> Result<Option<DirectOramDatasetBindingV2>> {
     let Some(manifest_path) = inputs.server_db_manifest.as_deref() else {
         return Ok(None);
     };
@@ -2421,29 +2380,18 @@ fn load_direct_dataset_binding(
     let section = manifest.direct_oram.ok_or_else(|| {
         Error::InvalidInput("server DB manifest has no typed [direct_oram] section".into())
     })?;
-    let v3 = infos[0].script_hash_len == 32;
-    // A DB V3 build has version 3 evidence and no other: inputs of one
-    // schema are not bound through the evidence of the other.
-    if let Some(version) = certified.db_evidence_version {
-        if (version == pir_db_attest::EVIDENCE_VERSION_V3) != v3 {
-            return Err(Error::InvalidInput(format!(
-                "DB build evidence version {version} does not match {}-byte Direct ORAM script keys",
-                infos[0].script_hash_len
-            )));
-        }
-    }
-    if infos[1].script_hash_len != infos[0].script_hash_len
-        || section.script_hash_len as usize != infos[0].script_hash_len
-    {
-        return Err(Error::InvalidInput(
-            "Direct ORAM INDEX, CHUNK, and manifest key widths must agree".into(),
-        ));
-    }
-    let expected_version = if v3 { 2 } else { 1 };
-    if section.version != expected_version {
+    // A section of another version, or with script keys of another width,
+    // is the Direct ORAM source of a database this build does not take.
+    if section.version != DIRECT_ORAM_MANIFEST_VERSION {
         return Err(Error::InvalidInput(format!(
-            "unsupported server DB direct_oram version {} for key width {}",
-            section.version, section.script_hash_len
+            "unsupported server DB direct_oram version {}: only version {DIRECT_ORAM_MANIFEST_VERSION}, with {DIRECT_SCRIPT_HASH_V3_SIZE}-byte script keys, is built",
+            section.version
+        )));
+    }
+    if section.script_hash_len as usize != DIRECT_SCRIPT_HASH_V3_SIZE {
+        return Err(Error::InvalidInput(format!(
+            "unsupported server DB direct_oram script_hash_len {}: only {DIRECT_SCRIPT_HASH_V3_SIZE}-byte script keys are built",
+            section.script_hash_len
         )));
     }
     let index_sha256 = parse_32_hex(&section.index_sha256)?;
@@ -2488,7 +2436,9 @@ fn load_direct_dataset_binding(
             "server DB direct_oram source counts or INDEX layout do not match build inputs".into(),
         ));
     }
-    let binding = DirectOramDatasetBindingV1 {
+    // `DirectTableMetadata::bind_dataset_v2` validates the binding when
+    // each table's metadata takes it.
+    Ok(Some(DirectOramDatasetBindingV2 {
         server_db_manifest_sha256: actual_manifest_sha256,
         index_sha256,
         index_bytes: section.index_bytes,
@@ -2500,11 +2450,8 @@ fn load_direct_dataset_binding(
         index_hash_fns: section.index_hash_fns,
         index_load_factor_ppb: section.index_load_factor_ppb,
         index_seed: section.index_seed,
-    };
-    if !v3 {
-        binding.validate()?;
-    }
-    Ok(Some(binding))
+        script_hash_len: section.script_hash_len,
+    }))
 }
 
 fn validate_direct_build_binding(
@@ -2896,19 +2843,15 @@ fn decode_db_build_evidence_binding(
 ) -> Result<CertifiedDbBinding> {
     let evidence = pir_db_attest::BuildEvidence::decode(bytes)
         .map_err(|error| Error::InvalidInput(format!("invalid DB build evidence: {error}")))?;
-    // Version 2 is a DB V2 full build, version 3 a DB V3 one;
-    // `load_direct_dataset_binding` holds the version to the key width.
+    // `BuildEvidence::decode` reads version 3 evidence only: the evidence of
+    // a database with 32-byte script keys.
     if require_predecessor_free_full_build
-        && (!matches!(
-            evidence.version,
-            pir_db_attest::EVIDENCE_VERSION_V2 | pir_db_attest::EVIDENCE_VERSION_V3
-        ) || evidence.evidence_mode != pir_db_attest::EvidenceMode::FullBuild
+        && (evidence.evidence_mode != pir_db_attest::EvidenceMode::FullBuild
             || evidence.predecessor_evidence_sha256.is_some()
             || evidence.predecessor_report_sha256.is_some())
     {
         return Err(Error::InvalidInput(
-            "strict Direct ORAM requires predecessor-free full-build DB evidence of version 2 or 3"
-                .into(),
+            "strict Direct ORAM requires predecessor-free full-build DB evidence".into(),
         ));
     }
     let build_kind = match evidence.build_kind {
@@ -2929,7 +2872,6 @@ fn decode_db_build_evidence_binding(
         to_muhash: evidence.utxo_muhash,
         root_bundle_payload_sha256: Some(evidence.root_bundle_payload_sha256),
         server_db_manifest_sha256: Some(evidence.server_db_manifest_sha256),
-        db_evidence_version: Some(evidence.version),
     })
 }
 
@@ -2993,7 +2935,6 @@ fn decode_root_bundle_payload_binding(bytes: &[u8]) -> Result<CertifiedDbBinding
         to_muhash,
         root_bundle_payload_sha256: None,
         server_db_manifest_sha256: None,
-        db_evidence_version: None,
     })
 }
 
@@ -3069,7 +3010,7 @@ fn display_block_hash_hex(hash: &[u8; 32]) -> String {
     hex::encode(display)
 }
 
-#[allow(clippy::too_many_arguments, dead_code)]
+#[allow(clippy::too_many_arguments)]
 fn build_direct_images(
     index_file: &Path,
     chunks_file: &Path,
@@ -3094,61 +3035,6 @@ fn build_direct_images(
     index_seed: u64,
     seed: [u8; 32],
     evidence_inputs: DirectBuildEvidenceInputs,
-) -> Result<()> {
-    build_direct_images_with_schema(
-        index_file,
-        chunks_file,
-        out_dir,
-        trusted_state_dir,
-        level,
-        pack,
-        leaf_divisor,
-        bucket_size,
-        stash_capacity,
-        encrypted,
-        key_hex,
-        state_key_hex,
-        cache_levels,
-        auth_store,
-        auth_layout,
-        auth_trusted_levels,
-        auth_hash_page_size,
-        index_slots_per_bin,
-        index_hash_fns,
-        index_load_factor,
-        index_seed,
-        seed,
-        evidence_inputs,
-        false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_direct_images_with_schema(
-    index_file: &Path,
-    chunks_file: &Path,
-    out_dir: &Path,
-    trusted_state_dir: Option<&Path>,
-    level: DirectLevelArg,
-    pack: usize,
-    leaf_divisor: usize,
-    bucket_size: usize,
-    stash_capacity: usize,
-    encrypted: bool,
-    key_hex: Option<&str>,
-    state_key_hex: Option<&str>,
-    cache_levels: usize,
-    auth_store: bool,
-    auth_layout: AuthLayoutArg,
-    auth_trusted_levels: usize,
-    auth_hash_page_size: usize,
-    index_slots_per_bin: usize,
-    index_hash_fns: usize,
-    index_load_factor: f64,
-    index_seed: u64,
-    seed: [u8; 32],
-    evidence_inputs: DirectBuildEvidenceInputs,
-    schema_v3: bool,
 ) -> Result<()> {
     if pack == 0 {
         return Err(Error::InvalidInput("--pack must be > 0".into()));
@@ -3227,14 +3113,13 @@ fn build_direct_images_with_schema(
         seed
     };
 
-    let infos = direct_infos_with_schema(
+    let infos = direct_infos(
         index_file,
         chunks_file,
         index_slots_per_bin,
         index_hash_fns,
         index_load_factor,
         index_seed,
-        schema_v3,
     )?;
     let source_files = direct_source_files_evidence(&infos)?;
     let certified_db = load_certified_db_binding(&evidence_inputs)?;
@@ -3387,16 +3272,10 @@ fn persist_direct_metadata_set(entries: &[(PathBuf, DirectTableMetadata)]) -> Re
             "direct build produced no metadata entries".into(),
         ));
     }
-    if entries.len() == 2 {
-        let left = entries[0].1.dataset_binding;
-        let right = entries[1].1.dataset_binding;
-        let left_v2 = entries[0].1.dataset_binding_v2;
-        let right_v2 = entries[1].1.dataset_binding_v2;
-        if left != right || left_v2 != right_v2 {
-            return Err(Error::InvalidInput(
-                "INDEX and CHUNK metadata do not carry one identical dataset binding".into(),
-            ));
-        }
+    if entries.len() == 2 && entries[0].1.dataset_binding_v2 != entries[1].1.dataset_binding_v2 {
+        return Err(Error::InvalidInput(
+            "INDEX and CHUNK metadata do not carry one identical dataset binding".into(),
+        ));
     }
     let pending = entries
         .iter()
@@ -3421,30 +3300,6 @@ fn persist_direct_metadata_set(entries: &[(PathBuf, DirectTableMetadata)]) -> Re
     Ok(())
 }
 
-fn bind_direct_metadata(
-    metadata: DirectTableMetadata,
-    binding: &DirectOramDatasetBindingV1,
-) -> Result<DirectTableMetadata> {
-    if metadata.script_hash_len == 32 {
-        metadata.bind_dataset_v2(DirectOramDatasetBindingV2 {
-            server_db_manifest_sha256: binding.server_db_manifest_sha256,
-            index_sha256: binding.index_sha256,
-            index_bytes: binding.index_bytes,
-            index_records: binding.index_records,
-            chunk_sha256: binding.chunk_sha256,
-            chunk_bytes: binding.chunk_bytes,
-            chunk_records: binding.chunk_records,
-            index_slots_per_bin: binding.index_slots_per_bin,
-            index_hash_fns: binding.index_hash_fns,
-            index_load_factor_ppb: binding.index_load_factor_ppb,
-            index_seed: binding.index_seed,
-            script_hash_len: 32,
-        })
-    } else {
-        metadata.bind_dataset(*binding)
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn build_direct_table(
     out_dir: &Path,
@@ -3464,7 +3319,7 @@ fn build_direct_table(
     auth_trusted_levels: usize,
     auth_hash_page_size: usize,
     seed: [u8; 32],
-    dataset_binding: Option<DirectOramDatasetBindingV1>,
+    dataset_binding: Option<DirectOramDatasetBindingV2>,
 ) -> Result<(DirectControllerStateEvidence, PathBuf, DirectTableMetadata)> {
     let sizing = DirectOramSizing {
         items_per_block: pack,
@@ -3491,7 +3346,7 @@ fn build_direct_table(
             let source = DirectIndexPackedBlockReader::from_bytes(info.clone(), pack, bytes)?;
             let mut metadata = source.metadata().clone();
             if let Some(binding) = dataset_binding {
-                metadata = bind_direct_metadata(metadata, &binding)?;
+                metadata = metadata.bind_dataset_v2(binding)?;
             }
             let evidence = build_direct_table_from_source(
                 &paths,
@@ -3516,7 +3371,7 @@ fn build_direct_table(
             let source = DirectChunkPackedBlockReader::from_bytes(info.clone(), pack, bytes)?;
             let mut metadata = source.metadata().clone();
             if let Some(binding) = dataset_binding {
-                metadata = bind_direct_metadata(metadata, &binding)?;
+                metadata = metadata.bind_dataset_v2(binding)?;
             }
             let evidence = build_direct_table_from_source(
                 &paths,
@@ -3949,7 +3804,7 @@ fn read_random_direct_index_hashes(
     records: usize,
     count: usize,
     rng: &mut ChaCha20Rng,
-) -> Result<Vec<[u8; DIRECT_SCRIPT_HASH_SIZE]>> {
+) -> Result<Vec<[u8; DIRECT_SCRIPT_HASH_V3_SIZE]>> {
     if records == 0 {
         return Err(Error::InvalidInput(
             "direct index source has no records".into(),
@@ -3959,7 +3814,7 @@ fn read_random_direct_index_hashes(
     for _ in 0..count {
         let record_idx = rng.next_u64() as usize % records;
         let record = read_direct_index_record(file, record_idx)?;
-        hashes.push(record[..DIRECT_SCRIPT_HASH_SIZE].try_into().unwrap());
+        hashes.push(record[..DIRECT_SCRIPT_HASH_V3_SIZE].try_into().unwrap());
     }
     Ok(hashes)
 }
@@ -3967,10 +3822,10 @@ fn read_random_direct_index_hashes(
 fn read_direct_index_record(
     file: &mut File,
     record_idx: usize,
-) -> Result<[u8; DIRECT_INDEX_INPUT_RECORD_SIZE]> {
-    let mut record = [0u8; DIRECT_INDEX_INPUT_RECORD_SIZE];
+) -> Result<[u8; DIRECT_INDEX_INPUT_RECORD_V3_SIZE]> {
+    let mut record = [0u8; DIRECT_INDEX_INPUT_RECORD_V3_SIZE];
     file.seek(SeekFrom::Start(
-        (record_idx * DIRECT_INDEX_INPUT_RECORD_SIZE) as u64,
+        (record_idx * DIRECT_INDEX_INPUT_RECORD_V3_SIZE) as u64,
     ))?;
     file.read_exact(&mut record)?;
     Ok(record)
@@ -5671,76 +5526,119 @@ mod tests {
         assert!(err.to_string().contains("certified MuHash mismatch"));
     }
 
-    /// Version 3 evidence binds 32-byte-key inputs only: the 20-byte-key
-    /// sources of a DB V2 build are refused under it.
+    /// A strict build takes the inputs of a database with 32-byte script
+    /// keys only. An INDEX file of 25-byte records, a `[direct_oram]`
+    /// section of version 1 or with another key width, and evidence of
+    /// version 1 or 2 are each refused before anything is built.
     #[test]
-    fn build_direct_strict_refuses_v3_evidence_for_20_byte_keys() {
+    fn build_direct_strict_refuses_inputs_with_another_key_width() {
         let input = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
-        let trusted = tempfile::tempdir().unwrap();
         let page_key_hex = hex::encode([0xb7; 32]);
         let index_file = input.path().join("utxo_chunks_index_nodust.bin");
         let chunks_file = input.path().join("utxo_chunks_nodust.bin");
         write_direct_index_records(&index_file, 16);
         write_direct_chunks(&chunks_file, 16);
         let muhash = numbered_hash(0x50);
-        let (evidence_file, manifest_file, payload_file, index_sha256, chunks_sha256) =
-            write_strict_db_evidence(
-                input.path(),
+        let refused = |section_head: &str, evidence_version: u8| -> String {
+            let out = tempfile::tempdir().unwrap();
+            let trusted = tempfile::tempdir().unwrap();
+            let (evidence_file, manifest_file, payload_file, index_sha256, chunks_sha256) =
+                write_strict_db_evidence_for_section(
+                    input.path(),
+                    &index_file,
+                    &chunks_file,
+                    CertifiedBuildKind::Snapshot,
+                    muhash,
+                    section_head,
+                );
+            // The version is the first two bytes of the evidence.
+            let mut evidence = fs::read(&evidence_file).unwrap();
+            assert_eq!(evidence[..2], [3, 0]);
+            evidence[0] = evidence_version;
+            fs::write(&evidence_file, evidence).unwrap();
+            let error = build_direct_images(
                 &index_file,
                 &chunks_file,
-                CertifiedBuildKind::Snapshot,
-                muhash,
-            );
-        let mut evidence =
-            pir_db_attest::BuildEvidence::decode(&fs::read(&evidence_file).unwrap()).unwrap();
-        evidence.version = pir_db_attest::EVIDENCE_VERSION_V3;
-        evidence.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2::v3(1, 1, 1, 3840));
-        fs::write(&evidence_file, evidence.encode().unwrap()).unwrap();
+                out.path(),
+                Some(trusted.path()),
+                DirectLevelArg::All,
+                4,
+                2,
+                2,
+                128,
+                true,
+                Some(&page_key_hex),
+                None,
+                0,
+                true,
+                AuthLayoutArg::Sidecar,
+                1,
+                64,
+                DIRECT_INDEX_DEFAULT_SLOTS_PER_BIN,
+                DIRECT_INDEX_DEFAULT_HASH_FNS,
+                0.80,
+                DIRECT_INDEX_DEFAULT_SEED,
+                [10; 32],
+                DirectBuildEvidenceInputs {
+                    db_build_evidence: Some(evidence_file),
+                    server_db_manifest: Some(manifest_file),
+                    root_bundle_payload: Some(payload_file),
+                    expected_muhash: Some(muhash),
+                    expected_from_muhash: None,
+                    from_bhtm_leaf_proof: None,
+                    expected_from_height: None,
+                    expected_from_block_hash: None,
+                    expected_bhtm_tree_root: None,
+                    expected_index_sha256: Some(index_sha256),
+                    expected_chunks_sha256: Some(chunks_sha256),
+                    strict_source_binding: true,
+                },
+            )
+            .unwrap_err()
+            .to_string();
+            for dir in [out.path(), trusted.path()] {
+                assert_eq!(fs::read_dir(dir).unwrap().count(), 0, "{error}");
+            }
+            error
+        };
 
-        let err = build_direct_images(
-            &index_file,
-            &chunks_file,
-            out.path(),
-            Some(trusted.path()),
-            DirectLevelArg::All,
-            4,
-            2,
-            2,
-            128,
-            true,
-            Some(&page_key_hex),
-            None,
-            0,
-            true,
-            AuthLayoutArg::Sidecar,
-            1,
-            64,
-            DIRECT_INDEX_DEFAULT_SLOTS_PER_BIN,
-            DIRECT_INDEX_DEFAULT_HASH_FNS,
-            0.80,
-            DIRECT_INDEX_DEFAULT_SEED,
-            [10; 32],
-            DirectBuildEvidenceInputs {
-                db_build_evidence: Some(evidence_file),
-                server_db_manifest: Some(manifest_file),
-                root_bundle_payload: Some(payload_file),
-                expected_muhash: Some(muhash),
-                expected_from_muhash: None,
-                from_bhtm_leaf_proof: None,
-                expected_from_height: None,
-                expected_from_block_hash: None,
-                expected_bhtm_tree_root: None,
-                expected_index_sha256: Some(index_sha256),
-                expected_chunks_sha256: Some(chunks_sha256),
-                strict_source_binding: true,
-            },
-        )
-        .unwrap_err();
+        for (section_head, expected) in [
+            (
+                "version = 1\n",
+                "unsupported server DB direct_oram version 1: only version 2",
+            ),
+            (
+                "version = 1\nscript_hash_len = 32\n",
+                "unsupported server DB direct_oram version 1: only version 2",
+            ),
+            (
+                "version = 2\n",
+                "unsupported server DB direct_oram script_hash_len 0: only 32-byte",
+            ),
+            (
+                "version = 2\nscript_hash_len = 20\n",
+                "unsupported server DB direct_oram script_hash_len 20: only 32-byte",
+            ),
+        ] {
+            let error = refused(section_head, 3);
+            assert!(error.contains(expected), "{error}");
+        }
+        for version in [1, 2] {
+            let error = refused("version = 2\nscript_hash_len = 32\n", version);
+            assert!(
+                error.contains(&format!(
+                    "invalid DB build evidence: unsupported evidence version: {version}"
+                )),
+                "{error}"
+            );
+        }
+
+        // Sixteen 25-byte records: the INDEX of a database with 20-byte keys.
+        fs::write(&index_file, [0x5a; 16 * 25]).unwrap();
+        let error = refused("version = 2\nscript_hash_len = 32\n", 3);
         assert!(
-            err.to_string()
-                .contains("DB build evidence version 3 does not match 20-byte"),
-            "{err}"
+            error.contains("not a multiple of the 37-byte record of 32-byte script keys"),
+            "{error}"
         );
     }
 
@@ -5921,13 +5819,13 @@ mod tests {
     fn write_direct_index_records(path: &Path, records: usize) {
         let mut file = File::create(path).unwrap();
         for idx in 0..records {
-            let mut record = [0u8; DIRECT_INDEX_INPUT_RECORD_SIZE];
-            for (byte_idx, byte) in record[..DIRECT_SCRIPT_HASH_SIZE].iter_mut().enumerate() {
+            let mut record = [0u8; DIRECT_INDEX_INPUT_RECORD_V3_SIZE];
+            for (byte_idx, byte) in record[..DIRECT_SCRIPT_HASH_V3_SIZE].iter_mut().enumerate() {
                 *byte = ((idx * 251 + byte_idx * 17 + 0xa5) & 0xff) as u8;
             }
             let start_chunk = (idx as u32) * 2;
-            record[20..24].copy_from_slice(&start_chunk.to_le_bytes());
-            record[24] = (idx % 4 + 1) as u8;
+            record[32..36].copy_from_slice(&start_chunk.to_le_bytes());
+            record[36] = (idx % 4 + 1) as u8;
             file.write_all(&record).unwrap();
         }
     }
@@ -5987,15 +5885,36 @@ mod tests {
         kind: CertifiedBuildKind,
         muhash: [u8; 32],
     ) -> (PathBuf, PathBuf, PathBuf, [u8; 32], [u8; 32]) {
+        write_strict_db_evidence_for_section(
+            dir,
+            index_file,
+            chunks_file,
+            kind,
+            muhash,
+            "version = 2\nscript_hash_len = 32\n",
+        )
+    }
+
+    /// Certified inputs whose manifest opens its `[direct_oram]` section
+    /// with `section_head` (the version and script-key width lines), bound
+    /// by version 3 evidence.
+    fn write_strict_db_evidence_for_section(
+        dir: &Path,
+        index_file: &Path,
+        chunks_file: &Path,
+        kind: CertifiedBuildKind,
+        muhash: [u8; 32],
+        section_head: &str,
+    ) -> (PathBuf, PathBuf, PathBuf, [u8; 32], [u8; 32]) {
         let payload_path = dir.join("root-bundle-payload.bin");
         let payload = root_payload_bytes(kind, muhash);
         fs::write(&payload_path, &payload).unwrap();
         let (index_sha256, index_bytes) = sha256_file(index_file).unwrap();
         let (chunks_sha256, chunk_bytes) = sha256_file(chunks_file).unwrap();
-        let index_records = index_bytes / DIRECT_INDEX_INPUT_RECORD_SIZE as u64;
+        let index_records = index_bytes / DIRECT_INDEX_INPUT_RECORD_V3_SIZE as u64;
         let chunk_records = chunk_bytes / DIRECT_CHUNK_RECORD_SIZE as u64;
         let manifest = format!(
-            "[manifest]\nversion = 1\n\n[direct_oram]\nversion = 1\nindex_sha256 = \"{}\"\nindex_bytes = {index_bytes}\nindex_records = {index_records}\nchunk_sha256 = \"{}\"\nchunk_bytes = {chunk_bytes}\nchunk_records = {chunk_records}\nindex_slots_per_bin = {}\nindex_hash_fns = {}\nindex_load_factor_ppb = 800000000\nindex_seed = {}\n\n[files]\n",
+            "[manifest]\nversion = 1\n\n[direct_oram]\n{section_head}index_sha256 = \"{}\"\nindex_bytes = {index_bytes}\nindex_records = {index_records}\nchunk_sha256 = \"{}\"\nchunk_bytes = {chunk_bytes}\nchunk_records = {chunk_records}\nindex_slots_per_bin = {}\nindex_hash_fns = {}\nindex_load_factor_ppb = 800000000\nindex_seed = {}\n\n[files]\n",
             hex::encode(index_sha256),
             hex::encode(chunks_sha256),
             DIRECT_INDEX_DEFAULT_SLOTS_PER_BIN,
@@ -6009,7 +5928,7 @@ mod tests {
             CertifiedBuildKind::Delta => pir_db_attest::BuildKind::Delta,
         };
         let evidence = pir_db_attest::BuildEvidence {
-            version: pir_db_attest::EVIDENCE_VERSION_V2,
+            version: pir_db_attest::EVIDENCE_VERSION_V3,
             builder_git_commit: "0123456789abcdef".into(),
             builder_binary_sha256: numbered_hash(0x80),
             tee_platform: "test".into(),
@@ -6044,7 +5963,7 @@ mod tests {
             evidence_mode: pir_db_attest::EvidenceMode::FullBuild,
             predecessor_evidence_sha256: None,
             predecessor_report_sha256: None,
-            onion_layout_v2: Some(pir_db_attest::OnionQueryLayoutV2::current(1, 1, 1, 3840)),
+            onion_layout_v2: Some(pir_db_attest::OnionQueryLayoutV2::v3(1, 1, 1, 3840)),
         };
         let evidence_path = dir.join("build-evidence.bin");
         fs::write(&evidence_path, evidence.encode().unwrap()).unwrap();
@@ -6058,7 +5977,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_binding_takes_full_builds_of_version_2_or_3_only() {
+    fn strict_binding_takes_predecessor_free_full_builds_of_version_3_only() {
         let root = tempfile::tempdir().unwrap();
         let index = root.path().join("utxo_chunks_index_nodust.bin");
         let chunks = root.path().join("utxo_chunks_nodust.bin");
@@ -6072,27 +5991,43 @@ mod tests {
             numbered_hash(0x30),
         );
         let encoded = fs::read(evidence_path).unwrap();
+        assert_eq!(encoded[..2], [3, 0]);
         let binding = decode_db_build_evidence_binding(&encoded, true).unwrap();
-        assert_eq!(binding.db_evidence_version, Some(2));
+        assert_eq!(binding.to_muhash, numbered_hash(0x30));
 
-        // A DB V3 full build is accepted as well.
+        // Evidence of versions 2 and 1 (its first two bytes; version 1 ends
+        // 15 bytes earlier) is not read, strict or not.
+        let mut version_2 = encoded.clone();
+        version_2[0] = 2;
+        let mut version_1 = encoded[..encoded.len() - 15].to_vec();
+        version_1[0] = 1;
+        for (version, bytes) in [(2, &version_2), (1, &version_1)] {
+            for strict in [true, false] {
+                let error = decode_db_build_evidence_binding(bytes, strict)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains(&format!(
+                        "invalid DB build evidence: unsupported evidence version: {version}"
+                    )),
+                    "{error}"
+                );
+            }
+        }
+
+        // Evidence that re-attests an earlier build is read, and refused
+        // where the source binding is strict.
         let mut evidence = pir_db_attest::BuildEvidence::decode(&encoded).unwrap();
-        evidence.version = pir_db_attest::EVIDENCE_VERSION_V3;
-        evidence.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2::v3(1, 1, 1, 3840));
-        let binding = decode_db_build_evidence_binding(&evidence.encode().unwrap(), true).unwrap();
-        assert_eq!(binding.db_evidence_version, Some(3));
-
-        evidence.version = pir_db_attest::EVIDENCE_VERSION_V1;
-        evidence.onion_layout_v2 = None;
-        let error =
-            decode_db_build_evidence_binding(&evidence.encode().unwrap(), true).unwrap_err();
-        assert!(error.to_string().contains("predecessor-free full-build"));
-
-        evidence.version = pir_db_attest::EVIDENCE_VERSION_V2;
         evidence.evidence_mode = pir_db_attest::EvidenceMode::ReattestExisting;
         evidence.predecessor_evidence_sha256 = Some(numbered_hash(0x90));
         evidence.predecessor_report_sha256 = Some(numbered_hash(0x91));
-        evidence.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2::current(1, 1, 1, 3840));
+        let reattested = evidence.encode().unwrap();
+        decode_db_build_evidence_binding(&reattested, false).unwrap();
+        let error = decode_db_build_evidence_binding(&reattested, true).unwrap_err();
+        assert!(error.to_string().contains("predecessor-free full-build"));
+
+        // A full build that names a predecessor is refused as well.
+        evidence.evidence_mode = pir_db_attest::EvidenceMode::FullBuild;
         let error =
             decode_db_build_evidence_binding(&evidence.encode().unwrap(), true).unwrap_err();
         assert!(error.to_string().contains("predecessor-free full-build"));

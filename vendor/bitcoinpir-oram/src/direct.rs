@@ -21,15 +21,12 @@ pub const DIRECT_INDEX_INPUT_FILE: &str = "utxo_chunks_index_nodust.bin";
 /// Direct input CHUNK file produced by the BitcoinPIR chunk builder.
 pub const DIRECT_CHUNKS_INPUT_FILE: &str = "utxo_chunks_nodust.bin";
 
-/// HASH160 script hash bytes.
-pub const DIRECT_SCRIPT_HASH_SIZE: usize = 20;
+/// Script-key bytes: the SHA-256 of a scriptPubKey. The only key width.
 pub const DIRECT_SCRIPT_HASH_V3_SIZE: usize = 32;
+/// Intermediate INDEX record: `[32B script_hash][4B start_chunk_id][1B num_chunks]`.
 pub const DIRECT_INDEX_INPUT_RECORD_V3_SIZE: usize = DIRECT_SCRIPT_HASH_V3_SIZE + 4 + 1;
+/// Direct INDEX ORAM slot: `[1B occupied][32B script_hash][4B start_chunk_id][1B num_chunks]`.
 pub const DIRECT_INDEX_SLOT_V3_SIZE: usize = 1 + DIRECT_INDEX_INPUT_RECORD_V3_SIZE;
-/// Intermediate INDEX record: `[20B script_hash][4B start_chunk_id][1B num_chunks]`.
-pub const DIRECT_INDEX_INPUT_RECORD_SIZE: usize = DIRECT_SCRIPT_HASH_SIZE + 4 + 1;
-/// Direct INDEX ORAM slot: `[1B occupied][20B script_hash][4B start_chunk_id][1B num_chunks]`.
-pub const DIRECT_INDEX_SLOT_SIZE: usize = 1 + DIRECT_INDEX_INPUT_RECORD_SIZE;
 /// Direct CHUNK record bytes.
 pub const DIRECT_CHUNK_RECORD_SIZE: usize = 40;
 
@@ -42,12 +39,9 @@ pub const DIRECT_INDEX_DEFAULT_LOAD_FACTOR: f64 = 0.95;
 /// Deterministic seed used when the caller does not supply a direct INDEX seed.
 pub const DIRECT_INDEX_DEFAULT_SEED: u64 = 0x6f72_616d_6469_7231;
 
-const DIRECT_METADATA_VERSION_V1: u32 = 1;
-const DIRECT_METADATA_VERSION_V2: u32 = 2;
+/// Version of stored direct metadata: 32-byte script keys. The only version.
 const DIRECT_METADATA_VERSION_V3: u32 = 3;
 /// Canonical digest domain for the exact attested DB/direct-source binding.
-pub const DIRECT_ORAM_DATASET_BINDING_V1_DOMAIN: &[u8] =
-    b"BitcoinPIR/direct-oram/dataset-binding/v1\0";
 pub const DIRECT_ORAM_DATASET_BINDING_V2_DOMAIN: &[u8] =
     b"BitcoinPIR/direct-oram/dataset-binding/v2\0";
 const EMPTY_SLOT: u32 = u32::MAX;
@@ -85,7 +79,8 @@ impl fmt::Display for DirectLevel {
 pub struct DirectTableInfo {
     /// INDEX or CHUNK.
     pub level: DirectLevel,
-    /// Script-key width (20 for DB V2, 32 for DB V3 INDEX and its CHUNK pair).
+    /// Script-key width of the INDEX and of its CHUNK pair:
+    /// [`DIRECT_SCRIPT_HASH_V3_SIZE`].
     pub script_hash_len: usize,
     /// Source file path.
     pub path: PathBuf,
@@ -108,28 +103,13 @@ pub struct DirectTableInfo {
 }
 
 /// Exact, fixed-width binding between an attested server DB manifest and the
-/// two source tables used to build a Direct ORAM image pair.
+/// two source tables used to build a Direct ORAM image pair, with the width
+/// of their script keys.
 ///
 /// This deliberately excludes filesystem paths and ORAM tuning parameters.
 /// Paths are not stable identities, while pack/bucket/cache parameters may
 /// vary without changing the logical dataset. The INDEX layout is included
 /// because it determines the dictionary coordinates used at query time.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct DirectOramDatasetBindingV1 {
-    pub server_db_manifest_sha256: [u8; 32],
-    pub index_sha256: [u8; 32],
-    pub index_bytes: u64,
-    pub index_records: u64,
-    pub chunk_sha256: [u8; 32],
-    pub chunk_bytes: u64,
-    pub chunk_records: u64,
-    pub index_slots_per_bin: u32,
-    pub index_hash_fns: u32,
-    pub index_load_factor_ppb: u32,
-    pub index_seed: u64,
-}
-
-/// DB V3 dataset binding: the same source identity plus an explicit 32-byte key.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DirectOramDatasetBindingV2 {
     pub server_db_manifest_sha256: [u8; 32],
@@ -146,73 +126,9 @@ pub struct DirectOramDatasetBindingV2 {
     pub script_hash_len: u32,
 }
 
-impl DirectOramDatasetBindingV1 {
+impl DirectOramDatasetBindingV2 {
     /// Canonical fixed-width encoding. All integers are little-endian and no
     /// platform-sized integer or string is admitted.
-    pub fn encode_canonical(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(DIRECT_ORAM_DATASET_BINDING_V1_DOMAIN.len() + 148);
-        out.extend_from_slice(DIRECT_ORAM_DATASET_BINDING_V1_DOMAIN);
-        out.extend_from_slice(&self.server_db_manifest_sha256);
-        out.extend_from_slice(&self.index_sha256);
-        out.extend_from_slice(&self.index_bytes.to_le_bytes());
-        out.extend_from_slice(&self.index_records.to_le_bytes());
-        out.extend_from_slice(&self.chunk_sha256);
-        out.extend_from_slice(&self.chunk_bytes.to_le_bytes());
-        out.extend_from_slice(&self.chunk_records.to_le_bytes());
-        out.extend_from_slice(&self.index_slots_per_bin.to_le_bytes());
-        out.extend_from_slice(&self.index_hash_fns.to_le_bytes());
-        out.extend_from_slice(&self.index_load_factor_ppb.to_le_bytes());
-        out.extend_from_slice(&self.index_seed.to_le_bytes());
-        out
-    }
-
-    pub fn digest(&self) -> [u8; 32] {
-        Sha256::digest(self.encode_canonical()).into()
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        if self.server_db_manifest_sha256 == [0; 32]
-            || self.index_sha256 == [0; 32]
-            || self.chunk_sha256 == [0; 32]
-        {
-            return Err(Error::InvalidInput(
-                "direct dataset binding contains an all-zero digest".into(),
-            ));
-        }
-        if self.index_bytes
-            != self
-                .index_records
-                .checked_mul(DIRECT_INDEX_INPUT_RECORD_SIZE as u64)
-                .ok_or_else(|| Error::InvalidInput("direct index byte count overflow".into()))?
-        {
-            return Err(Error::InvalidInput(
-                "direct dataset binding index bytes/records mismatch".into(),
-            ));
-        }
-        if self.chunk_bytes
-            != self
-                .chunk_records
-                .checked_mul(DIRECT_CHUNK_RECORD_SIZE as u64)
-                .ok_or_else(|| Error::InvalidInput("direct chunk byte count overflow".into()))?
-        {
-            return Err(Error::InvalidInput(
-                "direct dataset binding chunk bytes/records mismatch".into(),
-            ));
-        }
-        if self.index_slots_per_bin == 0
-            || self.index_hash_fns == 0
-            || self.index_load_factor_ppb == 0
-            || self.index_load_factor_ppb >= 1_000_000_000
-        {
-            return Err(Error::InvalidInput(
-                "direct dataset binding has invalid INDEX layout".into(),
-            ));
-        }
-        Ok(())
-    }
-}
-
-impl DirectOramDatasetBindingV2 {
     pub fn encode_canonical(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(DIRECT_ORAM_DATASET_BINDING_V2_DOMAIN.len() + 152);
         out.extend_from_slice(DIRECT_ORAM_DATASET_BINDING_V2_DOMAIN);
@@ -283,25 +199,10 @@ impl DirectOramDatasetBindingV2 {
 }
 
 impl DirectTableInfo {
-    /// Parse direct INDEX source metadata.
-    pub fn from_index_file(
-        path: impl AsRef<Path>,
-        slots_per_bin: usize,
-        hash_fns: usize,
-        load_factor: f64,
-        seed: u64,
-    ) -> Result<Self> {
-        Self::from_index_file_with_key_len(
-            path,
-            slots_per_bin,
-            hash_fns,
-            load_factor,
-            seed,
-            DIRECT_SCRIPT_HASH_SIZE,
-        )
-    }
-
-    /// Parse a DB V3 direct INDEX source with 32-byte keys and 37-byte records.
+    /// Parse direct INDEX source metadata: 37-byte records with 32-byte
+    /// script keys. A file of records of another size is refused when its
+    /// length shows it; a build bound to a server DB manifest also checks the
+    /// file against the manifest's hash, record count and key width.
     pub fn from_index_file_v3(
         path: impl AsRef<Path>,
         slots_per_bin: usize,
@@ -309,24 +210,7 @@ impl DirectTableInfo {
         load_factor: f64,
         seed: u64,
     ) -> Result<Self> {
-        Self::from_index_file_with_key_len(
-            path,
-            slots_per_bin,
-            hash_fns,
-            load_factor,
-            seed,
-            DIRECT_SCRIPT_HASH_V3_SIZE,
-        )
-    }
-
-    fn from_index_file_with_key_len(
-        path: impl AsRef<Path>,
-        slots_per_bin: usize,
-        hash_fns: usize,
-        load_factor: f64,
-        seed: u64,
-        script_hash_len: usize,
-    ) -> Result<Self> {
+        let script_hash_len = DIRECT_SCRIPT_HASH_V3_SIZE;
         if slots_per_bin == 0 {
             return Err(Error::InvalidInput("slots_per_bin must be > 0".into()));
         }
@@ -341,13 +225,14 @@ impl DirectTableInfo {
 
         let path = path.as_ref();
         let file_bytes = fs::metadata(path)?.len();
-        let record_size = script_hash_len + 5;
+        let record_size = DIRECT_INDEX_INPUT_RECORD_V3_SIZE;
         if !(file_bytes as usize).is_multiple_of(record_size) {
             return Err(Error::InvalidInput(format!(
-                "direct index file {} has {} bytes, not a multiple of {}",
+                "direct index file {} has {} bytes, not a multiple of the {}-byte record of {}-byte script keys",
                 path.display(),
                 file_bytes,
-                record_size
+                record_size,
+                script_hash_len
             )));
         }
         let records = file_bytes as usize / record_size;
@@ -368,19 +253,10 @@ impl DirectTableInfo {
         })
     }
 
-    /// Parse direct CHUNK source metadata.
-    pub fn from_chunks_file(path: impl AsRef<Path>) -> Result<Self> {
-        Self::from_chunks_file_with_key_len(path, DIRECT_SCRIPT_HASH_SIZE)
-    }
-
+    /// Parse direct CHUNK source metadata: the CHUNK pair of an INDEX with
+    /// 32-byte script keys.
     pub fn from_chunks_file_v3(path: impl AsRef<Path>) -> Result<Self> {
-        Self::from_chunks_file_with_key_len(path, DIRECT_SCRIPT_HASH_V3_SIZE)
-    }
-
-    fn from_chunks_file_with_key_len(
-        path: impl AsRef<Path>,
-        script_hash_len: usize,
-    ) -> Result<Self> {
+        let script_hash_len = DIRECT_SCRIPT_HASH_V3_SIZE;
         let path = path.as_ref();
         let file_bytes = fs::metadata(path)?.len();
         if !(file_bytes as usize).is_multiple_of(DIRECT_CHUNK_RECORD_SIZE) {
@@ -418,25 +294,30 @@ impl DirectTableInfo {
     }
 }
 
-fn default_direct_script_hash_len() -> usize {
-    DIRECT_SCRIPT_HASH_SIZE
+/// The error for stored metadata of a version other than
+/// [`DIRECT_METADATA_VERSION_V3`].
+fn unsupported_metadata_version(version: u32) -> Error {
+    Error::InvalidInput(format!(
+        "unsupported direct metadata version {version}: only version {DIRECT_METADATA_VERSION_V3}, of an image with {DIRECT_SCRIPT_HASH_V3_SIZE}-byte script keys, is supported"
+    ))
 }
 
-fn direct_script_hash_is_v2(script_hash_len: &usize) -> bool {
-    *script_hash_len == DIRECT_SCRIPT_HASH_SIZE
+/// The error for a script-key width other than [`DIRECT_SCRIPT_HASH_V3_SIZE`].
+fn unsupported_script_hash_len(script_hash_len: usize) -> Error {
+    Error::InvalidInput(format!(
+        "unsupported Direct ORAM script-key width {script_hash_len}: only {DIRECT_SCRIPT_HASH_V3_SIZE}-byte script keys are supported"
+    ))
 }
 
-/// Metadata persisted next to a direct ORAM image.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// Metadata persisted next to a direct ORAM image. [`DirectTableMetadata::save`]
+/// and [`DirectTableMetadata::load`] are its stored form.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DirectTableMetadata {
     /// Format version.
     pub version: u32,
     /// INDEX or CHUNK.
     pub level: DirectLevel,
-    #[serde(
-        default = "default_direct_script_hash_len",
-        skip_serializing_if = "direct_script_hash_is_v2"
-    )]
+    /// Script-key width: [`DIRECT_SCRIPT_HASH_V3_SIZE`].
     pub script_hash_len: usize,
     /// Source path used at build time.
     pub source_path: PathBuf,
@@ -462,80 +343,63 @@ pub struct DirectTableMetadata {
     pub logical_blocks: usize,
     /// ORAM payload bytes per logical block.
     pub block_payload_bytes: usize,
-    /// Present only in source-bound metadata v2. INDEX and CHUNK metadata for
-    /// one database must contain byte-identical bindings.
-    pub dataset_binding: Option<DirectOramDatasetBindingV1>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Present in source-bound metadata. INDEX and CHUNK metadata for one
+    /// database must contain byte-identical bindings.
     pub dataset_binding_v2: Option<DirectOramDatasetBindingV2>,
 }
 
-/// Exact legacy bincode shape. `DirectTableMetadata::load` decodes it only so
-/// runtime code can reject old unbound images with a precise fail-closed error.
-#[derive(Deserialize, Serialize)]
-struct DirectTableMetadataV1 {
-    version: u32,
-    level: DirectLevel,
-    source_path: PathBuf,
-    source_file_bytes: u64,
-    source_records: usize,
-    total_items: usize,
-    item_size: usize,
-    items_per_block: usize,
-    slots_per_bin: usize,
-    hash_fns: usize,
-    load_factor_ppb: u32,
-    seed: u64,
-    logical_blocks: usize,
-    block_payload_bytes: usize,
-}
+/// One byte of stored metadata, between `block_payload_bytes` and
+/// `dataset_binding_v2`: an option that is always absent. Metadata that has a
+/// value there is refused.
+struct AbsentOption;
 
-/// Exact pre-schema-field V2 bincode shape, accepted for historical images.
-#[derive(Deserialize, Serialize)]
-struct DirectTableMetadataV2Legacy {
-    version: u32,
-    level: DirectLevel,
-    source_path: PathBuf,
-    source_file_bytes: u64,
-    source_records: usize,
-    total_items: usize,
-    item_size: usize,
-    items_per_block: usize,
-    slots_per_bin: usize,
-    hash_fns: usize,
-    load_factor_ppb: u32,
-    seed: u64,
-    logical_blocks: usize,
-    block_payload_bytes: usize,
-    dataset_binding: Option<DirectOramDatasetBindingV1>,
-}
-
-impl From<DirectTableMetadataV2Legacy> for DirectTableMetadata {
-    fn from(old: DirectTableMetadataV2Legacy) -> Self {
-        Self {
-            version: old.version,
-            level: old.level,
-            script_hash_len: DIRECT_SCRIPT_HASH_SIZE,
-            source_path: old.source_path,
-            source_file_bytes: old.source_file_bytes,
-            source_records: old.source_records,
-            total_items: old.total_items,
-            item_size: old.item_size,
-            items_per_block: old.items_per_block,
-            slots_per_bin: old.slots_per_bin,
-            hash_fns: old.hash_fns,
-            load_factor_ppb: old.load_factor_ppb,
-            seed: old.seed,
-            logical_blocks: old.logical_blocks,
-            block_payload_bytes: old.block_payload_bytes,
-            dataset_binding: old.dataset_binding,
-            dataset_binding_v2: None,
-        }
+impl Serialize for AbsentOption {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_none()
     }
 }
 
-/// Exact DB V3 bincode shape. Every field is always written: bincode is not
-/// self-describing, so a field skipped on write (an absent dataset binding)
-/// cannot be read back. V1 and V2 keep their historical shapes above.
+impl<'de> Deserialize<'de> for AbsentOption {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct AbsentVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for AbsentVisitor {
+            type Value = AbsentOption;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an absent option")
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(AbsentOption)
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(AbsentOption)
+            }
+
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                _deserializer: D,
+            ) -> std::result::Result<Self::Value, D::Error> {
+                Err(serde::de::Error::custom(
+                    "direct metadata carries a dataset binding other than the one for 32-byte script keys",
+                ))
+            }
+        }
+
+        deserializer.deserialize_option(AbsentVisitor)
+    }
+}
+
+/// Exact bincode shape of stored metadata. Every field is always written:
+/// bincode is not self-describing, so a field skipped on write (an absent
+/// dataset binding) cannot be read back.
 #[derive(Deserialize, Serialize)]
 struct DirectTableMetadataV3Wire {
     version: u32,
@@ -553,7 +417,7 @@ struct DirectTableMetadataV3Wire {
     seed: u64,
     logical_blocks: usize,
     block_payload_bytes: usize,
-    dataset_binding: Option<DirectOramDatasetBindingV1>,
+    dataset_binding: AbsentOption,
     dataset_binding_v2: Option<DirectOramDatasetBindingV2>,
 }
 
@@ -575,7 +439,7 @@ impl From<DirectTableMetadata> for DirectTableMetadataV3Wire {
             seed: m.seed,
             logical_blocks: m.logical_blocks,
             block_payload_bytes: m.block_payload_bytes,
-            dataset_binding: m.dataset_binding,
+            dataset_binding: AbsentOption,
             dataset_binding_v2: m.dataset_binding_v2,
         }
     }
@@ -599,7 +463,6 @@ impl From<DirectTableMetadataV3Wire> for DirectTableMetadata {
             seed: w.seed,
             logical_blocks: w.logical_blocks,
             block_payload_bytes: w.block_payload_bytes,
-            dataset_binding: w.dataset_binding,
             dataset_binding_v2: w.dataset_binding_v2,
         }
     }
@@ -611,14 +474,13 @@ impl DirectTableMetadata {
         if items_per_block == 0 {
             return Err(Error::InvalidInput("items_per_block must be > 0".into()));
         }
+        if info.script_hash_len != DIRECT_SCRIPT_HASH_V3_SIZE {
+            return Err(unsupported_script_hash_len(info.script_hash_len));
+        }
         let logical_blocks = info.total_items.div_ceil(items_per_block);
         let block_payload_bytes = info.item_size * items_per_block;
         Ok(Self {
-            version: if info.script_hash_len == DIRECT_SCRIPT_HASH_V3_SIZE {
-                DIRECT_METADATA_VERSION_V3
-            } else {
-                DIRECT_METADATA_VERSION_V1
-            },
+            version: DIRECT_METADATA_VERSION_V3,
             level: info.level,
             script_hash_len: info.script_hash_len,
             source_path: info.path.clone(),
@@ -633,25 +495,11 @@ impl DirectTableMetadata {
             seed: info.seed,
             logical_blocks,
             block_payload_bytes,
-            dataset_binding: None,
             dataset_binding_v2: None,
         })
     }
 
-    /// Upgrade metadata to the source-bound v2 format.
-    pub fn bind_dataset(mut self, binding: DirectOramDatasetBindingV1) -> Result<Self> {
-        binding.validate()?;
-        if self.script_hash_len != DIRECT_SCRIPT_HASH_SIZE {
-            return Err(Error::InvalidInput(
-                "V1 dataset binding requires a 20-byte-key Direct ORAM image".into(),
-            ));
-        }
-        self.version = DIRECT_METADATA_VERSION_V2;
-        self.dataset_binding = Some(binding);
-        self.validate()?;
-        Ok(self)
-    }
-
+    /// Bind the metadata to its source dataset.
     pub fn bind_dataset_v2(mut self, binding: DirectOramDatasetBindingV2) -> Result<Self> {
         binding.validate()?;
         if self.script_hash_len != DIRECT_SCRIPT_HASH_V3_SIZE {
@@ -660,7 +508,6 @@ impl DirectTableMetadata {
             ));
         }
         self.version = DIRECT_METADATA_VERSION_V3;
-        self.dataset_binding = None;
         self.dataset_binding_v2 = Some(binding);
         self.validate()?;
         Ok(self)
@@ -678,115 +525,42 @@ impl DirectTableMetadata {
         })
     }
 
-    pub fn require_dataset_binding(&self) -> Result<&DirectOramDatasetBindingV1> {
-        if self.version != DIRECT_METADATA_VERSION_V2 {
-            return Err(Error::InvalidInput(format!(
-                "direct metadata version {} is legacy and not dataset-bound",
-                self.version
-            )));
-        }
-        self.dataset_binding.as_ref().ok_or_else(|| {
-            Error::InvalidInput("direct metadata v2 is missing its dataset binding".into())
-        })
-    }
-
     /// Save direct metadata.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         self.validate()?;
-        let bytes = if self.version == DIRECT_METADATA_VERSION_V3 {
-            bincode::serialize(&DirectTableMetadataV3Wire::from(self.clone()))?
-        } else {
-            bincode::serialize(self)?
-        };
+        let bytes = bincode::serialize(&DirectTableMetadataV3Wire::from(self.clone()))?;
         fs::write(path, bytes)?;
         Ok(())
     }
 
-    /// Load direct metadata.
+    /// Load direct metadata. Metadata of a version other than 3 is of an
+    /// image with script keys of another width and is refused.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let bytes = fs::read(path)?;
         if bytes.len() < 4 {
             return Err(Error::InvalidInput("truncated direct metadata".into()));
         }
         let version = u32::from_le_bytes(bytes[..4].try_into().expect("four-byte prefix"));
-        let metadata: Self = match version {
-            DIRECT_METADATA_VERSION_V1 => {
-                let old: DirectTableMetadataV1 = bincode::deserialize(&bytes)?;
-                Self {
-                    version: old.version,
-                    level: old.level,
-                    script_hash_len: DIRECT_SCRIPT_HASH_SIZE,
-                    source_path: old.source_path,
-                    source_file_bytes: old.source_file_bytes,
-                    source_records: old.source_records,
-                    total_items: old.total_items,
-                    item_size: old.item_size,
-                    items_per_block: old.items_per_block,
-                    slots_per_bin: old.slots_per_bin,
-                    hash_fns: old.hash_fns,
-                    load_factor_ppb: old.load_factor_ppb,
-                    seed: old.seed,
-                    logical_blocks: old.logical_blocks,
-                    block_payload_bytes: old.block_payload_bytes,
-                    dataset_binding: None,
-                    dataset_binding_v2: None,
-                }
-            }
-            DIRECT_METADATA_VERSION_V2 => {
-                match bincode::deserialize::<DirectTableMetadataV2Legacy>(&bytes) {
-                    Ok(old) => old.into(),
-                    Err(_) => bincode::deserialize(&bytes)?,
-                }
-            }
-            DIRECT_METADATA_VERSION_V3 => {
-                bincode::deserialize::<DirectTableMetadataV3Wire>(&bytes)?.into()
-            }
-            other => {
-                return Err(Error::InvalidInput(format!(
-                    "unsupported direct metadata version {other}"
-                )))
-            }
-        };
+        if version != DIRECT_METADATA_VERSION_V3 {
+            return Err(unsupported_metadata_version(version));
+        }
+        let metadata: Self = bincode::deserialize::<DirectTableMetadataV3Wire>(&bytes)?.into();
         metadata.validate()?;
         Ok(metadata)
     }
 
     /// Check metadata invariants.
     pub fn validate(&self) -> Result<()> {
-        match self.version {
-            DIRECT_METADATA_VERSION_V1
-                if self.script_hash_len == DIRECT_SCRIPT_HASH_SIZE
-                    && self.dataset_binding.is_none()
-                    && self.dataset_binding_v2.is_none() => {}
-            DIRECT_METADATA_VERSION_V2
-                if self.script_hash_len == DIRECT_SCRIPT_HASH_SIZE
-                    && self.dataset_binding_v2.is_none() =>
-            {
-                self.dataset_binding
-                    .as_ref()
-                    .ok_or_else(|| {
-                        Error::InvalidInput(
-                            "direct metadata v2 is missing its dataset binding".into(),
-                        )
-                    })?
-                    .validate()?;
-            }
-            DIRECT_METADATA_VERSION_V3
-                if self.script_hash_len == DIRECT_SCRIPT_HASH_V3_SIZE
-                    && self.dataset_binding.is_none() =>
-            {
-                // Development images may be unbound. Production ORAM-only startup
-                // separately requires require_dataset_binding_v2().
-                if let Some(binding) = self.dataset_binding_v2.as_ref() {
-                    binding.validate()?;
-                }
-            }
-            _ => {
-                return Err(Error::InvalidInput(format!(
-                    "unsupported direct metadata version/key/binding combination: version={} key_len={}",
-                    self.version, self.script_hash_len
-                )));
-            }
+        if self.version != DIRECT_METADATA_VERSION_V3 {
+            return Err(unsupported_metadata_version(self.version));
+        }
+        if self.script_hash_len != DIRECT_SCRIPT_HASH_V3_SIZE {
+            return Err(unsupported_script_hash_len(self.script_hash_len));
+        }
+        // Development images may be unbound. Production ORAM-only startup
+        // separately requires require_dataset_binding_v2().
+        if let Some(binding) = self.dataset_binding_v2.as_ref() {
+            binding.validate()?;
         }
         if self.items_per_block == 0 {
             return Err(Error::InvalidInput(
@@ -821,20 +595,6 @@ impl DirectTableMetadata {
                         "direct index metadata requires slots_per_bin and hash_fns".into(),
                     ));
                 }
-                if let Some(binding) = self.dataset_binding.as_ref() {
-                    if self.source_file_bytes != binding.index_bytes
-                        || u64::try_from(self.source_records).ok() != Some(binding.index_records)
-                        || u32::try_from(self.slots_per_bin).ok()
-                            != Some(binding.index_slots_per_bin)
-                        || u32::try_from(self.hash_fns).ok() != Some(binding.index_hash_fns)
-                        || self.load_factor_ppb != binding.index_load_factor_ppb
-                        || self.seed != binding.index_seed
-                    {
-                        return Err(Error::InvalidInput(
-                            "direct index metadata does not match its dataset binding".into(),
-                        ));
-                    }
-                }
                 if let Some(binding) = self.dataset_binding_v2.as_ref() {
                     if self.source_file_bytes != binding.index_bytes
                         || u64::try_from(self.source_records).ok() != Some(binding.index_records)
@@ -856,15 +616,6 @@ impl DirectTableMetadata {
                     return Err(Error::InvalidInput(
                         "direct chunk metadata item_size does not match chunk size".into(),
                     ));
-                }
-                if let Some(binding) = self.dataset_binding.as_ref() {
-                    if self.source_file_bytes != binding.chunk_bytes
-                        || u64::try_from(self.source_records).ok() != Some(binding.chunk_records)
-                    {
-                        return Err(Error::InvalidInput(
-                            "direct chunk metadata does not match its dataset binding".into(),
-                        ));
-                    }
                 }
                 if let Some(binding) = self.dataset_binding_v2.as_ref() {
                     if self.source_file_bytes != binding.chunk_bytes
@@ -1347,7 +1098,7 @@ impl TrustedBlockSource for DirectChunkPackedBlockReader {
 
 /// Result of a direct INDEX lookup through Circuit ORAM.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DirectIndexLookup<const N: usize = { DIRECT_SCRIPT_HASH_SIZE }> {
+pub struct DirectIndexLookup<const N: usize = { DIRECT_SCRIPT_HASH_V3_SIZE }> {
     /// Queried script hash.
     pub script_hash: [u8; N],
     /// Whether the script hash was present.
@@ -1366,7 +1117,7 @@ pub struct DirectIndexLookup<const N: usize = { DIRECT_SCRIPT_HASH_SIZE }> {
 
 /// Result of resolving several direct INDEX lookups through one online ORAM batch.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DirectIndexBatchLookup<const N: usize = { DIRECT_SCRIPT_HASH_SIZE }> {
+pub struct DirectIndexBatchLookup<const N: usize = { DIRECT_SCRIPT_HASH_V3_SIZE }> {
     /// Individual lookups in caller order.
     pub lookups: Vec<DirectIndexLookup<N>>,
     /// Public eviction paths drained after the online batch.
@@ -1884,60 +1635,19 @@ fn eviction_slot(seed: u64, record_idx: u32, kick: usize, slots_per_bin: usize) 
     (h as usize) % slots_per_bin
 }
 
-/// Direct INDEX candidate bins for one script hash.
-pub fn direct_index_candidate_bins(
-    script_hash: &[u8],
-    seed: u64,
-    hash_fns: usize,
-    bins: usize,
-) -> Result<Vec<usize>> {
-    direct_index_candidate_bins_with_schema(script_hash, seed, hash_fns, bins, false)
-}
-
-/// DB V3 candidate bins using the all-word V3 cuckoo fold.
+/// Direct INDEX candidate bins for one 32-byte script hash: the cuckoo fold
+/// over all four of its 64-bit words.
 pub fn direct_index_candidate_bins_v3(
     script_hash: &[u8],
     seed: u64,
     hash_fns: usize,
     bins: usize,
 ) -> Result<Vec<usize>> {
-    direct_index_candidate_bins_with_schema(script_hash, seed, hash_fns, bins, true)
-}
-
-fn direct_index_candidate_bins_for_info(
-    info: &DirectTableInfo,
-    script_hash: &[u8],
-) -> Result<Vec<usize>> {
-    match info.script_hash_len {
-        DIRECT_SCRIPT_HASH_SIZE => {
-            direct_index_candidate_bins(script_hash, info.seed, info.hash_fns, info.total_items)
-        }
-        DIRECT_SCRIPT_HASH_V3_SIZE => {
-            direct_index_candidate_bins_v3(script_hash, info.seed, info.hash_fns, info.total_items)
-        }
-        other => Err(Error::InvalidInput(format!(
-            "unsupported Direct ORAM script-key width {other}"
-        ))),
-    }
-}
-
-fn direct_index_candidate_bins_with_schema(
-    script_hash: &[u8],
-    seed: u64,
-    hash_fns: usize,
-    bins: usize,
-    v3: bool,
-) -> Result<Vec<usize>> {
-    let expected_len = if v3 {
-        DIRECT_SCRIPT_HASH_V3_SIZE
-    } else {
-        DIRECT_SCRIPT_HASH_SIZE
-    };
-    if script_hash.len() != expected_len {
+    if script_hash.len() != DIRECT_SCRIPT_HASH_V3_SIZE {
         return Err(Error::InvalidInput(format!(
             "script_hash len {} != {}",
             script_hash.len(),
-            expected_len
+            DIRECT_SCRIPT_HASH_V3_SIZE
         )));
     }
     if hash_fns == 0 {
@@ -1956,11 +1666,7 @@ fn direct_index_candidate_bins_with_schema(
     let mut nonce = 0usize;
     while out.len() < hash_fns {
         let key = derive_direct_cuckoo_key(seed, nonce);
-        let bin = if v3 {
-            direct_cuckoo_hash_v3(script_hash, key, bins)
-        } else {
-            direct_cuckoo_hash(script_hash, key, bins)
-        };
+        let bin = direct_cuckoo_hash_v3(script_hash, key, bins);
         if !out.contains(&bin) {
             out.push(bin);
         }
@@ -1969,32 +1675,30 @@ fn direct_index_candidate_bins_with_schema(
     Ok(out)
 }
 
+fn direct_index_candidate_bins_for_info(
+    info: &DirectTableInfo,
+    script_hash: &[u8],
+) -> Result<Vec<usize>> {
+    if info.script_hash_len != DIRECT_SCRIPT_HASH_V3_SIZE {
+        return Err(unsupported_script_hash_len(info.script_hash_len));
+    }
+    direct_index_candidate_bins_v3(script_hash, info.seed, info.hash_fns, info.total_items)
+}
+
 fn direct_index_candidate_bins_for_width<const N: usize>(
     script_hash: &[u8],
     seed: u64,
     hash_fns: usize,
     bins: usize,
 ) -> Result<Vec<usize>> {
-    match N {
-        DIRECT_SCRIPT_HASH_SIZE => direct_index_candidate_bins(script_hash, seed, hash_fns, bins),
-        DIRECT_SCRIPT_HASH_V3_SIZE => {
-            direct_index_candidate_bins_v3(script_hash, seed, hash_fns, bins)
-        }
-        _ => Err(Error::InvalidInput(format!(
-            "unsupported Direct ORAM script-key width {N}"
-        ))),
+    if N != DIRECT_SCRIPT_HASH_V3_SIZE {
+        return Err(unsupported_script_hash_len(N));
     }
+    direct_index_candidate_bins_v3(script_hash, seed, hash_fns, bins)
 }
 
 fn derive_direct_cuckoo_key(seed: u64, hash_fn: usize) -> u64 {
     splitmix64(seed.wrapping_add((hash_fn as u64).wrapping_mul(CUCKOO_KEY_MIX)))
-}
-
-fn direct_cuckoo_hash(script_hash: &[u8], key: u64, bins: usize) -> usize {
-    let mut h = sh_a(script_hash) ^ key;
-    h ^= sh_b(script_hash);
-    h = splitmix64(h ^ sh_c(script_hash));
-    (h % bins as u64) as usize
 }
 
 fn direct_cuckoo_hash_v3(script_hash: &[u8], key: u64, bins: usize) -> usize {
@@ -2019,10 +1723,6 @@ fn sh_a(script_hash: &[u8]) -> u64 {
 
 fn sh_b(script_hash: &[u8]) -> u64 {
     u64::from_le_bytes(script_hash[8..16].try_into().expect("slice len"))
-}
-
-fn sh_c(script_hash: &[u8]) -> u64 {
-    u32::from_le_bytes(script_hash[16..20].try_into().expect("slice len")) as u64
 }
 
 fn sh_c64(script_hash: &[u8]) -> u64 {
@@ -2146,7 +1846,6 @@ mod tests {
         drop(file);
         let info = DirectTableInfo::from_index_file_v3(&path, 4, 2, 0.40, 7).unwrap();
         assert_eq!(info.item_size, 4 * DIRECT_INDEX_SLOT_V3_SIZE);
-        assert!(DirectTableInfo::from_index_file(&path, 4, 2, 0.80, 7).is_err());
         let mut source = DirectIndexPackedBlockReader::build(info.clone(), 1).unwrap();
         let binding = DirectOramDatasetBindingV2 {
             server_db_manifest_sha256: [1; 32],
@@ -2170,9 +1869,13 @@ mod tests {
         assert!(binding
             .encode_canonical()
             .starts_with(DIRECT_ORAM_DATASET_BINDING_V2_DOMAIN));
+        // The byte count of two records with 20-byte keys.
         let mut wrong_width = binding;
-        wrong_width.index_bytes = 2 * DIRECT_INDEX_INPUT_RECORD_SIZE as u64;
+        wrong_width.index_bytes = 2 * 25;
         assert!(wrong_width.validate().is_err());
+        let mut wrong_key = binding;
+        wrong_key.script_hash_len = 20;
+        assert!(wrong_key.validate().is_err());
         assert_eq!(
             source.read_bin(0).unwrap().len(),
             4 * DIRECT_INDEX_SLOT_V3_SIZE
@@ -2189,61 +1892,142 @@ mod tests {
         assert_eq!(loaded, unbound);
         assert!(loaded.require_dataset_binding_v2().is_err());
 
-        // A bound image round-trips too, in the bytes bound V3 metadata has
-        // always had.
+        // A bound image round-trips too.
         let bound_path = dir.path().join("bound.metadata");
         metadata.save(&bound_path).unwrap();
-        assert_eq!(
-            fs::read(&bound_path).unwrap(),
-            bincode::serialize(&metadata).unwrap()
-        );
         let loaded = DirectTableMetadata::load(&bound_path).unwrap();
         assert_eq!(loaded, metadata);
         assert_eq!(*loaded.require_dataset_binding_v2().unwrap(), binding);
     }
 
+    /// Inputs and stored metadata of images with 20-byte script keys are
+    /// refused: an INDEX file of 25-byte records, metadata of versions 1 and
+    /// 2 (which have no script-key width), version 3 metadata with a 20-byte
+    /// width, and metadata with a binding where none is stored.
     #[test]
-    fn historical_v2_metadata_bincode_still_loads() {
-        let binding = DirectOramDatasetBindingV1 {
-            server_db_manifest_sha256: [1; 32],
-            index_sha256: [2; 32],
-            index_bytes: 4 * DIRECT_INDEX_INPUT_RECORD_SIZE as u64,
-            index_records: 4,
-            chunk_sha256: [3; 32],
-            chunk_bytes: 3 * DIRECT_CHUNK_RECORD_SIZE as u64,
-            chunk_records: 3,
-            index_slots_per_bin: 2,
-            index_hash_fns: 2,
-            index_load_factor_ppb: 800_000_000,
-            index_seed: 7,
-        };
-        let old = DirectTableMetadataV2Legacy {
-            version: DIRECT_METADATA_VERSION_V2,
+    fn inputs_and_metadata_with_another_key_width_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Three 25-byte records are not a whole number of 37-byte records.
+        let index_path = dir.path().join(DIRECT_INDEX_INPUT_FILE);
+        fs::write(&index_path, [0x5a; 3 * 25]).unwrap();
+        let error = DirectTableInfo::from_index_file_v3(&index_path, 4, 2, 0.80, 7)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("not a multiple of the 37-byte record of 32-byte script keys"),
+            "{error}"
+        );
+
+        // The stored shape of versions 1 and 2: no script-key width, and in
+        // version 2 a binding without one.
+        #[derive(Serialize)]
+        struct WithoutKeyWidth {
+            version: u32,
+            level: DirectLevel,
+            source_path: PathBuf,
+            source_file_bytes: u64,
+            source_records: usize,
+            total_items: usize,
+            item_size: usize,
+            items_per_block: usize,
+            slots_per_bin: usize,
+            hash_fns: usize,
+            load_factor_ppb: u32,
+            seed: u64,
+            logical_blocks: usize,
+            block_payload_bytes: usize,
+        }
+        let without_key_width = |version| WithoutKeyWidth {
+            version,
             level: DirectLevel::Index,
-            source_path: PathBuf::from("legacy-index.bin"),
-            source_file_bytes: 4 * DIRECT_INDEX_INPUT_RECORD_SIZE as u64,
+            source_path: PathBuf::from("index.bin"),
+            source_file_bytes: 4 * 25,
             source_records: 4,
             total_items: 3,
-            item_size: 2 * DIRECT_INDEX_SLOT_SIZE,
+            item_size: 2 * 26,
             items_per_block: 1,
             slots_per_bin: 2,
             hash_fns: 2,
             load_factor_ppb: 800_000_000,
             seed: 7,
             logical_blocks: 3,
-            block_payload_bytes: 2 * DIRECT_INDEX_SLOT_SIZE,
-            dataset_binding: Some(binding),
+            block_payload_bytes: 2 * 26,
         };
-        let expected_bytes = bincode::serialize(&old).unwrap();
-        let current = DirectTableMetadata::from(old);
-        assert_eq!(bincode::serialize(&current).unwrap(), expected_bytes);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("direct.bin");
-        std::fs::write(&path, expected_bytes).unwrap();
-        let decoded = DirectTableMetadata::load(path).unwrap();
-        assert_eq!(decoded.script_hash_len, DIRECT_SCRIPT_HASH_SIZE);
-        assert!(decoded.dataset_binding_v2.is_none());
-        assert_eq!(decoded.dataset_binding, Some(binding));
+        let path = dir.path().join("direct.metadata");
+        let refused = |bytes: Vec<u8>| -> String {
+            fs::write(&path, bytes).unwrap();
+            DirectTableMetadata::load(&path).unwrap_err().to_string()
+        };
+        let version_1 = bincode::serialize(&without_key_width(1)).unwrap();
+        let mut version_2 = bincode::serialize(&without_key_width(2)).unwrap();
+        // `Some` of a binding: three digests, four u64 and three u32.
+        version_2.push(1);
+        version_2.extend_from_slice(&[0x11; 3 * 32 + 4 * 8 + 3 * 4]);
+        for (version, bytes) in [(1, version_1), (2, version_2)] {
+            let error = refused(bytes);
+            assert!(
+                error.contains(&format!(
+                    "unsupported direct metadata version {version}: only version 3"
+                )),
+                "{error}"
+            );
+        }
+        let error = refused(4u32.to_le_bytes().to_vec());
+        assert!(
+            error.contains("unsupported direct metadata version 4"),
+            "{error}"
+        );
+
+        // Version 3 metadata of a 32-byte-key image, then the same with the
+        // width of a 20-byte key.
+        fs::write(&index_path, [0x5a; 2 * DIRECT_INDEX_INPUT_RECORD_V3_SIZE]).unwrap();
+        let info = DirectTableInfo::from_index_file_v3(&index_path, 4, 2, 0.40, 7).unwrap();
+        let metadata = DirectTableMetadata::from_info(&info, 1).unwrap();
+        metadata.save(&path).unwrap();
+        let stored = fs::read(&path).unwrap();
+        // version (4 bytes), level (4), then the width as a u64.
+        assert_eq!(stored[8..16], 32u64.to_le_bytes());
+        let mut key_20 = stored.clone();
+        key_20[8..16].copy_from_slice(&20u64.to_le_bytes());
+        let error = refused(key_20);
+        assert!(
+            error.contains("unsupported Direct ORAM script-key width 20: only 32-byte script keys"),
+            "{error}"
+        );
+        let mut wrong_width = metadata.clone();
+        wrong_width.script_hash_len = 20;
+        assert!(wrong_width.validate().is_err());
+        assert!(wrong_width.save(&path).is_err());
+        let mut wrong_version = metadata.clone();
+        wrong_version.version = 2;
+        assert!(wrong_version.validate().is_err());
+        let mut info_20 = info.clone();
+        info_20.script_hash_len = 20;
+        assert!(DirectTableMetadata::from_info(&info_20, 1).is_err());
+        assert!(DirectIndexPackedBlockReader::build(info_20, 1).is_err());
+
+        // Unbound metadata ends in two absent options; a value in the first
+        // is a binding of another kind.
+        assert_eq!(stored[stored.len() - 2..], [0, 0]);
+        let mut other_binding = stored[..stored.len() - 2].to_vec();
+        other_binding.push(1);
+        other_binding.extend_from_slice(&[0x11; 3 * 32 + 4 * 8 + 3 * 4]);
+        other_binding.push(0);
+        let error = refused(other_binding);
+        assert!(
+            error.contains("dataset binding other than the one for 32-byte script keys"),
+            "{error}"
+        );
+
+        // A lookup key of another width is refused before any ORAM read.
+        let error = direct_index_candidate_bins_for_width::<20>(&[0; 20], 7, 2, 16)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("unsupported Direct ORAM script-key width 20"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2251,7 +2035,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DIRECT_CHUNKS_INPUT_FILE);
         write_chunks(&path, 3);
-        let info = DirectTableInfo::from_chunks_file(&path).unwrap();
+        let info = DirectTableInfo::from_chunks_file_v3(&path).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         let sha256: [u8; 32] = Sha256::digest(&bytes).into();
         assert_eq!(read_verified_source(&info, &sha256).unwrap(), bytes);
@@ -2271,14 +2055,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DIRECT_INDEX_INPUT_FILE);
         write_index_records(&path, 32);
-        let info = DirectTableInfo::from_index_file(&path, 4, 2, 0.80, 7).unwrap();
+        let info = DirectTableInfo::from_index_file_v3(&path, 4, 2, 0.80, 7).unwrap();
         let mut source = DirectIndexPackedBlockReader::build(info, 3).unwrap();
 
         for record_idx in [0usize, 7, 31] {
             let record = read_test_record(&path, record_idx);
-            let script_hash: [u8; DIRECT_SCRIPT_HASH_SIZE] =
-                record[..DIRECT_SCRIPT_HASH_SIZE].try_into().unwrap();
-            let bins = direct_index_candidate_bins(
+            let script_hash: [u8; DIRECT_SCRIPT_HASH_V3_SIZE] =
+                record[..DIRECT_SCRIPT_HASH_V3_SIZE].try_into().unwrap();
+            let bins = direct_index_candidate_bins_v3(
                 &script_hash,
                 source.metadata.seed,
                 source.metadata.hash_fns,
@@ -2288,8 +2072,8 @@ mod tests {
             let mut matched = false;
             for bin in bins {
                 let payload = source.read_bin(bin).unwrap();
-                for slot in payload.chunks_exact(DIRECT_INDEX_SLOT_SIZE) {
-                    if slot[0] == 1 && slot[1..21] == script_hash {
+                for slot in payload.chunks_exact(DIRECT_INDEX_SLOT_V3_SIZE) {
+                    if slot[0] == 1 && slot[1..33] == script_hash {
                         assert_eq!(&slot[1..], record.as_slice());
                         matched = true;
                     }
@@ -2304,7 +2088,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DIRECT_CHUNKS_INPUT_FILE);
         write_chunks(&path, 11);
-        let info = DirectTableInfo::from_chunks_file(&path).unwrap();
+        let info = DirectTableInfo::from_chunks_file_v3(&path).unwrap();
         let mut source = DirectChunkPackedBlockReader::open(info, 4).unwrap();
 
         assert_eq!(source.logical_blocks(), 3);
@@ -2331,7 +2115,7 @@ mod tests {
         write_index_records(&index_path, 40);
         write_chunks(&chunk_path, 17);
 
-        let index_info = DirectTableInfo::from_index_file(&index_path, 4, 2, 0.80, 11).unwrap();
+        let index_info = DirectTableInfo::from_index_file_v3(&index_path, 4, 2, 0.80, 11).unwrap();
         let index_source = DirectIndexPackedBlockReader::build(index_info, 3).unwrap();
         let index_metadata = index_source.metadata().clone();
         let index_params = OramParams::with_leaves(
@@ -2364,42 +2148,42 @@ mod tests {
         .unwrap();
         let mut index_reader = CircuitDirectIndexReader::new(index_metadata, index_oram).unwrap();
         let record = read_test_record(&index_path, 19);
-        let script_hash: [u8; DIRECT_SCRIPT_HASH_SIZE] =
-            record[..DIRECT_SCRIPT_HASH_SIZE].try_into().unwrap();
+        let script_hash: [u8; DIRECT_SCRIPT_HASH_V3_SIZE] =
+            record[..DIRECT_SCRIPT_HASH_V3_SIZE].try_into().unwrap();
         let lookup = index_reader.lookup(script_hash, 2).unwrap();
         assert!(lookup.found);
         assert_eq!(
             lookup.start_chunk_id,
-            u32::from_le_bytes(record[20..24].try_into().unwrap())
+            u32::from_le_bytes(record[32..36].try_into().unwrap())
         );
-        assert_eq!(lookup.num_chunks, record[24]);
+        assert_eq!(lookup.num_chunks, record[36]);
         let record = read_test_record(&index_path, 27);
-        let script_hash: [u8; DIRECT_SCRIPT_HASH_SIZE] =
-            record[..DIRECT_SCRIPT_HASH_SIZE].try_into().unwrap();
+        let script_hash: [u8; DIRECT_SCRIPT_HASH_V3_SIZE] =
+            record[..DIRECT_SCRIPT_HASH_V3_SIZE].try_into().unwrap();
         let lookup = index_reader.lookup_batched(script_hash, 2).unwrap();
         assert!(lookup.found);
         assert_eq!(
             lookup.start_chunk_id,
-            u32::from_le_bytes(record[20..24].try_into().unwrap())
+            u32::from_le_bytes(record[32..36].try_into().unwrap())
         );
-        assert_eq!(lookup.num_chunks, record[24]);
+        assert_eq!(lookup.num_chunks, record[36]);
         let batch_records = [5usize, 33usize]
             .into_iter()
             .map(|record_idx| read_test_record(&index_path, record_idx))
             .collect::<Vec<_>>();
         let batch_hashes = batch_records
             .iter()
-            .map(|record| record[..DIRECT_SCRIPT_HASH_SIZE].try_into().unwrap())
-            .collect::<Vec<[u8; DIRECT_SCRIPT_HASH_SIZE]>>();
+            .map(|record| record[..DIRECT_SCRIPT_HASH_V3_SIZE].try_into().unwrap())
+            .collect::<Vec<[u8; DIRECT_SCRIPT_HASH_V3_SIZE]>>();
         let batch = index_reader.lookup_many_batched(&batch_hashes, 2).unwrap();
         assert_eq!(batch.lookups.len(), batch_hashes.len());
         for (lookup, record) in batch.lookups.iter().zip(&batch_records) {
             assert!(lookup.found);
             assert_eq!(
                 lookup.start_chunk_id,
-                u32::from_le_bytes(record[20..24].try_into().unwrap())
+                u32::from_le_bytes(record[32..36].try_into().unwrap())
             );
-            assert_eq!(lookup.num_chunks, record[24]);
+            assert_eq!(lookup.num_chunks, record[36]);
         }
         assert!(batch.drained_evictions > 0);
         assert_eq!(
@@ -2407,7 +2191,7 @@ mod tests {
             (index_reader.metadata.hash_fns * 2 * 2) as u64
         );
 
-        let chunk_info = DirectTableInfo::from_chunks_file(&chunk_path).unwrap();
+        let chunk_info = DirectTableInfo::from_chunks_file_v3(&chunk_path).unwrap();
         let chunk_source = DirectChunkPackedBlockReader::open(chunk_info, 5).unwrap();
         let chunk_metadata = chunk_source.metadata().clone();
         let chunk_params = OramParams::with_leaves(
@@ -2450,12 +2234,14 @@ mod tests {
         assert_eq!(chunk_reader.read_dummy_many(3, 2).unwrap(), 6);
     }
 
+    /// The canonical encoding of the dataset binding and the stored
+    /// metadata files, byte for byte.
     #[test]
-    fn dataset_binding_canonical_encoding_and_digest_are_stable() {
-        let binding = DirectOramDatasetBindingV1 {
+    fn dataset_binding_encoding_and_stored_metadata_bytes_are_stable() {
+        let binding = DirectOramDatasetBindingV2 {
             server_db_manifest_sha256: [1; 32],
             index_sha256: [2; 32],
-            index_bytes: 50,
+            index_bytes: 2 * DIRECT_INDEX_INPUT_RECORD_V3_SIZE as u64,
             index_records: 2,
             chunk_sha256: [3; 32],
             chunk_bytes: 120,
@@ -2464,117 +2250,114 @@ mod tests {
             index_hash_fns: 2,
             index_load_factor_ppb: 200_000_000,
             index_seed: 7,
+            script_hash_len: 32,
         };
         binding.validate().unwrap();
-        let encoded = binding.encode_canonical();
-        assert_eq!(
-            encoded.len(),
-            DIRECT_ORAM_DATASET_BINDING_V1_DOMAIN.len() + 148
-        );
-        assert!(encoded.starts_with(DIRECT_ORAM_DATASET_BINDING_V1_DOMAIN));
+        let mut expected = b"BitcoinPIR/direct-oram/dataset-binding/v2\0".to_vec();
+        expected.extend_from_slice(&[1; 32]);
+        expected.extend_from_slice(&[2; 32]);
+        expected.extend_from_slice(&74u64.to_le_bytes());
+        expected.extend_from_slice(&2u64.to_le_bytes());
+        expected.extend_from_slice(&[3; 32]);
+        expected.extend_from_slice(&120u64.to_le_bytes());
+        expected.extend_from_slice(&3u64.to_le_bytes());
+        expected.extend_from_slice(&4u32.to_le_bytes());
+        expected.extend_from_slice(&2u32.to_le_bytes());
+        expected.extend_from_slice(&200_000_000u32.to_le_bytes());
+        expected.extend_from_slice(&7u64.to_le_bytes());
+        expected.extend_from_slice(&32u32.to_le_bytes());
+        assert_eq!(expected.len(), 42 + 152);
+        assert_eq!(binding.encode_canonical(), expected);
         assert_eq!(
             hex::encode(binding.digest()),
-            "37c671b912d061d465bf39d00f0f90eac867200b38463ba6f6ee102c5f43d234"
+            "1bd7946dc7b10e9a7f1f027c5c35b360b7c143f2925b262934ac03a31bf514a3"
         );
         let mut changed = binding;
         changed.index_seed = 8;
         assert_ne!(binding.digest(), changed.digest());
-    }
 
-    #[test]
-    fn metadata_v2_roundtrips_binding_and_legacy_v1_stays_unbound() {
+        let index = DirectTableInfo {
+            level: DirectLevel::Index,
+            script_hash_len: DIRECT_SCRIPT_HASH_V3_SIZE,
+            path: PathBuf::from(DIRECT_INDEX_INPUT_FILE),
+            file_bytes: 2 * DIRECT_INDEX_INPUT_RECORD_V3_SIZE as u64,
+            records: 2,
+            slots_per_bin: 4,
+            hash_fns: 2,
+            load_factor: 0.20,
+            seed: 7,
+            total_items: 3,
+            item_size: 4 * DIRECT_INDEX_SLOT_V3_SIZE,
+        };
+        let chunk = DirectTableInfo {
+            level: DirectLevel::Chunk,
+            script_hash_len: DIRECT_SCRIPT_HASH_V3_SIZE,
+            path: PathBuf::from(DIRECT_CHUNKS_INPUT_FILE),
+            file_bytes: 120,
+            records: 3,
+            slots_per_bin: 1,
+            hash_fns: 0,
+            load_factor: 1.0,
+            seed: 0,
+            total_items: 3,
+            item_size: DIRECT_CHUNK_RECORD_SIZE,
+        };
         let dir = tempfile::tempdir().unwrap();
-        let index_path = dir.path().join(DIRECT_INDEX_INPUT_FILE);
-        write_index_records(&index_path, 2);
-        let info = DirectTableInfo::from_index_file(&index_path, 4, 2, 0.20, 7).unwrap();
-        let binding = DirectOramDatasetBindingV1 {
-            server_db_manifest_sha256: [1; 32],
-            index_sha256: [2; 32],
-            index_bytes: 50,
-            index_records: 2,
-            chunk_sha256: [3; 32],
-            chunk_bytes: 120,
-            chunk_records: 3,
-            index_slots_per_bin: 4,
-            index_hash_fns: 2,
-            index_load_factor_ppb: 200_000_000,
-            index_seed: 7,
+        let stored = |name: &str, metadata: &DirectTableMetadata| {
+            let path = dir.path().join(name);
+            metadata.save(&path).unwrap();
+            assert_eq!(&DirectTableMetadata::load(&path).unwrap(), metadata);
+            let bytes = fs::read(&path).unwrap();
+            (bytes.len(), hex::encode(Sha256::digest(&bytes)))
         };
-        let bound = DirectTableMetadata::from_info(&info, 2)
-            .unwrap()
-            .bind_dataset(binding)
-            .unwrap();
-        let v2_path = dir.path().join("bound.metadata");
-        bound.save(&v2_path).unwrap();
-        let loaded = DirectTableMetadata::load(&v2_path).unwrap();
-        assert_eq!(loaded.version, 2);
-        assert_eq!(*loaded.require_dataset_binding().unwrap(), binding);
-
-        // The V1 and V2 files keep their historical bytes: the shape before
-        // the script-key width and the V3 binding existed.
-        let v2_shape = |version, dataset_binding| DirectTableMetadataV2Legacy {
-            version,
-            level: bound.level,
-            source_path: bound.source_path.clone(),
-            source_file_bytes: bound.source_file_bytes,
-            source_records: bound.source_records,
-            total_items: bound.total_items,
-            item_size: bound.item_size,
-            items_per_block: bound.items_per_block,
-            slots_per_bin: bound.slots_per_bin,
-            hash_fns: bound.hash_fns,
-            load_factor_ppb: bound.load_factor_ppb,
-            seed: bound.seed,
-            logical_blocks: bound.logical_blocks,
-            block_payload_bytes: bound.block_payload_bytes,
-            dataset_binding,
-        };
+        let unbound_index = DirectTableMetadata::from_info(&index, 2).unwrap();
+        let unbound_chunk = DirectTableMetadata::from_info(&chunk, 2).unwrap();
         assert_eq!(
-            fs::read(&v2_path).unwrap(),
-            bincode::serialize(&v2_shape(2, Some(binding))).unwrap()
+            stored("unbound-index", &unbound_index),
+            (
+                138,
+                "db6022fdb87bf670112d2f40870d55d625f4e4abd0d2c564d9b14d89d3472114".to_owned()
+            )
         );
-        let v1_path = dir.path().join("unbound-v1.metadata");
-        let unbound_v1 = DirectTableMetadata::from_info(&info, 2).unwrap();
-        unbound_v1.save(&v1_path).unwrap();
         assert_eq!(
-            fs::read(&v1_path).unwrap(),
-            bincode::serialize(&v2_shape(1, None)).unwrap()
+            stored("unbound-chunk", &unbound_chunk),
+            (
+                132,
+                "2c9bde4406e68444dd73b85a2a4017b1d3fbeb57396f73c538262c3d7191d976".to_owned()
+            )
         );
-        assert_eq!(DirectTableMetadata::load(&v1_path).unwrap(), unbound_v1);
-
-        let legacy = DirectTableMetadataV1 {
-            version: 1,
-            level: bound.level,
-            source_path: bound.source_path.clone(),
-            source_file_bytes: bound.source_file_bytes,
-            source_records: bound.source_records,
-            total_items: bound.total_items,
-            item_size: bound.item_size,
-            items_per_block: bound.items_per_block,
-            slots_per_bin: bound.slots_per_bin,
-            hash_fns: bound.hash_fns,
-            load_factor_ppb: bound.load_factor_ppb,
-            seed: bound.seed,
-            logical_blocks: bound.logical_blocks,
-            block_payload_bytes: bound.block_payload_bytes,
-        };
-        let legacy_path = dir.path().join("legacy.metadata");
-        fs::write(&legacy_path, bincode::serialize(&legacy).unwrap()).unwrap();
-        let loaded_legacy = DirectTableMetadata::load(&legacy_path).unwrap();
-        assert_eq!(loaded_legacy.version, 1);
-        assert!(loaded_legacy.require_dataset_binding().is_err());
+        assert_eq!(
+            stored(
+                "bound-index",
+                &unbound_index.bind_dataset_v2(binding).unwrap()
+            ),
+            (
+                290,
+                "0d46f12e17f2b0e64893c99ed59426cf2fc6a79271d1bedb4021dd52e01fb2dd".to_owned()
+            )
+        );
+        assert_eq!(
+            stored(
+                "bound-chunk",
+                &unbound_chunk.bind_dataset_v2(binding).unwrap()
+            ),
+            (
+                284,
+                "0590681c46332e18a1becb3c1af44791bea45ef876e45c4a85062b4f6d2624ab".to_owned()
+            )
+        );
     }
 
     fn write_index_records(path: &Path, records: usize) {
         let mut file = File::create(path).unwrap();
         for idx in 0..records {
-            let mut record = [0u8; DIRECT_INDEX_INPUT_RECORD_SIZE];
-            for (byte_idx, byte) in record[..DIRECT_SCRIPT_HASH_SIZE].iter_mut().enumerate() {
+            let mut record = [0u8; DIRECT_INDEX_INPUT_RECORD_V3_SIZE];
+            for (byte_idx, byte) in record[..DIRECT_SCRIPT_HASH_V3_SIZE].iter_mut().enumerate() {
                 *byte = splitmix64(((idx * 257 + byte_idx) as u64) ^ 0xa5).to_le_bytes()[0];
             }
             let start_chunk = (idx as u32) * 3;
-            record[20..24].copy_from_slice(&start_chunk.to_le_bytes());
-            record[24] = (idx % 8 + 1) as u8;
+            record[32..36].copy_from_slice(&start_chunk.to_le_bytes());
+            record[36] = (idx % 8 + 1) as u8;
             file.write_all(&record).unwrap();
         }
     }
@@ -2589,7 +2372,7 @@ mod tests {
 
     fn read_test_record(path: &Path, record_idx: usize) -> Vec<u8> {
         let bytes = fs::read(path).unwrap();
-        let start = record_idx * DIRECT_INDEX_INPUT_RECORD_SIZE;
-        bytes[start..start + DIRECT_INDEX_INPUT_RECORD_SIZE].to_vec()
+        let start = record_idx * DIRECT_INDEX_INPUT_RECORD_V3_SIZE;
+        bytes[start..start + DIRECT_INDEX_INPUT_RECORD_V3_SIZE].to_vec()
     }
 }

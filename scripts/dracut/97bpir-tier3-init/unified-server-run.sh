@@ -471,7 +471,6 @@ build_direct_oram() {
         "$out_dir" "$log_file" "$ORAM_SERVER" build-direct \
         --index-file "$index_file" \
         --chunks-file "$chunks_file" \
-        --schema-v3 \
         --out-dir "$out_dir" \
         --trusted-state-dir "$trusted_state_dir" \
         --level all \
