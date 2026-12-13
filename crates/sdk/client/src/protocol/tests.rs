@@ -1,27 +1,32 @@
 use super::*;
 
+/// The extension blocks of a catalog of `entries` databases: zero seeds and
+/// no anchor, then one `schema` record per database.
+fn extension_blocks(entries: usize, schema: [u8; 3]) -> Vec<u8> {
+    let mut out = vec![0x01];
+    for _ in 0..entries {
+        out.extend_from_slice(&[0u8; 17]);
+    }
+    out.push(0x02);
+    for _ in 0..entries {
+        out.extend_from_slice(&schema);
+    }
+    out
+}
+
+const DB_V3: [u8; 3] = [3, 32, 8];
+
 /// Round-trip one full catalog entry through `decode_catalog`, mirroring
 /// the server encoder's exact byte layout.
 #[test]
 fn decode_catalog_single_entry() {
-    // 1 num_dbs + entry(1 db_id + 1 db_type + 1 name_len + 4 name + 29 fixed)
-    let mut buf = vec![
-        1u8, // num_dbs
-        0u8, // db_id
-        0u8, // db_type (full)
-        4u8, // name_len
-    ];
-    buf.extend_from_slice(b"main");
-    buf.extend_from_slice(&0u32.to_le_bytes()); // base_height
-    buf.extend_from_slice(&900_000u32.to_le_bytes()); // height
-    buf.extend_from_slice(&750_000u32.to_le_bytes()); // index_bins
-    buf.extend_from_slice(&1_500_000u32.to_le_bytes()); // chunk_bins
-    buf.push(75u8); // index_k
-    buf.push(80u8); // chunk_k
-    buf.extend_from_slice(&0xdead_beef_cafe_f00du64.to_le_bytes()); // tag_seed
-    buf.push(17u8); // dpf_n_index
-    buf.push(18u8); // dpf_n_chunk
-    buf.push(1u8); // has_bucket_merkle
+    let mut buf = catalog_entries(750_000, 1_500_000, 75, 80);
+    buf.push(0x01);
+    buf.extend_from_slice(&0x1111_2222_3333_4444u64.to_le_bytes()); // index_master_seed
+    buf.extend_from_slice(&0x5555_6666_7777_8888u64.to_le_bytes()); // chunk_master_seed
+    buf.push(0); // no anchor
+    buf.push(0x02);
+    buf.extend_from_slice(&DB_V3);
 
     let catalog = decode_catalog(&buf).expect("decode");
     assert_eq!(catalog.databases.len(), 1);
@@ -36,6 +41,59 @@ fn decode_catalog_single_entry() {
     assert_eq!(db.chunk_k, 80);
     assert_eq!(db.tag_seed, 0xdead_beef_cafe_f00d);
     assert!(db.has_bucket_merkle);
+    assert_eq!(db.index_master_seed, 0x1111_2222_3333_4444);
+    assert_eq!(db.chunk_master_seed, 0x5555_6666_7777_8888);
+    assert_eq!(db.anchor_kind, 0);
+}
+
+/// A catalog entry is queried with 32-byte script hashes and 8-byte tags
+/// only. An entry without a schema record, or with another one, fails the
+/// decode: no layout is assumed for it.
+#[test]
+fn decode_catalog_requires_the_schema_record_of_every_entry() {
+    let entries = catalog_entries(750_000, 1_500_000, 75, 80);
+    let decode_error = |bytes: &[u8]| match decode_catalog(bytes) {
+        Err(PirError::Decode(message)) => message,
+        other => panic!("expected a decode error, got {other:?}"),
+    };
+
+    // No extension at all, and the seed block without the schema block.
+    assert!(decode_error(&entries).contains("no schema extension"));
+    let mut seeds_only = entries.clone();
+    seeds_only.extend_from_slice(&extension_blocks(1, DB_V3)[..18]);
+    assert!(decode_error(&seeds_only).contains("no schema extension"));
+
+    // A record that is not (3, 32, 8).
+    for record in [[2, 20, 8], [3, 20, 8], [3, 32, 16], [4, 32, 8], [0, 0, 0]] {
+        let mut bytes = entries.clone();
+        bytes.extend_from_slice(&extension_blocks(1, record));
+        let message = decode_error(&bytes);
+        assert!(message.contains("schema record"), "{record:?}: {message}");
+    }
+
+    // A schema block shorter than its entries.
+    let mut truncated = entries.clone();
+    truncated.extend_from_slice(&extension_blocks(1, DB_V3));
+    truncated.pop();
+    assert!(decode_error(&truncated).contains("truncated catalog schema extension"));
+
+    // Two entries, the second with another record.
+    let mut two = entries.clone();
+    two[0] = 2;
+    let mut second = entries[1..].to_vec();
+    second[0] = 1; // db_id
+    two.extend_from_slice(&second);
+    let mut blocks = extension_blocks(2, DB_V3);
+    let len = blocks.len();
+    blocks[len - 3..].copy_from_slice(&[2, 20, 8]);
+    let mut mixed = two.clone();
+    mixed.extend_from_slice(&blocks);
+    assert!(decode_error(&mixed).contains("DB 1"));
+    two.extend_from_slice(&extension_blocks(2, DB_V3));
+    assert_eq!(decode_catalog(&two).unwrap().databases.len(), 2);
+
+    // A catalog that lists no database has nothing to describe.
+    assert!(decode_catalog(&[0]).unwrap().databases.is_empty());
 }
 
 #[test]
@@ -44,9 +102,9 @@ fn decode_catalog_rejects_empty() {
     assert!(matches!(err, PirError::Decode(_)));
 }
 
-/// Build the same well-formed single-entry catalog as
-/// `decode_catalog_single_entry`, with caller-chosen geometry.
-fn catalog_with_geometry(index_bins: u32, chunk_bins: u32, index_k: u8, chunk_k: u8) -> Vec<u8> {
+/// The entry section of a single-entry catalog with caller-chosen geometry:
+/// 1 num_dbs + entry(1 db_id + 1 db_type + 1 name_len + 4 name + 29 fixed).
+fn catalog_entries(index_bins: u32, chunk_bins: u32, index_k: u8, chunk_k: u8) -> Vec<u8> {
     let mut buf = vec![
         1u8, // num_dbs
         0u8, // db_id
@@ -64,6 +122,13 @@ fn catalog_with_geometry(index_bins: u32, chunk_bins: u32, index_k: u8, chunk_k:
     buf.push(17u8); // dpf_n_index
     buf.push(18u8); // dpf_n_chunk
     buf.push(1u8); // has_bucket_merkle
+    buf
+}
+
+/// A well-formed single-entry catalog with caller-chosen geometry.
+fn catalog_with_geometry(index_bins: u32, chunk_bins: u32, index_k: u8, chunk_k: u8) -> Vec<u8> {
+    let mut buf = catalog_entries(index_bins, chunk_bins, index_k, chunk_k);
+    buf.extend_from_slice(&extension_blocks(1, DB_V3));
     buf
 }
 
@@ -139,10 +204,10 @@ fn reject_error_response_requires_canonical_exact_envelope() {
         reject_error_response(&body, "query"),
         Err(PirError::Decode(_))
     ));
-    assert!(reject_error_response(&[RESP_DB_CATALOG], "query").is_ok());
+    assert!(reject_error_response(&[RESP_DB_CATALOG_V2], "query").is_ok());
 }
 
-// ─── Catalog fetch: schema-aware opcode with legacy fallback ────────────────
+// ─── Catalog fetch ──────────────────────────────────────────────────────────
 
 /// Answers each request with the next scripted reply.
 struct ScriptedTransport {
@@ -203,43 +268,41 @@ fn error_reply(message: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn catalog_request_uses_the_schema_aware_opcode() {
+async fn catalog_request_sends_one_catalog_frame() {
     let mut transport = ScriptedTransport::new(vec![catalog_reply(RESP_DB_CATALOG_V2)]);
     let mut rounds = Vec::new();
     let catalog = request_catalog(&mut transport, &mut rounds).await.unwrap();
     assert_eq!(catalog.databases.len(), 1);
     assert_eq!(transport.opcodes(), [REQ_GET_DB_CATALOG_V2]);
+    assert_eq!(transport.requests[0], [1, 0, 0, 0, 0x16]);
     assert_eq!(rounds.len(), 1);
     assert_eq!(rounds[0].0, 5);
 }
 
-/// A server that predates the schema-aware opcode answers `RESP_ERROR` and
-/// keeps the connection; the legacy catalog is then all it can hold.
+/// A server error ends the fetch: no other catalog request follows, even
+/// when the server would answer one.
 #[tokio::test]
-async fn catalog_request_falls_back_on_a_server_without_the_new_opcode() {
+async fn catalog_request_does_not_retry_after_a_server_error() {
     let mut transport = ScriptedTransport::new(vec![
         error_reply("unsupported request 0x16 for query role"),
-        catalog_reply(RESP_DB_CATALOG),
+        catalog_reply(0x02),
     ]);
     let mut rounds = Vec::new();
-    let catalog = request_catalog(&mut transport, &mut rounds).await.unwrap();
-    assert_eq!(catalog.databases.len(), 1);
-    assert_eq!(
-        transport.opcodes(),
-        [REQ_GET_DB_CATALOG_V2, REQ_GET_DB_CATALOG]
+    let error = request_catalog(&mut transport, &mut rounds)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, PirError::ServerError(ref text) if text.ends_with("for query role")),
+        "{error}"
     );
-    assert_eq!(rounds.len(), 2);
+    assert_eq!(transport.opcodes(), [REQ_GET_DB_CATALOG_V2]);
+    assert_eq!(rounds.len(), 1);
 }
 
 #[tokio::test]
-async fn catalog_request_rejects_an_answer_to_the_other_opcode() {
-    let rejected = [
-        vec![catalog_reply(RESP_DB_CATALOG)],
-        vec![error_reply("no"), catalog_reply(RESP_DB_CATALOG_V2)],
-        vec![Vec::new()],
-    ];
-    for replies in rejected {
-        let mut transport = ScriptedTransport::new(replies);
+async fn catalog_request_rejects_an_answer_of_another_variant() {
+    for reply in [catalog_reply(0x02), Vec::new()] {
+        let mut transport = ScriptedTransport::new(vec![reply]);
         let error = request_catalog(&mut transport, &mut Vec::new())
             .await
             .unwrap_err();
@@ -250,29 +313,19 @@ async fn catalog_request_rejects_an_answer_to_the_other_opcode() {
             ),
             "{error}"
         );
+        assert_eq!(transport.opcodes(), [REQ_GET_DB_CATALOG_V2]);
     }
-
-    let mut transport = ScriptedTransport::new(vec![error_reply("no"), error_reply("still no")]);
-    let error = request_catalog(&mut transport, &mut Vec::new())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, PirError::ServerError(ref text) if text.ends_with("still no")),
-        "{error}"
-    );
 }
 
+/// Every step of a plan must name a database of the catalog.
 #[test]
-fn a_key_batch_has_one_schema() {
-    let v2 = ScriptKey::Hash160([1; 20]);
-    let v3 = ScriptKey::Sha256([2; 32]);
-    assert_eq!(batch_schema(&[]).unwrap(), DbSchema::V3);
-    assert_eq!(batch_schema(&[v2, v2]).unwrap(), DbSchema::V2);
-    assert_eq!(batch_schema(&[v3]).unwrap(), DbSchema::V3);
-    for mixed in [[v2, v3], [v3, v2]] {
-        assert!(matches!(
-            batch_schema(&mixed),
-            Err(PirError::InvalidScriptHash(_))
-        ));
-    }
+fn a_sync_plan_must_name_catalog_databases() {
+    let catalog = decode_catalog(&catalog_with_geometry(750_000, 1_500_000, 75, 80)).unwrap();
+    let mut plan = pir_sdk::compute_sync_plan(&catalog, None).unwrap();
+    validate_sync_plan(&catalog, &plan).unwrap();
+    plan.steps[0].db_id = 9;
+    assert!(matches!(
+        validate_sync_plan(&catalog, &plan),
+        Err(PirError::DatabaseNotFound(9))
+    ));
 }

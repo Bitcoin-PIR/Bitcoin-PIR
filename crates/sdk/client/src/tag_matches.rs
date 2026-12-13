@@ -7,10 +7,10 @@
 //! the rounds on the wire are those of an unambiguous query), and the result
 //! is returned unverified: `merkle_verified = false`, whatever the Merkle
 //! proofs say. A database build refuses two keys with one tag
-//! (`tools/db-builder/src/tag_check.rs`), so an honest DB V3 database has no
-//! such script.
+//! (`tools/db-builder/src/tag_check.rs`), so an honest database has no such
+//! script.
 
-use pir_sdk::{DatabaseInfo, QueryResult, ScriptKey};
+use pir_sdk::{DatabaseInfo, QueryResult, ScriptHash};
 
 /// Tracks, over the INDEX bins probed for one script, whether two slots
 /// carry its tag with different payloads.
@@ -50,14 +50,14 @@ impl TagMatches {
 /// script whose probed INDEX bins (`bins_of(query)`) are ambiguous.
 pub(crate) fn mark_ambiguous_results<'a, B>(
     results: &mut [Option<QueryResult>],
-    script_keys: &[ScriptKey],
+    script_hashes: &[ScriptHash],
     db_info: &DatabaseInfo,
     bins_of: impl Fn(usize) -> B,
 ) where
     B: Iterator<Item = &'a [u8]>,
 {
-    for (query, key) in script_keys.iter().enumerate().take(results.len()) {
-        let tag = key.tag(db_info.tag_seed);
+    for (query, script_hash) in script_hashes.iter().enumerate().take(results.len()) {
+        let tag = pir_core::hash::compute_tag_v3(db_info.tag_seed, script_hash);
         let mut matches = TagMatches::default();
         for bin in bins_of(query) {
             matches.scan(bin, &tag, db_info.index_slot_size());

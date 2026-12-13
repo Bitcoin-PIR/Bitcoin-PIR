@@ -168,7 +168,6 @@ pub(super) fn session_db_info() -> DatabaseInfo {
         chunk_master_seed: 2,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: pir_sdk::DbSchema::V2,
     }
 }
 
@@ -412,7 +411,6 @@ pub(super) fn sample_db_info() -> DatabaseInfo {
         chunk_master_seed: 0xEEEE_FFFF_0000_1111,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: pir_sdk::DbSchema::V2,
     }
 }
 

@@ -27,7 +27,7 @@
 // See `tests/common/mod.rs`.
 mod common;
 
-use pir_sdk::{compute_sync_plan_for_schema, DbSchema, DualSchemaPirClient, ScriptKey};
+use pir_sdk::{compute_sync_plan, ScriptHash};
 use pir_sdk_client::{
     DatabaseProofPolicy, DpfClient, HarmonyClient, PirClient, PirError, SyncResult, WsConnection,
 };
@@ -72,19 +72,19 @@ fn onion_url() -> String {
     std::env::var("PIR_ONION_URL").unwrap_or_else(|_| DEFAULT_ONION_URL.into())
 }
 
-/// A script key that is not in the database: 32 zero bytes (the production
-/// databases are DB V3, keyed by SHA-256 of the scriptPubKey). The query
+/// A script key that is not in the database: 32 zero bytes (the databases
+/// are keyed by SHA-256 of the scriptPubKey). The query
 /// exercises the "not found" Merkle verification path, the more important
 /// one: it proves that per-bucket Merkle verification across both cuckoo
 /// positions is working.
-fn test_script_key() -> ScriptKey {
-    ScriptKey::Sha256([0u8; 32])
+fn test_script_key() -> ScriptHash {
+    [0u8; 32]
 }
 
-/// The id of the database the tests query: the catalog's DB V3 database.
+/// The id of the database the tests query: the catalog's best full snapshot.
 async fn main_db_id(client: &mut DpfClient) -> u8 {
     let catalog = client.fetch_catalog().await.expect("fetch_catalog failed");
-    common::main_db(&catalog).expect("no DB V3 database").db_id
+    common::main_db(&catalog).expect("no full snapshot").db_id
 }
 
 #[tokio::test]
@@ -132,7 +132,7 @@ async fn test_dpf_client_sync_empty() {
     client.connect().await.expect("connect failed");
 
     // Sync with no script keys
-    let result = client.sync_keys(&[], None).await.expect("sync failed");
+    let result = client.sync(&[], None).await.expect("sync failed");
 
     assert!(result.results.is_empty());
     assert!(result.synced_height > 0);
@@ -154,10 +154,7 @@ async fn test_dpf_client_sync_single() {
         .expect("live DPF session setup failed");
 
     let script_keys = vec![test_script_key()];
-    let result = client
-        .sync_keys(&script_keys, None)
-        .await
-        .expect("sync failed");
+    let result = client.sync(&script_keys, None).await.expect("sync failed");
 
     assert_eq!(result.results.len(), 1);
     assert!(result.synced_height > 0);
@@ -183,7 +180,7 @@ async fn test_dpf_client_query_batch() {
 
     let script_keys = vec![test_script_key()];
     let results = client
-        .query_keys(&script_keys, db_id)
+        .query_batch(&script_keys, db_id)
         .await
         .expect("query_batch failed");
 
@@ -218,20 +215,17 @@ async fn test_dpf_client_multiple_queries() {
         .expect("live DPF session setup failed");
 
     // Create multiple distinct script keys
-    let script_keys: Vec<ScriptKey> = (0..5)
+    let script_keys: Vec<ScriptHash> = (0..5)
         .map(|i| {
             let mut hash = [0u8; 32];
             hash[0] = i as u8;
             hash[1] = (i * 17) as u8;
             hash[2] = (i * 31) as u8;
-            ScriptKey::Sha256(hash)
+            hash
         })
         .collect();
 
-    let result = client
-        .sync_keys(&script_keys, None)
-        .await
-        .expect("sync failed");
+    let result = client.sync(&script_keys, None).await.expect("sync failed");
 
     assert_eq!(result.results.len(), 5);
 
@@ -253,10 +247,7 @@ async fn test_dpf_client_sync_with_cached_height() {
     let script_keys = vec![test_script_key()];
 
     // First sync
-    let result1 = client
-        .sync_keys(&script_keys, None)
-        .await
-        .expect("sync failed");
+    let result1 = client.sync(&script_keys, None).await.expect("sync failed");
     let height = result1.synced_height;
 
     // Second sync resumes from the first one's results: only the delta
@@ -265,10 +256,9 @@ async fn test_dpf_client_sync_with_cached_height() {
         Some(catalog) => catalog.clone(),
         None => client.fetch_catalog().await.expect("fetch_catalog failed"),
     };
-    let plan = compute_sync_plan_for_schema(&catalog, DbSchema::V3, Some(height))
-        .expect("compute_sync_plan failed");
+    let plan = compute_sync_plan(&catalog, Some(height)).expect("compute_sync_plan failed");
     let result2 = client
-        .sync_keys_with_plan(&script_keys, &plan, Some(&result1.results))
+        .sync_with_plan(&script_keys, &plan, Some(&result1.results))
         .await
         .expect("sync failed");
 
@@ -297,16 +287,15 @@ async fn test_dpf_client_compute_sync_plan() {
     let catalog = client.fetch_catalog().await.expect("fetch_catalog failed");
 
     // Fresh sync (no prior height)
-    let plan = compute_sync_plan_for_schema(&catalog, DbSchema::V3, None)
-        .expect("compute_sync_plan failed");
+    let plan = compute_sync_plan(&catalog, None).expect("compute_sync_plan failed");
     assert!(!plan.is_empty());
     assert!(plan.is_fresh_sync);
 
     // Delta sync (with prior height)
     let latest = catalog.latest_tip().unwrap_or(0);
     if latest > 1000 {
-        let plan = compute_sync_plan_for_schema(&catalog, DbSchema::V3, Some(latest - 1000))
-            .expect("compute_sync_plan failed");
+        let plan =
+            compute_sync_plan(&catalog, Some(latest - 1000)).expect("compute_sync_plan failed");
         println!("Delta plan: {:?}", plan);
     }
 

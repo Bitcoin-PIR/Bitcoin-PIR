@@ -34,24 +34,19 @@ pub(super) struct IndexBinMerkle {
     pub(super) pbc_group: usize,
     /// Cuckoo bin within the group = leaf index in that group's per-group tree.
     pub(super) bin: u32,
-    /// `SHA256(decrypted_bin)` — OnionPIR's no-prefix leaf hash (§2e). For a
-    /// DB V3 bin, `onion_merkle_v3::index_leaf_hash` of its payload.
+    /// `onion_merkle_v3::index_leaf_hash` of the bin's payload.
     pub(super) bin_hash: Hash256,
-    /// DB V3: the Merkle path the bin carried after its payload. Empty for
-    /// DB V2.
+    /// The Merkle path the bin carried after its payload.
     pub(super) path: Vec<u8>,
 }
 
 /// Bytes of a decrypted bin of `bin_len` bytes that hold slots or packed
-/// data: all of it in DB V2, all but the trailing Merkle path in DB V3.
+/// data: all but the trailing Merkle path.
 #[cfg(feature = "onion")]
-pub(super) fn onion_payload_len(db_info: &DatabaseInfo, bin_len: usize) -> PirResult<usize> {
-    if db_info.schema_version() != 3 {
-        return Ok(bin_len);
-    }
+pub(super) fn onion_payload_len(bin_len: usize) -> PirResult<usize> {
     pir_core::onion_merkle_v3::payload_bytes(bin_len).ok_or_else(|| {
         PirError::Protocol(format!(
-            "a {bin_len}-byte Onion bin has no room for the DB V3 Merkle path"
+            "a {bin_len}-byte Onion bin has no room for the Merkle path"
         ))
     })
 }
@@ -85,7 +80,7 @@ pub(super) fn scan_index_bin_with_layout(
     slots_per_bin: usize,
     slot_size: usize,
 ) -> PirResult<Option<IndexResult>> {
-    // A tag and a slot size of different schemas is an error, not "not found".
+    // A tag and a slot size that do not fit is an error, not "not found".
     if tag.len() != 8 || slot_size != tag.len() + 7 {
         return Err(PirError::InvalidState(format!(
             "Onion INDEX slot size {slot_size} does not match a {}-byte tag",
@@ -602,15 +597,16 @@ pub(super) fn parse_onion_params_from_opi(opi: &str) -> Option<OnionDbParams> {
 /// and each entry in `"databases":[ ... ]` with a nested `"onionpir_merkle"`
 /// object. Returns an empty map if the server has no Merkle commitment at
 /// all — callers treat that as "skip verification" (analogous to
-/// `DatabaseInfo::has_bucket_merkle=false`).
+/// `DatabaseInfo::has_bucket_merkle=false`). A section that does not describe
+/// the in-bin layout is an error.
 #[cfg(feature = "onion")]
 pub(super) fn parse_onion_merkle_per_db(
     json: &str,
-) -> std::collections::HashMap<u8, OnionMerkleInfo> {
+) -> PirResult<std::collections::HashMap<u8, OnionMerkleInfo>> {
     let mut out = std::collections::HashMap::new();
 
     // Main DB (db_id=0) — top-level onionpir_merkle.
-    if let Some(info) = parse_onionpir_merkle(json) {
+    if let Some(info) = parse_onionpir_merkle(json)? {
         out.insert(0u8, info);
     }
 
@@ -623,13 +619,13 @@ pub(super) fn parse_onion_merkle_per_db(
                 Some(v) => v as u8,
                 None => continue,
             };
-            if let Some(info) = parse_onionpir_merkle(entry) {
+            if let Some(info) = parse_onionpir_merkle(entry)? {
                 out.insert(id, info);
             }
         }
     }
 
-    out
+    Ok(out)
 }
 
 /// Extract array elements of a top-level `"key":[{...},{...},...]` JSON field.
@@ -724,7 +720,6 @@ pub(super) fn build_catalog(
                 chunk_master_seed: opi_chunk_seed.unwrap_or(d.chunk_master_seed),
                 anchor_kind: d.anchor_kind,
                 anchor_bytes: d.anchor_bytes.clone(),
-                schema: d.schema,
             });
         }
     }

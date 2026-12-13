@@ -4,14 +4,14 @@
 
 use super::*;
 use pir_core::params::{
-    CHUNK_SIZE, CHUNK_SLOTS_PER_BIN, CHUNK_SLOT_SIZE, INDEX_SLOTS_PER_BIN, INDEX_SLOT_SIZE,
-    TAG_SIZE,
+    CHUNK_SIZE, CHUNK_SLOTS_PER_BIN, CHUNK_SLOT_SIZE, INDEX_SLOTS_PER_BIN,
+    INDEX_SLOT_V3_SIZE as INDEX_SLOT_SIZE, TAG_V3_SIZE as TAG_SIZE,
 };
 use pir_sdk::{merge_delta_batch, DatabaseKind};
 use std::collections::VecDeque;
 
-const GOOD: ScriptHash = [0x11; 20];
-const BAD: ScriptHash = [0x22; 20];
+const GOOD: ScriptHash = [0x11; 32];
+const BAD: ScriptHash = [0x22; 32];
 
 fn test_db(kind: DatabaseKind) -> DatabaseInfo {
     DatabaseInfo {
@@ -32,7 +32,6 @@ fn test_db(kind: DatabaseKind) -> DatabaseInfo {
         chunk_master_seed: 2,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: pir_sdk::DbSchema::V2,
     }
 }
 
@@ -80,7 +79,7 @@ fn bins(records: &[(ScriptHash, Vec<u8>)]) -> (Vec<u8>, Vec<u8>) {
     let mut next_chunk = 0u32;
     for (sh, record) in records {
         let pieces: Vec<&[u8]> = record.chunks(CHUNK_SIZE).collect();
-        index.extend_from_slice(&pir_core::hash::compute_tag(0, sh).to_le_bytes());
+        index.extend_from_slice(&pir_core::hash::compute_tag_v3(0, sh));
         index.extend_from_slice(&next_chunk.to_le_bytes());
         index.push(pieces.len() as u8);
         for piece in pieces {

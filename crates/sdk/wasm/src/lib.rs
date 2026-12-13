@@ -28,8 +28,7 @@
 
 use js_sys::Uint8Array;
 use pir_sdk::{
-    BucketRef, DatabaseCatalog, DatabaseInfo, DatabaseKind, DbSchema, QueryResult, SyncPlan,
-    UtxoEntry,
+    BucketRef, DatabaseCatalog, DatabaseInfo, DatabaseKind, QueryResult, SyncPlan, UtxoEntry,
 };
 use wasm_bindgen::prelude::*;
 
@@ -319,11 +318,16 @@ impl WasmDatabaseCatalog {
     ///       "chunkBins": 1500000,
     ///       "indexK": 75,
     ///       "chunkK": 80,
-    ///       "tagSeed": "0x123456789abcdef0"
+    ///       "tagSeed": "0x123456789abcdef0",
+    ///       "schemaVersion": 3
     ///     }
     ///   ]
     /// }
     /// ```
+    ///
+    /// Every entry must state `schemaVersion: 3` (32-byte script hashes,
+    /// 8-byte tags); an entry without it, or with another schema, is an
+    /// error.
     #[wasm_bindgen(js_name = fromJson)]
     pub fn from_json(json: &JsValue) -> Result<WasmDatabaseCatalog, JsError> {
         let data: serde_json::Value = serde_wasm_bindgen::from_value(json.clone())
@@ -350,7 +354,7 @@ impl WasmDatabaseCatalog {
             } else {
                 DatabaseKind::Delta { base_height }
             };
-            let schema = parse_db_schema(db_val).map_err(|e| JsError::new(&e))?;
+            check_db_schema(db_val).map_err(|e| JsError::new(&e))?;
 
             databases.push(DatabaseInfo {
                 db_id,
@@ -400,7 +404,6 @@ impl WasmDatabaseCatalog {
                     .and_then(|v| v.as_str())
                     .map(parse_hex_bytes)
                     .unwrap_or_default(),
-                schema,
             });
         }
 
@@ -440,10 +443,10 @@ fn database_info_to_json(db: &DatabaseInfo) -> serde_json::Value {
         "dpfNIndex": db.dpf_n_index,
         "dpfNChunk": db.dpf_n_chunk,
         "hasBucketMerkle": db.has_bucket_merkle,
-        "schemaVersion": db.schema_version(),
-        "scriptHashLength": db.script_hash_len(),
-        "tagSize": db.tag_size(),
-        "indexSlotSize": db.index_slot_size(),
+        "schemaVersion": DB_SCHEMA_FIELDS[0].1,
+        "scriptHashLength": DB_SCHEMA_FIELDS[1].1,
+        "tagSize": DB_SCHEMA_FIELDS[2].1,
+        "indexSlotSize": DB_SCHEMA_FIELDS[3].1,
         "indexMasterSeed": format!("0x{:016x}", db.index_master_seed),
         "chunkMasterSeed": format!("0x{:016x}", db.chunk_master_seed),
         // Chain anchor surfaced for the UI: the block hash + height the
@@ -457,35 +460,47 @@ fn database_info_to_json(db: &DatabaseInfo) -> serde_json::Value {
     })
 }
 
-/// DB schema of one catalog JSON entry. An absent `schemaVersion` is DB V2,
-/// as servers that predate DB V3 send. A present one must be the number 2 or
-/// 3, and any width sent with it must be that schema's.
-fn parse_db_schema(db: &serde_json::Value) -> Result<DbSchema, String> {
-    let schema = match db.get("schemaVersion").or_else(|| db.get("schema_version")) {
-        None => DbSchema::V2,
-        Some(value) => match value.as_u64() {
-            Some(2) => DbSchema::V2,
-            Some(3) => DbSchema::V3,
-            _ => return Err(format!("invalid schema version {value}")),
-        },
-    };
-    let widths = match schema {
-        DbSchema::V2 => [20, 8, 13],
-        DbSchema::V3 => [32, 8, 13],
-    };
-    for (field, expected) in ["scriptHashLength", "tagSize", "indexSlotSize"]
-        .into_iter()
-        .zip(widths)
-    {
+/// The schema fields of a catalog JSON entry and the one value each has:
+/// 32-byte script hashes, 8-byte INDEX tags, 13-byte INDEX slots.
+const DB_SCHEMA_FIELDS: [(&str, u64); 4] = [
+    ("schemaVersion", pir_sdk::DB_SCHEMA_VERSION as u64),
+    (
+        "scriptHashLength",
+        pir_core::params::SCRIPT_HASH_V3_SIZE as u64,
+    ),
+    ("tagSize", pir_core::params::TAG_V3_SIZE as u64),
+    ("indexSlotSize", pir_core::params::INDEX_SLOT_V3_SIZE as u64),
+];
+
+/// Check the schema fields of one catalog JSON entry. `schemaVersion` (or
+/// `schema_version`) must be present and be the number 3; a width, when
+/// present, must be that schema's. An entry that does not say which schema
+/// it has is not given one.
+fn check_db_schema(db: &serde_json::Value) -> Result<(), String> {
+    let (version_field, version) = DB_SCHEMA_FIELDS[0];
+    match db.get(version_field).or_else(|| db.get("schema_version")) {
+        None => {
+            return Err(format!(
+                "catalog entry has no {version_field}: expected {version}"
+            ))
+        }
+        Some(value) if value.as_u64() != Some(version) => {
+            return Err(format!(
+                "unsupported {version_field} {value}: expected {version}"
+            ))
+        }
+        Some(_) => {}
+    }
+    for (field, expected) in &DB_SCHEMA_FIELDS[1..] {
         if let Some(value) = db.get(field) {
-            if value.as_u64() != Some(expected) {
+            if value.as_u64() != Some(*expected) {
                 return Err(format!(
-                    "{field} {value} does not match DB schema {schema:?}"
+                    "{field} {value} does not match schema {version}: expected {expected}"
                 ));
             }
         }
     }
-    Ok(schema)
+    Ok(())
 }
 
 fn parse_tag_seed(v: Option<&serde_json::Value>) -> u64 {
@@ -575,8 +590,6 @@ impl WasmSyncPlan {
 /// # Arguments
 /// * `catalog` - Database catalog from server
 /// * `last_synced_height` - Last synced height (0 or undefined for fresh sync)
-/// * `schema_version` - DB schema of the script keys: 2 (HASH160, the
-///   default) or 3 (SHA-256). A plan never crosses schemas.
 ///
 /// # Returns
 /// A WasmSyncPlan with steps to execute.
@@ -584,14 +597,8 @@ impl WasmSyncPlan {
 pub fn compute_sync_plan(
     catalog: &WasmDatabaseCatalog,
     last_synced_height: Option<u32>,
-    schema_version: Option<u8>,
 ) -> Result<WasmSyncPlan, JsError> {
-    let schema = match schema_version.unwrap_or(2) {
-        2 => DbSchema::V2,
-        3 => DbSchema::V3,
-        other => return Err(JsError::new(&format!("unsupported DB schema {other}"))),
-    };
-    let plan = pir_sdk::compute_sync_plan_for_schema(&catalog.inner, schema, last_synced_height)
+    let plan = pir_sdk::compute_sync_plan(&catalog.inner, last_synced_height)
         .map_err(|e| JsError::new(&format!("sync plan error: {}", e)))?;
     Ok(WasmSyncPlan { inner: plan })
 }
@@ -825,22 +832,6 @@ pub fn splitmix64(x_hi: u32, x_lo: u32) -> Vec<u8> {
     pir_core::hash::splitmix64(x).to_le_bytes().to_vec()
 }
 
-/// Compute fingerprint tag. Returns 8 bytes (LE).
-#[wasm_bindgen(js_name = computeTag)]
-pub fn compute_tag(tag_seed_hi: u32, tag_seed_lo: u32, script_hash: &[u8]) -> Vec<u8> {
-    let seed = ((tag_seed_hi as u64) << 32) | (tag_seed_lo as u64);
-    pir_core::hash::compute_tag(seed, script_hash)
-        .to_le_bytes()
-        .to_vec()
-}
-
-/// Derive 3 group indices for a script hash.
-#[wasm_bindgen(js_name = deriveGroups)]
-pub fn derive_groups(script_hash: &[u8], k: u32) -> Vec<u32> {
-    let groups = pir_core::hash::derive_groups_3(script_hash, k as usize);
-    groups.iter().map(|&b| b as u32).collect()
-}
-
 /// Derive cuckoo hash key. Returns 8 bytes (LE).
 #[wasm_bindgen(js_name = deriveCuckooKey)]
 pub fn derive_cuckoo_key(
@@ -853,13 +844,6 @@ pub fn derive_cuckoo_key(
     pir_core::hash::derive_cuckoo_key(seed, group_id as usize, hash_fn as usize)
         .to_le_bytes()
         .to_vec()
-}
-
-/// Cuckoo hash a script hash.
-#[wasm_bindgen(js_name = cuckooHash)]
-pub fn cuckoo_hash(script_hash: &[u8], key_hi: u32, key_lo: u32, num_bins: u32) -> u32 {
-    let key = ((key_hi as u64) << 32) | (key_lo as u64);
-    pir_core::hash::cuckoo_hash(script_hash, key, num_bins as usize) as u32
 }
 
 /// Derive 3 group indices for a chunk ID.

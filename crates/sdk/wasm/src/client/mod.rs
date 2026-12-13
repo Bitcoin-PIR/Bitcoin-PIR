@@ -10,8 +10,8 @@
 //!   (via the `cfg(target_arch = "wasm32")` branch inside
 //!   `pir-sdk-client::DpfClient::connect` / `HarmonyClient::connect`), so
 //!   JS callers never touch the transport layer directly.
-//! * **Types on the JS boundary**: `ScriptHash` (`[u8; 20]`) is passed as
-//!   a packed `Uint8Array` whose `length` is a multiple of 20, and
+//! * **Types on the JS boundary**: `ScriptHash` (`[u8; 32]`) is passed as
+//!   a packed `Uint8Array` whose `length` is a multiple of 32, and
 //!   `QueryResult`/`SyncResult` are returned as plain JS objects
 //!   (`JsValue` built via `serde_wasm_bindgen::to_value(...)`) rather
 //!   than typed classes, because the TypeScript side of the web app
@@ -33,7 +33,7 @@
 
 use js_sys::{Array, Uint8Array};
 use pir_channel::{MLKEM768_EK_LEN, MLKEM768_SEED_LEN};
-use pir_sdk::{DualSchemaPirClient, PirClient, QueryResult, ScriptHash, ScriptKey, SyncResult};
+use pir_sdk::{PirClient, QueryResult, ScriptHash, SyncResult};
 use pir_sdk_client::attest::{AttestResponse, AttestV3Verification, AttestVerification, SevStatus};
 use pir_sdk_client::{
     verify_database_proof_v2_response as verify_database_proof_v2_response_payload,
@@ -59,17 +59,17 @@ use std::sync::Arc;
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-/// The input `Uint8Array` is a packed concatenation of 20-byte script
-/// hashes; split it into `Vec<[u8; 20]>` with strict length validation so
-/// a caller who forgot the padding (e.g. passed 19 bytes) gets a clear
-/// error rather than a silently truncated query.
+/// The input `Uint8Array` is a packed concatenation of 32-byte script
+/// hashes (SHA-256 of the scriptPubKey); split it into `Vec<[u8; 32]>` with
+/// strict length validation so a caller who passed another width (e.g. 20
+/// bytes) gets a clear error rather than a silently truncated query.
 ///
 /// Returns a plain `String` on failure so the helper is callable from
 /// native unit tests; the `#[wasm_bindgen]` methods wrap the error in
 /// `JsError` at their boundary (`JsError::new` is a wasm-bindgen import
 /// and panics when called on non-wasm targets).
 fn unpack_script_hashes(packed: &[u8]) -> Result<Vec<ScriptHash>, String> {
-    const SH_LEN: usize = 20;
+    const SH_LEN: usize = pir_core::params::SCRIPT_HASH_V3_SIZE;
     if packed.len() % SH_LEN != 0 {
         return Err(format!(
             "scriptHashes length must be a multiple of {} (got {})",
@@ -77,39 +77,9 @@ fn unpack_script_hashes(packed: &[u8]) -> Result<Vec<ScriptHash>, String> {
             packed.len()
         ));
     }
-    let n = packed.len() / SH_LEN;
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let mut sh = [0u8; SH_LEN];
-        sh.copy_from_slice(&packed[i * SH_LEN..(i + 1) * SH_LEN]);
-        out.push(sh);
-    }
-    Ok(out)
-}
-
-/// Unpack a schema-discriminated concatenation. Never infer the width from
-/// packed.len(): 160 bytes is valid for both eight V2 and five V3 keys.
-fn unpack_script_keys(packed: &[u8], schema_version: u8) -> Result<Vec<ScriptKey>, String> {
-    let key_len = match schema_version {
-        2 => 20,
-        3 => 32,
-        other => return Err(format!("unsupported schema version {other}")),
-    };
-    if packed.len() % key_len != 0 {
-        return Err(format!(
-            "scriptKeys length must be a multiple of {key_len} for schema {schema_version} (got {})",
-            packed.len()
-        ));
-    }
     Ok(packed
-        .chunks_exact(key_len)
-        .map(|chunk| {
-            if key_len == 20 {
-                ScriptKey::Hash160(chunk.try_into().unwrap())
-            } else {
-                ScriptKey::Sha256(chunk.try_into().unwrap())
-            }
-        })
+        .chunks_exact(SH_LEN)
+        .map(|chunk| chunk.try_into().expect("chunks_exact yields SH_LEN bytes"))
         .collect())
 }
 
@@ -551,11 +521,6 @@ impl WasmSyncResult {
     }
 
     /// Synced height — the tip height the final merged result reflects.
-    ///
-    /// For servers that don't publish a height (legacy Harmony without
-    /// `REQ_GET_DB_CATALOG`), this is `0`. See `CLAUDE.md` →
-    /// "HarmonyClient REQ_GET_DB_CATALOG with legacy fallback" for the
-    /// upgrade path.
     #[wasm_bindgen(getter, js_name = syncedHeight)]
     pub fn synced_height(&self) -> u32 {
         self.inner.synced_height

@@ -285,7 +285,7 @@ impl OnionClient {
     #[tracing::instrument(level = "trace", skip_all, fields(backend = "onion", db_id = db_info.db_id, num_queries = script_hashes.len()))]
     pub(super) async fn query_index_level(
         &mut self,
-        script_hashes: &[ScriptKey],
+        script_hashes: &[ScriptHash],
         db_info: &DatabaseInfo,
         params: &OnionDbParams,
     ) -> PirResult<IndexLevelOutput> {
@@ -296,26 +296,17 @@ impl OnionClient {
         let master_seed = db_info.index_master_seed;
         if params.index_slot_size != db_info.onion_index_slot_size() {
             return Err(PirError::Protocol(format!(
-                "Onion INDEX slot size {} does not match DB schema {}",
+                "Onion INDEX slot size {} is not the supported {}",
                 params.index_slot_size,
-                db_info.schema_version()
+                db_info.onion_index_slot_size()
             )));
-        }
-        // A DB V3 bin ends in its Merkle path; the server's Merkle metadata
-        // must describe that layout and no other.
-        if let Some(merkle) = self.onion_merkle.get(&db_info.db_id) {
-            if (merkle.in_bin_levels > 0) != (db_info.schema_version() == 3) {
-                return Err(PirError::Protocol(format!(
-                    "Onion Merkle layout (in_bin_levels={}) does not match DB schema {}",
-                    merkle.in_bin_levels,
-                    db_info.schema_version()
-                )));
-            }
         }
 
         // Plan PBC rounds.
-        let groups_per_sh: Vec<[usize; NUM_HASHES]> =
-            script_hashes.iter().map(|sh| sh.derive_groups(k)).collect();
+        let groups_per_sh: Vec<[usize; NUM_HASHES]> = script_hashes
+            .iter()
+            .map(|sh| pir_core::hash::derive_groups_3_v3(sh, k))
+            .collect();
         let rounds = pir_core::pbc::pbc_plan_rounds(&groups_per_sh, k, NUM_HASHES, 500);
 
         let mut results: Vec<Option<IndexResult>> =
@@ -339,7 +330,7 @@ impl OnionClient {
                 for h in 0..INDEX_CUCKOO_NUM_HASHES {
                     let bin = if let Some(&sh_idx) = group_to_sh.get(&g) {
                         let key = pir_core::hash::derive_cuckoo_key(master_seed, g, h);
-                        script_hashes[sh_idx].cuckoo_hash(key, bins) as u64
+                        pir_core::hash::cuckoo_hash_v3(&script_hashes[sh_idx], key, bins) as u64
                     } else {
                         rng.next_u64() % bins as u64
                     };
@@ -382,13 +373,10 @@ impl OnionClient {
             // Decrypt both cuckoo positions for every real scripthash in this
             // round. We DO NOT early-exit on match — both bins must be tracked
             // so the INDEX Merkle leaf count is 2 per query regardless of
-            // outcome (see CLAUDE.md "Merkle INDEX Item-Count Symmetry"). The
-            // second decrypt costs ~100ms FHE but closes the side channel
-            // where sibling-round pass counts would otherwise leak
-            // found-vs-not-found and h-position.
+            // outcome (see CLAUDE.md "Merkle INDEX Item-Count Symmetry").
             let index_client = self.get_level_client(db_info.db_id, false)?;
             for &(sh_idx, group) in round {
-                let tag = script_hashes[sh_idx].tag(tag_seed);
+                let tag = pir_core::hash::compute_tag_v3(tag_seed, &script_hashes[sh_idx]);
                 for h in 0..INDEX_CUCKOO_NUM_HASHES {
                     let qi = group * INDEX_CUCKOO_NUM_HASHES + h;
                     if qi >= batch.len() {
@@ -425,47 +413,33 @@ impl OnionClient {
                     })?;
 
                     // Emit a Merkle trace for EVERY probed bin (not just the
-                    // matching one). The Phase-3 per-group OnionPIR Merkle
-                    // keys leaves by `(pbc_group, bin)`: `group` selects the
-                    // per-group INDEX tree, `bin` is the leaf index in it.
+                    // matching one). Leaves are keyed by `(pbc_group, bin)`:
+                    // `group` selects the INDEX tree, `bin` is the leaf
+                    // index in it.
                     //
-                    // OnionPIRv2 port (commit 5): the bin is exactly
-                    // `pinfo.entry_size` bytes after `onion_unpack`, so
-                    // the pre-port `if len >= PACKED_ENTRY_SIZE { trim }
-                    // else { full }` guard collapses to just the full
-                    // slice. We hash the full bin unconditionally.
-                    //
-                    // A DB V3 bin is `slots || path`: the leaf binds the
-                    // bin's position and covers the slots only.
-                    let (slots, path) = entry.split_at(onion_payload_len(db_info, entry.len())?);
+                    // A bin is `slots || path`: the leaf binds the bin's
+                    // position and covers the slots only.
+                    let (slots, path) = entry.split_at(onion_payload_len(entry.len())?);
                     index_traces.push(IndexBinMerkle {
                         sh_idx,
                         pbc_group: group,
                         bin: bin as u32,
-                        bin_hash: if path.is_empty() {
-                            pir_core::merkle::sha256(slots)
-                        } else {
-                            pir_core::onion_merkle_v3::index_leaf_hash(
-                                group as u16,
-                                bin as u32,
-                                slots,
-                            )
-                        },
+                        bin_hash: pir_core::onion_merkle_v3::index_leaf_hash(
+                            group as u16,
+                            bin as u32,
+                            slots,
+                        ),
                         path: path.to_vec(),
                     });
 
-                    tag_matches[sh_idx].scan(
-                        slots,
-                        &tag[..db_info.tag_size()],
-                        params.index_slot_size,
-                    );
+                    tag_matches[sh_idx].scan(slots, &tag, params.index_slot_size);
 
                     // Only record the first matching index result — the
                     // second probe is tracking-only for Merkle symmetry.
                     if results[sh_idx].is_none() {
                         if let Some(ir) = scan_index_bin_with_layout(
                             slots,
-                            &tag[..db_info.tag_size()],
+                            &tag,
                             params.index_slots_per_bin,
                             params.index_slot_size,
                         )? {
@@ -495,13 +469,11 @@ impl OnionClient {
         // real chunk count becomes observable) is intended and tracked in
         // the leakage spec; ~99% of addresses have exactly 1 chunk.
         //
-        // Round-presence is preserved *separately* from M-padding:
-        //   - CHUNK PIR round-presence — kept below: every non-empty batch
-        //     issues ≥1 K_CHUNK CHUNK PIR round even when all-not-found.
-        //   - CHUNK-Merkle round-presence — kept by the per-group verifier
-        //     (`onion_merkle::verify_sub_tree` always issues ≥1 all-dummy
-        //     sibling pass for the DATA tree).
-        // Together they keep found-vs-not-found hidden without M=16.
+        // Round-presence is preserved *separately* from M-padding: every
+        // non-empty batch issues ≥1 K_CHUNK CHUNK PIR round even when
+        // all-not-found. Merkle verification adds no round of its own (the
+        // sibling hashes travel in the bins), so that keeps
+        // found-vs-not-found hidden without M=16.
         let total_packed = params.total_packed.max(1) as u32;
 
         let mut unique: Vec<u32> = Vec::new();
@@ -688,30 +660,19 @@ impl OnionClient {
                     bytes.len(),
                     pinfo.entry_size
                 );
-                // A DB V3 entry is `packed data || path`.
-                let (packed, path) = bytes.split_at(onion_payload_len(db_info, bytes.len())?);
+                // An entry is `packed data || path`.
+                let (packed, path) = bytes.split_at(onion_payload_len(bytes.len())?);
                 decrypted.insert(q.entry_id, packed.to_vec());
-                // DATA Merkle trace: one leaf per fetched entry_id, keyed by
-                // `(pbc_group, bin)` for the per-group OnionPIR Merkle —
-                // `q.group` selects the per-group DATA tree, `q.bin` is the
-                // leaf index within it. DB V3 has one CHUNK tree over the
-                // packed entries, whose leaf binds `entry_id`.
-                let leaf = if path.is_empty() {
-                    (
-                        pir_core::merkle::sha256(packed),
-                        q.group,
-                        q.bin as u32,
-                        Vec::new(),
-                    )
-                } else {
+                // DATA Merkle trace: one leaf per fetched entry_id, in the
+                // one CHUNK tree over the packed entries. The leaf binds
+                // `entry_id`.
+                data_merkle.insert(
+                    q.entry_id,
                     (
                         pir_core::onion_merkle_v3::entry_leaf_hash(q.entry_id, packed),
-                        0,
-                        q.entry_id,
                         path.to_vec(),
-                    )
-                };
-                data_merkle.insert(q.entry_id, leaf);
+                    ),
+                );
             }
         }
 
@@ -834,13 +795,55 @@ impl PirClient for OnionClient {
         plan: &SyncPlan,
         cached_results: Option<&[Option<QueryResult>]>,
     ) -> PirResult<SyncResult> {
-        DualSchemaPirClient::sync_keys_with_plan(
-            self,
-            &v2_script_keys(script_hashes),
-            plan,
-            cached_results,
-        )
-        .await
+        require_sync_base(plan, script_hashes.len(), cached_results)?;
+        if plan.is_empty() {
+            return Ok(SyncResult {
+                results: cached_results
+                    .map(|r| r.to_vec())
+                    .unwrap_or_else(|| vec![None; script_hashes.len()]),
+                synced_height: plan.target_height,
+                was_fresh_sync: false,
+            });
+        }
+
+        let catalog = self
+            .catalog
+            .clone()
+            .ok_or_else(|| PirError::InvalidState("no catalog".into()))?;
+        let mut merged: Vec<Option<QueryResult>> = cached_results
+            .map(|r| r.to_vec())
+            .unwrap_or_else(|| vec![None; script_hashes.len()]);
+
+        validate_sync_plan(&catalog, plan)?;
+        for step in &plan.steps {
+            self.preflight_trusted_tree_tops(step.db_id).await?;
+        }
+
+        for (step_idx, step) in plan.steps.iter().enumerate() {
+            log::info!(
+                "[{}/{}] OnionPIR querying {} (db_id={}, height={})",
+                step_idx + 1,
+                plan.steps.len(),
+                step.name,
+                step.db_id,
+                step.tip_height
+            );
+            let db_info = catalog
+                .get(step.db_id)
+                .ok_or(PirError::DatabaseNotFound(step.db_id))?
+                .clone();
+            let step_results = self.execute_step(script_hashes, step, &db_info).await?;
+            if step.is_full() {
+                merged = step_results;
+            } else {
+                merged = merge_delta_batch(&merged, &step_results)?;
+            }
+        }
+        Ok(SyncResult {
+            results: merged,
+            synced_height: plan.target_height,
+            was_fresh_sync: plan.is_fresh_sync,
+        })
     }
 
     #[tracing::instrument(level = "debug", skip_all, fields(backend = "onion", db_id, num_queries = script_hashes.len()))]
@@ -849,6 +852,22 @@ impl PirClient for OnionClient {
         script_hashes: &[ScriptHash],
         db_id: u8,
     ) -> PirResult<Vec<Option<QueryResult>>> {
-        DualSchemaPirClient::query_keys(self, &v2_script_keys(script_hashes), db_id).await
+        if !self.is_connected() {
+            return Err(PirError::NotConnected);
+        }
+        let db_info = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| PirError::InvalidState("no catalog".into()))?
+            .get(db_id)
+            .ok_or(PirError::DatabaseNotFound(db_id))?
+            .clone();
+        self.preflight_trusted_tree_tops(db_id).await?;
+
+        let started_at = self.fire_query_start(db_id, script_hashes.len());
+        let step = SyncStep::from_db_info(&db_info);
+        let result = self.execute_step(script_hashes, &step, &db_info).await;
+        self.fire_query_end(db_id, script_hashes.len(), result.is_ok(), started_at);
+        result
     }
 }

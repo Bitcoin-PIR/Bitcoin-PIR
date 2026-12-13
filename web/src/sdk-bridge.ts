@@ -389,7 +389,7 @@ export interface WasmDpfClient {
   preflightDatabase(dbId: number): Promise<void>;
   /** Query with inspector state: one result per input, each with the bins
    * it probed and its own `merkleVerified`. */
-  queryBatchVerified(scriptHashes: Uint8Array, dbId: number, schemaVersion: 3): Promise<WasmQueryResult[]>;
+  queryBatchVerified(scriptHashes: Uint8Array, dbId: number): Promise<WasmQueryResult[]>;
   /** Register a JS callback for every `ConnectionState` transition; the
    * callback receives a single string (`"connecting"` / `"connected"` /
    * `"disconnected"`). Replaces any previously registered listener. */
@@ -457,7 +457,7 @@ export interface WasmHarmonyClient {
   /** Release-safe inspector query. Native code binds each result to the
    *  exact input order and db, then completes all Merkle checks before
    *  returning any handle. */
-  queryBatchVerified(scriptHashes: Uint8Array, dbId: number, schemaVersion: 3): Promise<WasmQueryResult[]>;
+  queryBatchVerified(scriptHashes: Uint8Array, dbId: number): Promise<WasmQueryResult[]>;
   /** 16-byte fingerprint derived from `(masterKey, prpBackend, catalog.get(dbId))`.
    *  Embedded in `saveHints()` output; exposed here so the IndexedDB
    *  bridge can tag cache entries for debugging. */
@@ -522,8 +522,8 @@ export interface WasmOramClient {
     allowedBuilderGitCommit?: string | null,
   ): Promise<WasmDatabaseProof>;
   installVerifiedDatabaseProof(proof: WasmDatabaseProof): void;
-  queryBatch(scriptHashes: Uint8Array, dbId: number, schemaVersion: 3): Promise<any[]>;
-  queryBatchPadded(scriptHashes: Uint8Array, dbId: number, paddedSlots: number, schemaVersion: 3): Promise<any[]>;
+  queryBatch(scriptHashes: Uint8Array, dbId: number): Promise<any[]>;
+  queryBatchPadded(scriptHashes: Uint8Array, dbId: number, paddedSlots: number): Promise<any[]>;
 }
 
 export interface WasmQueryResult {

@@ -150,7 +150,7 @@ impl WasmDpfClient {
     /// corresponds to the i-th script hash in the packed input.
     ///
     /// # Arguments
-    /// * `script_hashes` — packed `Uint8Array` of length `20 * N`
+    /// * `script_hashes` — packed `Uint8Array` of length `32 * N`
     /// * `last_height` — must be `null`/`undefined`: the client keeps no
     ///   previous results, so it always syncs from the best full snapshot.
     ///   A height is rejected before anything is sent (a delta chain only
@@ -160,21 +160,14 @@ impl WasmDpfClient {
         &mut self,
         script_hashes: &Uint8Array,
         last_height: Option<u32>,
-        schema_version: Option<u8>,
     ) -> Result<WasmSyncResult, JsError> {
         let packed = script_hashes.to_vec();
-        let result = if let Some(version) = schema_version {
-            let keys = unpack_script_keys(&packed, version).map_err(|e| JsError::new(&e))?;
-            DualSchemaPirClient::sync_keys(&mut self.inner, &keys, last_height)
-                .await
-                .map_err(err_to_js)?
-        } else {
-            let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
-            self.inner
-                .sync(&script_hashes, last_height)
-                .await
-                .map_err(err_to_js)?
-        };
+        let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
+        let result = self
+            .inner
+            .sync(&script_hashes, last_height)
+            .await
+            .map_err(err_to_js)?;
         Ok(WasmSyncResult { inner: result })
     }
 
@@ -190,21 +183,14 @@ impl WasmDpfClient {
         &mut self,
         script_hashes: &Uint8Array,
         db_id: u8,
-        schema_version: Option<u8>,
     ) -> Result<JsValue, JsError> {
         let packed = script_hashes.to_vec();
-        let results = if let Some(version) = schema_version {
-            let keys = unpack_script_keys(&packed, version).map_err(|e| JsError::new(&e))?;
-            DualSchemaPirClient::query_keys(&mut self.inner, &keys, db_id)
-                .await
-                .map_err(err_to_js)?
-        } else {
-            let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
-            self.inner
-                .query_batch(&script_hashes, db_id)
-                .await
-                .map_err(err_to_js)?
-        };
+        let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
+        let results = self
+            .inner
+            .query_batch(&script_hashes, db_id)
+            .await
+            .map_err(err_to_js)?;
         Ok(to_js_object(&query_results_to_json(&results)))
     }
 
@@ -519,22 +505,14 @@ impl WasmDpfClient {
         &mut self,
         script_hashes: &Uint8Array,
         db_id: u8,
-        schema_version: Option<u8>,
     ) -> Result<JsValue, JsError> {
         let packed = script_hashes.to_vec();
-        let results = if let Some(version) = schema_version {
-            let keys = unpack_script_keys(&packed, version).map_err(|e| JsError::new(&e))?;
-            self.inner
-                .query_keys_with_inspector(&keys, db_id)
-                .await
-                .map_err(err_to_js)?
-        } else {
-            let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
-            self.inner
-                .query_batch_with_inspector(&script_hashes, db_id)
-                .await
-                .map_err(err_to_js)?
-        };
+        let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
+        let results = self
+            .inner
+            .query_batch_with_inspector(&script_hashes, db_id)
+            .await
+            .map_err(err_to_js)?;
         let arr = Array::new();
         for result in results {
             arr.push(&JsValue::from(WasmQueryResult::from_native(result)));
@@ -605,25 +583,17 @@ impl WasmDpfClient {
         script_hashes: &Uint8Array,
         last_height: Option<u32>,
         progress: js_sys::Function,
-        schema_version: Option<u8>,
     ) -> Result<WasmSyncResult, JsError> {
         let packed = script_hashes.to_vec();
         let prog = JsSyncProgress {
             cb: SendWrapper::new(progress),
         };
-        let result = if let Some(version) = schema_version {
-            let keys = unpack_script_keys(&packed, version).map_err(|e| JsError::new(&e))?;
-            self.inner
-                .sync_keys_with_progress(&keys, last_height, &prog)
-                .await
-                .map_err(err_to_js)?
-        } else {
-            let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
-            self.inner
-                .sync_with_progress(&script_hashes, last_height, &prog)
-                .await
-                .map_err(err_to_js)?
-        };
+        let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
+        let result = self
+            .inner
+            .sync_with_progress(&script_hashes, last_height, &prog)
+            .await
+            .map_err(err_to_js)?;
         Ok(WasmSyncResult { inner: result })
     }
 

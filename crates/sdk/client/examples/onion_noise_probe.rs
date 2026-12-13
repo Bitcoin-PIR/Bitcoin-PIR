@@ -9,8 +9,8 @@
 //! ```
 //!
 //! `budget` is `floor(log2(q / (2t * max_noise)))`: the bits left before a
-//! decryption fails. Each query batch decrypts its INDEX and CHUNK answers
-//! first and its Merkle sibling answers after them.
+//! decryption fails. Each query batch decrypts its INDEX answers, then its
+//! CHUNK answers.
 //!
 //! Usage:
 //!
@@ -20,8 +20,8 @@
 //! grep -o 'Noise budget after decryption: [0-9-]*' probe.log | sort | uniq -c
 //! ```
 //!
-//! `script_hashes.txt` holds one 40-hex-character HASH160 script hash per
-//! line; they are queried in batches of the given size (at most the INDEX
+//! `script_hashes.txt` holds one 64-hex-character script hash (SHA-256 of
+//! the scriptPubKey) per line; they are queried in batches of the given size (at most the INDEX
 //! group count). No database proof is installed, so this is a measurement
 //! tool for a server you run yourself: a result's `merkle_verified` only says
 //! the answers are consistent with the Merkle root that same server served.
@@ -51,13 +51,13 @@ fn read_script_hashes(path: &str) -> Vec<ScriptHash> {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(|line| {
-            let bytes = hex::decode(line).ok().filter(|bytes| bytes.len() == 20);
-            let Some(bytes) = bytes else {
-                eprintln!("not a 20-byte hex script hash: {line}");
+            let script_hash = hex::decode(line)
+                .ok()
+                .and_then(|bytes| ScriptHash::try_from(bytes.as_slice()).ok());
+            let Some(script_hash) = script_hash else {
+                eprintln!("not a 32-byte hex script hash: {line}");
                 std::process::exit(2);
             };
-            let mut script_hash = [0u8; 20];
-            script_hash.copy_from_slice(&bytes);
             script_hash
         })
         .collect()

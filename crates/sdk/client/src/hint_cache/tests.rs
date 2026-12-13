@@ -19,7 +19,6 @@ fn sample_info() -> DatabaseInfo {
         chunk_master_seed: 0x_5555_6666_7777_8888,
         anchor_kind: 0,
         anchor_bytes: Vec::new(),
-        schema: pir_sdk::DbSchema::V2,
     }
 }
 
@@ -32,19 +31,67 @@ fn fingerprint_is_deterministic() {
     assert_eq!(k1.filename(), k2.filename());
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The fingerprint names the cache file and is checked on load, and the blob
+/// is what is stored: a change to either makes every stored cache unusable.
+/// These are the bytes of fixed inputs.
 #[test]
-fn db_v3_cache_is_isolated_and_round_trips_schema() {
-    let v2 = sample_info();
-    let mut v3 = v2.clone();
-    v3.schema = pir_sdk::DbSchema::V3;
-    let v2_key = CacheKey::from_db_info([1u8; 16], 0, &v2);
-    let v3_key = CacheKey::from_db_info([1u8; 16], 0, &v3);
-    assert_ne!(v2_key.fingerprint(), v3_key.fingerprint());
-    let blob = encode_hints(&v3_key, &HintBundle::new());
+fn fingerprint_and_blob_bytes_are_pinned() {
+    let info = sample_info();
+    let key = CacheKey::from_db_info([1u8; 16], 0, &info);
+    assert_eq!(hex(&key.fingerprint()), "154fc81ba3964593b38e494b221cd039");
+    assert_eq!(key.filename(), "154fc81ba3964593b38e494b221cd039.hints");
+    let key_256 = CacheKey::from_db_info_256([0x42; 32], 3, &info);
+    assert_eq!(
+        hex(&key_256.fingerprint()),
+        "3040fc2e2c18b3123225dec5ae7f897c"
+    );
+
+    let mut bundle = HintBundle::new();
+    bundle.main_index.insert(0, vec![1, 2, 3]);
+    bundle.main_chunk.insert(4, vec![9; 5]);
+    bundle.index_sib.insert((1, 2), vec![20; 4]);
+    let blob = encode_hints(&key, &bundle);
+    assert_eq!(
+        hex(&blob),
+        "505348310200c4b4030b5fe2e2120267c4548cea1fb33526999f7a3b2ee26fdd5eb2efe7461b\
+         154fc81ba3964593b38e494b221cd0390007393000000004000000080000efbeaddeefbeadde\
+         030544443333222211118888777766665555032008010000000003000000010203010000000405\
+         000000090909090901010000000102040000001414141400000000"
+    );
+    let decoded = decode_hints(&blob, Some(&key.fingerprint())).unwrap();
+    assert_eq!(decoded.bundle.main_index, bundle.main_index);
+    assert_eq!(decoded.bundle.index_sib, bundle.index_sib);
+}
+
+/// The blob header ends with the schema record `[3, 32, 8]`, and the format
+/// version is 2. A blob of another format version or record is rejected.
+#[test]
+fn decode_rejects_another_format_version_or_schema_record() {
+    let key = CacheKey::from_db_info([1u8; 16], 0, &sample_info());
+    let blob = encode_hints(&key, &HintBundle::new());
     assert_eq!(u16::from_le_bytes([blob[4], blob[5]]), 2);
-    let decoded = decode_hints(&blob, Some(&v3_key.fingerprint())).unwrap();
-    assert_eq!(decoded.key.schema_version, 3);
-    assert!(decode_hints(&blob, Some(&v2_key.fingerprint())).is_err());
+    // magic(4) + ver(2) + schema hash(32) + fp(16) + 40 key bytes.
+    let record = 4 + 2 + 32 + 16 + 40;
+    assert_eq!(blob[record..record + 3], [3, 32, 8]);
+
+    let mut version_1 = blob.clone();
+    version_1[4] = 1;
+    assert!(matches!(
+        decode_hints(&version_1, None),
+        Err(PirError::Decode(_))
+    ));
+    for other in [[2, 20, 8], [3, 20, 8], [3, 32, 16]] {
+        let mut changed = blob.clone();
+        changed[record..record + 3].copy_from_slice(&other);
+        assert!(matches!(
+            decode_hints(&changed, None),
+            Err(PirError::Decode(_))
+        ));
+    }
 }
 
 #[test]

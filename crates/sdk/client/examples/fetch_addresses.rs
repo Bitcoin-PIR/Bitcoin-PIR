@@ -1,7 +1,7 @@
 //! Fetch UTXOs for Bitcoin addresses via the DPF PIR client.
 //!
 //! Derives each address's PIR script hash exactly the way the build
-//! pipeline does — `HASH160(scriptPubKey)`, see
+//! pipeline does — `SHA-256(scriptPubKey)`, see
 //! `tools/db-builder/src/gen_0_utxo_set.rs` — then runs a full DPF sync against the
 //! production servers and prints the decoded UTXO set plus the
 //! per-bucket Merkle verification verdict.
@@ -16,7 +16,7 @@
 use std::str::FromStr;
 
 use bitcoin::address::NetworkUnchecked;
-use bitcoin::hashes::{hash160, Hash};
+use bitcoin::hashes::{sha256, Hash};
 use bitcoin::Address;
 use pir_sdk_client::{DpfClient, PirClient, ScriptHash};
 
@@ -28,14 +28,14 @@ const DEFAULT_ADDRESSES: &[&str] = &[
     "bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr",
 ];
 
-/// Derive the PIR script hash for an address: `HASH160(scriptPubKey)`.
+/// Derive the PIR script hash for an address: `SHA-256(scriptPubKey)`.
 /// Returns `(script_hash, scriptPubKey_hex)`.
 fn address_to_script_hash(addr: &str) -> Result<(ScriptHash, String), String> {
     let parsed = Address::<NetworkUnchecked>::from_str(addr)
         .map_err(|e| format!("parse address `{addr}`: {e}"))?;
     let spk = parsed.assume_checked().script_pubkey();
     let spk_bytes = spk.as_bytes();
-    let h = hash160::Hash::hash(spk_bytes);
+    let h = sha256::Hash::hash(spk_bytes);
     Ok((h.to_byte_array(), hex::encode(spk_bytes)))
 }
 
@@ -50,7 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         args
     };
 
-    println!("=== Address → PIR script hash (HASH160(scriptPubKey)) ===");
+    println!("=== Address → PIR script hash (SHA-256(scriptPubKey)) ===");
     let mut script_hashes: Vec<ScriptHash> = Vec::new();
     for addr in &addresses {
         let (sh, spk_hex) = address_to_script_hash(addr)?;

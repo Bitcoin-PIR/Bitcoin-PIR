@@ -20,7 +20,7 @@ import {
   hexToBytes,
   scriptHashV3 as computeScriptHashV3,
 } from './hash.js';
-import { DB_SCHEMA_VERSION, SCRIPT_KEY_LENGTH } from './constants.js';
+import { SCRIPT_KEY_LENGTH } from './constants.js';
 import {
   dbV3CatalogSchema,
   requireDbV3Entry,
@@ -241,7 +241,7 @@ export class HarmonyPirClientAdapter {
     progress?.('index', `submitting ${inputs.length} queries`);
     const packed = new Uint8Array(inputs.length * SCRIPT_KEY_LENGTH);
     inputs.forEach((input, i) => packed.set(input.scriptHash, i * SCRIPT_KEY_LENGTH));
-    const handles = await client.queryBatchVerified(packed, this.dbId, DB_SCHEMA_VERSION);
+    const handles = await client.queryBatchVerified(packed, this.dbId);
     progress?.('decode', `translating ${handles.length} results`);
 
     const out = new Map<number, HarmonyQueryResult>();

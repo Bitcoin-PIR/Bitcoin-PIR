@@ -62,21 +62,13 @@ pub(crate) fn plan_index_pbc_rounds(
 }
 
 /// Script-hash entry point shared by the DPF and Harmony query paths.
-#[allow(dead_code)]
 pub(crate) fn plan_index_pbc_rounds_for_hashes(
     script_hashes: &[ScriptHash],
     k: usize,
 ) -> PirResult<IndexPbcPlan> {
-    plan_index_pbc_rounds_for_keys(&v2_script_keys(script_hashes), k)
-}
-
-pub(crate) fn plan_index_pbc_rounds_for_keys(
-    script_keys: &[ScriptKey],
-    k: usize,
-) -> PirResult<IndexPbcPlan> {
-    if script_keys.is_empty() {
+    if script_hashes.is_empty() {
         return Err(PirError::InvalidState(
-            "INDEX PBC planner requires at least one script key".into(),
+            "INDEX PBC planner requires at least one script hash".into(),
         ));
     }
     if k < NUM_HASHES {
@@ -84,9 +76,9 @@ pub(crate) fn plan_index_pbc_rounds_for_keys(
             "INDEX PBC planner requires k >= {NUM_HASHES}, got {k}"
         )));
     }
-    let candidate_groups: Vec<[usize; NUM_HASHES]> = script_keys
+    let candidate_groups: Vec<[usize; NUM_HASHES]> = script_hashes
         .iter()
-        .map(|script_key| script_key.derive_groups(k))
+        .map(|script_hash| pir_core::hash::derive_groups_3_v3(script_hash, k))
         .collect();
     Ok(plan_index_pbc_rounds(&candidate_groups, k))
 }

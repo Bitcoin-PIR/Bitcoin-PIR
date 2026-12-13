@@ -40,15 +40,15 @@ pub(crate) use crate::merkle_verify::{
     TreeTop, BUCKET_MERKLE_ARITY, BUCKET_MERKLE_SIB_ROW_SIZE,
 };
 pub(crate) use crate::protocol::{
-    batch_schema, decode_error_response_message, encode_request, reject_error_response,
-    request_catalog, v2_script_keys, validate_script_keys, validate_sync_plan, RESP_ERROR,
+    decode_error_response_message, encode_request, reject_error_response, request_catalog,
+    validate_sync_plan, RESP_ERROR,
 };
 pub(crate) use crate::transport::PirTransport;
 pub(crate) use crate::verified_roots::VerifiedRootState;
 pub(crate) use async_trait::async_trait;
 pub(crate) use harmonypir::remote::{PrpBackend, RemoteClient as HarmonyGroup};
 #[cfg(test)]
-pub(crate) use pir_core::params::INDEX_SLOT_SIZE;
+pub(crate) use pir_core::params::INDEX_SLOT_V3_SIZE as INDEX_SLOT_SIZE;
 pub(crate) use pir_core::params::{
     CHUNK_CUCKOO_NUM_HASHES, CHUNK_SLOTS_PER_BIN, CHUNK_SLOT_SIZE, INDEX_CUCKOO_NUM_HASHES,
     INDEX_SLOTS_PER_BIN, NUM_HASHES,
@@ -56,18 +56,17 @@ pub(crate) use pir_core::params::{
 #[cfg(test)]
 pub(crate) use pir_sdk::DatabaseKind;
 pub(crate) use pir_sdk::{
-    compute_sync_plan, compute_sync_plan_for_schema, merge_delta_batch, require_fresh_sync,
-    require_sync_base, BucketRef, ConnectionState, DatabaseCatalog, DatabaseInfo,
-    DualSchemaPirClient, Instant, LeakageRecorder, NoProgress, PirBackendType, PirClient, PirError,
-    PirMetrics, PirResult, QueryResult, RoundKind, RoundProfile, ScriptHash, ScriptKey,
-    StateListener, SyncPlan, SyncProgress, SyncResult, SyncStep, UtxoEntry,
+    compute_sync_plan, merge_delta_batch, require_fresh_sync, require_sync_base, BucketRef,
+    ConnectionState, DatabaseCatalog, DatabaseInfo, Instant, LeakageRecorder, NoProgress,
+    PirBackendType, PirClient, PirError, PirMetrics, PirResult, QueryResult, RoundKind,
+    RoundProfile, ScriptHash, StateListener, SyncPlan, SyncProgress, SyncResult, SyncStep,
+    UtxoEntry,
 };
 pub(crate) use std::collections::HashMap;
 pub(crate) use std::path::PathBuf;
 pub(crate) use std::sync::Arc;
 
 mod chunk;
-mod dual;
 mod hints;
 mod merkle;
 mod persist;
@@ -144,7 +143,8 @@ pub trait HintProgress: Send + Sync {
 ///     client.set_prp_backend(PRP_HMR12);
 ///     client.connect().await.unwrap();
 ///
-///     let script_hash: ScriptHash = [0u8; 20]; // your HASH160 script hash
+///     // SHA-256 of the scriptPubKey to look up
+///     let script_hash: ScriptHash = [0u8; 32];
 ///     let result = client.sync(&[script_hash], None).await.unwrap();
 ///
 ///     if let Some(qr) = &result.results[0] {
@@ -169,13 +169,13 @@ pub trait HintProgress: Send + Sync {
 ///
 ///     // First sync populates the cache.
 ///     client.connect().await.unwrap();
-///     let _ = client.sync(&[[0u8; 20]], None).await.unwrap();
+///     let _ = client.sync(&[[0u8; 32]], None).await.unwrap();
 ///     client.disconnect().await.unwrap();
 ///
 ///     // Later reconnect: hint fetch short-circuits from the cache
 ///     // when the (key, backend, db_id, height, …) fingerprint matches.
 ///     client.connect().await.unwrap();
-///     let _ = client.sync(&[[0u8; 20]], None).await.unwrap();
+///     let _ = client.sync(&[[0u8; 32]], None).await.unwrap();
 /// }
 /// ```
 ///

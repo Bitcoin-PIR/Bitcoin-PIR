@@ -102,29 +102,21 @@ impl WasmOramClient {
         &mut self,
         script_hashes: &Uint8Array,
         db_id: u8,
-        schema_version: Option<u8>,
     ) -> Result<JsValue, JsError> {
         let packed = script_hashes.to_vec();
-        let results = if let Some(version) = schema_version {
-            let keys = unpack_script_keys(&packed, version).map_err(|e| JsError::new(&e))?;
-            self.inner
-                .query_keys(&keys, db_id)
-                .await
-                .map_err(err_to_js)?
-        } else {
-            let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
-            self.inner
-                .query_batch(&script_hashes, db_id)
-                .await
-                .map_err(err_to_js)?
-        };
+        let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
+        let results = self
+            .inner
+            .query_batch(&script_hashes, db_id)
+            .await
+            .map_err(err_to_js)?;
         Ok(to_js_object(&query_results_to_json(&results)))
     }
 
     /// Low-level ORAM batch query padded to `paddedSlots`.
     ///
     /// The JS input contains only real script hashes. The native ORAM client
-    /// appends explicit empty slots before sending `REQ_ORAM_LOOKUP`, so the
+    /// appends explicit empty slots before sending `REQ_ORAM_LOOKUP_V2`, so the
     /// TEE spends the same INDEX schedule without treating padding as keys.
     /// The returned JSON array contains only the real input results.
     #[wasm_bindgen(js_name = queryBatchPadded)]
@@ -133,22 +125,14 @@ impl WasmOramClient {
         script_hashes: &Uint8Array,
         db_id: u8,
         padded_slots: usize,
-        schema_version: Option<u8>,
     ) -> Result<JsValue, JsError> {
         let packed = script_hashes.to_vec();
-        let results = if let Some(version) = schema_version {
-            let keys = unpack_script_keys(&packed, version).map_err(|e| JsError::new(&e))?;
-            self.inner
-                .query_keys_padded(&keys, padded_slots, db_id)
-                .await
-                .map_err(err_to_js)?
-        } else {
-            let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
-            self.inner
-                .query_batch_padded(&script_hashes, padded_slots, db_id)
-                .await
-                .map_err(err_to_js)?
-        };
+        let script_hashes = unpack_script_hashes(&packed).map_err(|e| JsError::new(&e))?;
+        let results = self
+            .inner
+            .query_batch_padded(&script_hashes, padded_slots, db_id)
+            .await
+            .map_err(err_to_js)?;
         Ok(to_js_object(&query_results_to_json(&results)))
     }
 

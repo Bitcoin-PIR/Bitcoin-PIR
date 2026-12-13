@@ -5,7 +5,7 @@ use super::super::*;
 use super::fixtures::*;
 use crate::transport::mock::MockTransport;
 
-const ADDRS: [ScriptHash; 2] = [[0x11; 20], [0x22; 20]];
+const ADDRS: [ScriptHash; 2] = [[0x11; 32], [0x22; 32]];
 
 /// `sample_db_info()` (full snapshot at 100, db 0) plus a delta 100 -> 110.
 fn full_plus_delta() -> DatabaseCatalog {

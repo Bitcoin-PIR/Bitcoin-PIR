@@ -5,7 +5,7 @@ use pir_db_attest::{
     build_kind_label, display_hash_hex, hex32, BuildKind, DbAttestError, ProofDirectory,
 };
 use pir_sdk_client::db_proof::{
-    fetch_database_catalog, fetch_database_proof_any, verify_database_proof, DatabaseProofPolicy,
+    fetch_database_catalog, fetch_database_proof_v2, verify_database_proof_v2, DatabaseProofPolicy,
 };
 use pir_sdk_client::WsConnection;
 use std::path::{Path, PathBuf};
@@ -148,10 +148,10 @@ async fn verify_live(args: VerifyLiveArgs) -> Result<(), String> {
         .iter()
         .find(|db| db.db_id == args.db_id)
         .ok_or_else(|| format!("db_id {} not present in live catalog", args.db_id))?;
-    let bundle = fetch_database_proof_any(&mut conn, args.db_id)
+    let bundle = fetch_database_proof_v2(&mut conn, args.db_id)
         .await
         .map_err(|e| format!("fetch db proof from {} failed: {}", args.server, e))?;
-    verify_database_proof(db_info, &bundle, &DatabaseProofPolicy::default())
+    verify_database_proof_v2(db_info, &bundle, &DatabaseProofPolicy::default())
         .map_err(|e| format!("db proof does not match the live catalog: {e}"))?;
     let proof = bundle
         .as_attest_bundle()
