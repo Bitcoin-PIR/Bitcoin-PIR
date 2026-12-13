@@ -58,4 +58,4 @@ done
 "${admin[@]}" channel-test "$server" --expect-ark-fingerprint "$(pin oram_ark)"
 cargo run --locked -q --manifest-path "$root/Cargo.toml" -p pir-sdk-client \
   --example oram_local_smoke -- --server "$server" --db-id 0 \
-  --padded-slots 25 4242424242424242424242424242424242424242
+  --padded-slots 25

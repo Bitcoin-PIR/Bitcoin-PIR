@@ -1939,6 +1939,9 @@ struct CertifiedDbBinding {
     to_muhash: [u8; 32],
     root_bundle_payload_sha256: Option<[u8; 32]>,
     server_db_manifest_sha256: Option<[u8; 32]>,
+    /// Version of the BuildEvidence the binding was read from; `None` for a
+    /// binding read from a root-bundle payload alone.
+    db_evidence_version: Option<u16>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2419,6 +2422,16 @@ fn load_direct_dataset_binding(
         Error::InvalidInput("server DB manifest has no typed [direct_oram] section".into())
     })?;
     let v3 = infos[0].script_hash_len == 32;
+    // A DB V3 build has version 3 evidence and no other: inputs of one
+    // schema are not bound through the evidence of the other.
+    if let Some(version) = certified.db_evidence_version {
+        if (version == pir_db_attest::EVIDENCE_VERSION_V3) != v3 {
+            return Err(Error::InvalidInput(format!(
+                "DB build evidence version {version} does not match {}-byte Direct ORAM script keys",
+                infos[0].script_hash_len
+            )));
+        }
+    }
     if infos[1].script_hash_len != infos[0].script_hash_len
         || section.script_hash_len as usize != infos[0].script_hash_len
     {
@@ -2879,18 +2892,23 @@ fn compare_certified_binding(
 
 fn decode_db_build_evidence_binding(
     bytes: &[u8],
-    require_predecessor_free_full_build_v2: bool,
+    require_predecessor_free_full_build: bool,
 ) -> Result<CertifiedDbBinding> {
     let evidence = pir_db_attest::BuildEvidence::decode(bytes)
         .map_err(|error| Error::InvalidInput(format!("invalid DB build evidence: {error}")))?;
-    if require_predecessor_free_full_build_v2
-        && (evidence.version != pir_db_attest::EVIDENCE_VERSION_V2
-            || evidence.evidence_mode != pir_db_attest::EvidenceMode::FullBuild
+    // Version 2 is a DB V2 full build, version 3 a DB V3 one;
+    // `load_direct_dataset_binding` holds the version to the key width.
+    if require_predecessor_free_full_build
+        && (!matches!(
+            evidence.version,
+            pir_db_attest::EVIDENCE_VERSION_V2 | pir_db_attest::EVIDENCE_VERSION_V3
+        ) || evidence.evidence_mode != pir_db_attest::EvidenceMode::FullBuild
             || evidence.predecessor_evidence_sha256.is_some()
             || evidence.predecessor_report_sha256.is_some())
     {
         return Err(Error::InvalidInput(
-            "strict Direct ORAM requires predecessor-free full-build-v2 DB evidence".into(),
+            "strict Direct ORAM requires predecessor-free full-build DB evidence of version 2 or 3"
+                .into(),
         ));
     }
     let build_kind = match evidence.build_kind {
@@ -2911,6 +2929,7 @@ fn decode_db_build_evidence_binding(
         to_muhash: evidence.utxo_muhash,
         root_bundle_payload_sha256: Some(evidence.root_bundle_payload_sha256),
         server_db_manifest_sha256: Some(evidence.server_db_manifest_sha256),
+        db_evidence_version: Some(evidence.version),
     })
 }
 
@@ -2974,6 +2993,7 @@ fn decode_root_bundle_payload_binding(bytes: &[u8]) -> Result<CertifiedDbBinding
         to_muhash,
         root_bundle_payload_sha256: None,
         server_db_manifest_sha256: None,
+        db_evidence_version: None,
     })
 }
 
@@ -5651,6 +5671,79 @@ mod tests {
         assert!(err.to_string().contains("certified MuHash mismatch"));
     }
 
+    /// Version 3 evidence binds 32-byte-key inputs only: the 20-byte-key
+    /// sources of a DB V2 build are refused under it.
+    #[test]
+    fn build_direct_strict_refuses_v3_evidence_for_20_byte_keys() {
+        let input = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let trusted = tempfile::tempdir().unwrap();
+        let page_key_hex = hex::encode([0xb7; 32]);
+        let index_file = input.path().join("utxo_chunks_index_nodust.bin");
+        let chunks_file = input.path().join("utxo_chunks_nodust.bin");
+        write_direct_index_records(&index_file, 16);
+        write_direct_chunks(&chunks_file, 16);
+        let muhash = numbered_hash(0x50);
+        let (evidence_file, manifest_file, payload_file, index_sha256, chunks_sha256) =
+            write_strict_db_evidence(
+                input.path(),
+                &index_file,
+                &chunks_file,
+                CertifiedBuildKind::Snapshot,
+                muhash,
+            );
+        let mut evidence =
+            pir_db_attest::BuildEvidence::decode(&fs::read(&evidence_file).unwrap()).unwrap();
+        evidence.version = pir_db_attest::EVIDENCE_VERSION_V3;
+        evidence.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2::v3(1, 1, 1, 3840));
+        fs::write(&evidence_file, evidence.encode().unwrap()).unwrap();
+
+        let err = build_direct_images(
+            &index_file,
+            &chunks_file,
+            out.path(),
+            Some(trusted.path()),
+            DirectLevelArg::All,
+            4,
+            2,
+            2,
+            128,
+            true,
+            Some(&page_key_hex),
+            None,
+            0,
+            true,
+            AuthLayoutArg::Sidecar,
+            1,
+            64,
+            DIRECT_INDEX_DEFAULT_SLOTS_PER_BIN,
+            DIRECT_INDEX_DEFAULT_HASH_FNS,
+            0.80,
+            DIRECT_INDEX_DEFAULT_SEED,
+            [10; 32],
+            DirectBuildEvidenceInputs {
+                db_build_evidence: Some(evidence_file),
+                server_db_manifest: Some(manifest_file),
+                root_bundle_payload: Some(payload_file),
+                expected_muhash: Some(muhash),
+                expected_from_muhash: None,
+                from_bhtm_leaf_proof: None,
+                expected_from_height: None,
+                expected_from_block_hash: None,
+                expected_bhtm_tree_root: None,
+                expected_index_sha256: Some(index_sha256),
+                expected_chunks_sha256: Some(chunks_sha256),
+                strict_source_binding: true,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("DB build evidence version 3 does not match 20-byte"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn verifies_bhtm_delta_from_leaf_proof() {
         let dir = tempfile::tempdir().unwrap();
@@ -5965,7 +6058,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_binding_rejects_v1_and_reattest_db_evidence() {
+    fn strict_binding_takes_full_builds_of_version_2_or_3_only() {
         let root = tempfile::tempdir().unwrap();
         let index = root.path().join("utxo_chunks_index_nodust.bin");
         let chunks = root.path().join("utxo_chunks_nodust.bin");
@@ -5979,14 +6072,21 @@ mod tests {
             numbered_hash(0x30),
         );
         let encoded = fs::read(evidence_path).unwrap();
-        assert!(decode_db_build_evidence_binding(&encoded, true).is_ok());
+        let binding = decode_db_build_evidence_binding(&encoded, true).unwrap();
+        assert_eq!(binding.db_evidence_version, Some(2));
 
+        // A DB V3 full build is accepted as well.
         let mut evidence = pir_db_attest::BuildEvidence::decode(&encoded).unwrap();
+        evidence.version = pir_db_attest::EVIDENCE_VERSION_V3;
+        evidence.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2::v3(1, 1, 1, 3840));
+        let binding = decode_db_build_evidence_binding(&evidence.encode().unwrap(), true).unwrap();
+        assert_eq!(binding.db_evidence_version, Some(3));
+
         evidence.version = pir_db_attest::EVIDENCE_VERSION_V1;
         evidence.onion_layout_v2 = None;
         let error =
             decode_db_build_evidence_binding(&evidence.encode().unwrap(), true).unwrap_err();
-        assert!(error.to_string().contains("predecessor-free full-build-v2"));
+        assert!(error.to_string().contains("predecessor-free full-build"));
 
         evidence.version = pir_db_attest::EVIDENCE_VERSION_V2;
         evidence.evidence_mode = pir_db_attest::EvidenceMode::ReattestExisting;
@@ -5995,6 +6095,6 @@ mod tests {
         evidence.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2::current(1, 1, 1, 3840));
         let error =
             decode_db_build_evidence_binding(&evidence.encode().unwrap(), true).unwrap_err();
-        assert!(error.to_string().contains("predecessor-free full-build-v2"));
+        assert!(error.to_string().contains("predecessor-free full-build"));
     }
 }

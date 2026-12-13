@@ -4,13 +4,17 @@
 //!   cargo run -p pir-sdk-client --example oram_local_smoke -- \
 //!     --server ws://127.0.0.1:18091 \
 //!     4242424242424242424242424242424242424242
+//!
+//! A script key is 40 hex characters (HASH160, a DB V2 database) or 64 (SHA-256,
+//! a DB V3 one). Without a key the lookup is for an absent key of the
+//! database's own schema.
 
-use pir_sdk_client::{OramClient, PirError, ScriptHash};
+use pir_sdk_client::{DbSchema, OramClient, PirError, ScriptKey};
 
 struct Args {
     server: String,
     db_id: u8,
-    script_hashes: Vec<ScriptHash>,
+    script_keys: Vec<ScriptKey>,
     expect_cleartext_reject: bool,
     padded_slots: Option<usize>,
 }
@@ -18,7 +22,7 @@ struct Args {
 fn parse_args() -> Result<Args, String> {
     let mut server = "ws://127.0.0.1:18091".to_string();
     let mut db_id = 0u8;
-    let mut script_hashes = Vec::new();
+    let mut script_keys = Vec::new();
     let mut expect_cleartext_reject = false;
     let mut padded_slots = None;
     let mut args = std::env::args().skip(1);
@@ -52,41 +56,39 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: oram_local_smoke [--server <url>] [--db-id <n>] [--expect-cleartext-reject] [--padded-slots <n>] <script_hash_hex>..."
+                    "Usage: oram_local_smoke [--server <url>] [--db-id <n>] [--expect-cleartext-reject] [--padded-slots <n>] <script_key_hex>..."
                 );
                 std::process::exit(0);
             }
             value if !value.starts_with('-') => {
-                script_hashes.push(parse_script_hash(value)?);
+                script_keys.push(parse_script_key(value)?);
             }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
 
-    if script_hashes.is_empty() {
-        script_hashes.push([0x42u8; 20]);
-    }
     Ok(Args {
         server,
         db_id,
-        script_hashes,
+        script_keys,
         expect_cleartext_reject,
         padded_slots,
     })
 }
 
-fn parse_script_hash(value: &str) -> Result<ScriptHash, String> {
-    let bytes =
-        hex::decode(value).map_err(|e| format!("invalid script hash hex `{value}`: {e}"))?;
-    if bytes.len() != 20 {
-        return Err(format!(
-            "script hash `{value}` decoded to {} bytes, expected 20",
-            bytes.len()
-        ));
+fn parse_script_key(value: &str) -> Result<ScriptKey, String> {
+    let bytes = hex::decode(value).map_err(|e| format!("invalid script key hex `{value}`: {e}"))?;
+    if let Ok(hash) = <[u8; 20]>::try_from(bytes.as_slice()) {
+        return Ok(ScriptKey::Hash160(hash));
     }
-    let mut out = [0u8; 20];
-    out.copy_from_slice(&bytes);
-    Ok(out)
+    <[u8; 32]>::try_from(bytes.as_slice())
+        .map(ScriptKey::Sha256)
+        .map_err(|_| {
+            format!(
+                "script key `{value}` decoded to {} bytes, expected 20 or 32",
+                bytes.len()
+            )
+        })
 }
 
 #[tokio::main]
@@ -95,14 +97,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Args {
         server,
         db_id,
-        script_hashes,
+        mut script_keys,
         expect_cleartext_reject,
         padded_slots,
     } = parse_args()?;
 
     println!("server={server}");
     println!("db_id={db_id}");
-    println!("query_count={}", script_hashes.len());
+    println!("query_count={}", script_keys.len().max(1));
     if let Some(padded_slots) = padded_slots {
         println!("padded_slots={padded_slots}");
     }
@@ -117,9 +119,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             db.db_id, db.name, db.height, db.index_bins, db.chunk_bins, db.index_k, db.chunk_k
         );
     }
+    if script_keys.is_empty() {
+        let schema = catalog
+            .get(db_id)
+            .ok_or_else(|| format!("db_id {db_id} is not in the catalog"))?
+            .schema;
+        script_keys.push(match schema {
+            DbSchema::V2 => ScriptKey::Hash160([0x42; 20]),
+            DbSchema::V3 => ScriptKey::Sha256([0x42; 32]),
+        });
+    }
 
     if expect_cleartext_reject {
-        match client.lookup_raw(&script_hashes, db_id).await {
+        match client.lookup_raw_keys(&script_keys, db_id).await {
             Err(PirError::ServerError(msg)) if msg.contains("encrypted channel") => {
                 println!("cleartext_reject=ok");
                 client.disconnect().await?;
@@ -158,13 +170,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let results = if let Some(padded_slots) = padded_slots {
         client
-            .query_batch_padded(&script_hashes, padded_slots, db_id)
+            .query_keys_padded(&script_keys, padded_slots, db_id)
             .await?
     } else {
-        client.query_batch(&script_hashes, db_id).await?
+        client.query_keys(&script_keys, db_id).await?
     };
-    for (i, (script_hash, result)) in script_hashes.iter().zip(results.iter()).enumerate() {
-        println!("result[{i}].script_hash={}", hex::encode(script_hash));
+    for (i, (script_key, result)) in script_keys.iter().zip(results.iter()).enumerate() {
+        println!(
+            "result[{i}].script_hash={}",
+            hex::encode(script_key.as_bytes())
+        );
         match result {
             None => println!("result[{i}].found=false"),
             Some(qr) => {
