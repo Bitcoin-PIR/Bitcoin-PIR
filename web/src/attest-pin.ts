@@ -219,12 +219,10 @@ export const PIR1_PIN: ServerAttestPin = {
   // unified_server of r20 from the pir1 Flow D build of a015a84e (OnionPIR D2
   // N=4096 7680-byte bins, Intel HEXL 1.2.6 statically linked, host-derived NTT
   // tables, DB V3 only, PIR1_2026_12 gas calibration),
-  // `--locked --release` + strip --strip-debug, rustc 1.94.1. The transition
-  // build is the one pir1 runs until its switch (r19, 35f562c1).
+  // `--locked --release` + strip --strip-debug, rustc 1.94.1. Switched on
+  // 2026-12-13.
   binarySha256Hex:
     '371f9e1b1bcd94d6544a93ed7a855e8b1238814b82efb7a2ec0a1e7e51679c9c',
-  transitionBinarySha256Hex:
-    'dc110924e489ccc26f7768808d762b01bd0543a7780c45fc072d1b145e3cd5c9',
   requireHybridChannel: true,
   description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server a015a84e + Intel HEXL 1.2.6: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
 };
