@@ -28,6 +28,7 @@ import type { ServerAttestPin } from './attest-pin.js';
 import {
   arkFingerprint,
   attestPair,
+  pinsForCatalog,
   verifyDatabaseProofs,
   type OperatorIdentity,
   type ServerAttestation,
@@ -117,7 +118,8 @@ export class BatchPirClientAdapter {
       } finally {
         catalog.free();
       }
-      await verifyDatabaseProofs(client, this.config.databaseProofPins ?? [], (dbId, status) => {
+      const pins = pinsForCatalog(this.config.databaseProofPins ?? [], this.catalog);
+      await verifyDatabaseProofs(client, pins, (dbId, status) => {
         this.databaseProofs.set(dbId, status);
         this.config.onDatabaseProof?.(dbId, status);
       });

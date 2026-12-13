@@ -39,6 +39,7 @@ import type { ServerAttestPin } from './attest-pin.js';
 import {
   arkFingerprint,
   attestPair,
+  pinsForCatalog,
   verifyDatabaseProofs,
   type OperatorIdentity,
   type ServerAttestation,
@@ -132,7 +133,8 @@ export class HarmonyPirClientAdapter {
       } finally {
         catalog.free();
       }
-      await verifyDatabaseProofs(client, this.config.databaseProofPins ?? [], (dbId, status) => {
+      const pins = pinsForCatalog(this.config.databaseProofPins ?? [], this.catalog);
+      await verifyDatabaseProofs(client, pins, (dbId, status) => {
         this.databaseProofs.set(dbId, status);
         this.config.onDatabaseProof?.(dbId, status);
       });
@@ -394,6 +396,9 @@ export class HarmonyPirClientAdapter {
         chunkMasterSeed: `0x${db.chunkMasterSeed.toString(16)}`,
         anchorKind: db.anchorKind,
         anchorHex: db.anchorHex,
+        // Without it the handle reads as DB V2, and the hints saved for a
+        // DB V3 database never match the fingerprint they are restored under.
+        schemaVersion: catalogSchemaVersion(db),
       })),
     };
     return requireSdkWasm().WasmDatabaseCatalog.fromJson(json);

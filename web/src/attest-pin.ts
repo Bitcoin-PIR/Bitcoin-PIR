@@ -374,13 +374,24 @@ const MAINNET_976083_V3_DB_PROOF_PIN: DatabaseProofPin = {
   description: 'mainnet_976083 native full-build DB V3 snapshot (7680-byte OnionPIR bins, in-bin Merkle paths)',
 };
 
-/** The database DPF and Harmony query: both servers of the pair hold db 0 (7680-byte D2 generation). */
-export const PRODUCTION_ONION_DB_PROOF_V2_PINS: DatabaseProofPin[] = [MAINNET_976083_7680_DB_PROOF_V2_PIN];
+/** The same DB V3 snapshot where it is a server's only database, db 0. */
+const MAINNET_976083_V3_DB0_PROOF_PIN: DatabaseProofPin = { ...MAINNET_976083_V3_DB_PROOF_PIN, dbId: 0 };
 
-/** The databases of pir1 that OnionPIR can query: db 0, and the DB V3 snapshot db 1 where pir1 lists it. */
+// A server lists either the DB V2 snapshot as db 0 with the DB V3 one as db 1,
+// or the DB V3 snapshot alone as db 0. `pinsForCatalog` picks, per listed
+// database, the pin of its db id and schema, so one list covers both.
+
+/** The database DPF and Harmony query, which both servers of the pair hold: db 0. */
+export const PRODUCTION_ONION_DB_PROOF_V2_PINS: DatabaseProofPin[] = [
+  MAINNET_976083_7680_DB_PROOF_V2_PIN,
+  MAINNET_976083_V3_DB0_PROOF_PIN,
+];
+
+/** The databases of pir1 that OnionPIR can query. */
 export const PRODUCTION_ONIONPIR_DB_PROOF_PINS: DatabaseProofPin[] = [
   MAINNET_976083_7680_DB_PROOF_V2_PIN,
   MAINNET_976083_V3_DB_PROOF_PIN,
+  MAINNET_976083_V3_DB0_PROOF_PIN,
 ];
 
 /** VPSBG's snapshot-only Direct ORAM catalog retains its serving 976083 generation. */

@@ -22,6 +22,12 @@ export function trustChainManifestPathForDatabase(
     'dbId' | 'buildKind' | 'fromHeight' | 'height' | 'onionEntrySize' | 'proofVersion'
   >,
 ): string | undefined {
+  if (
+    proof.dbId === 0 && proof.buildKind === 'snapshot' && proof.fromHeight === 0 && proof.height === 976083 &&
+    proof.proofVersion === 3
+  ) {
+    return '/proofs/trust-chain/snapshot_976083_v3_db0.json';
+  }
   if (proof.dbId === 0 && proof.buildKind === 'snapshot' && proof.fromHeight === 0 && proof.height === 976083) {
     if (proof.onionEntrySize === 7_680) {
       return '/proofs/trust-chain/snapshot_976083_7680.json';
