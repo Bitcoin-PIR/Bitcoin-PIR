@@ -171,15 +171,15 @@ export function pinAcceptsBinary(
  */
 export const PIR2_TIER3_PIN: ServerAttestPin = {
   // MEASUREMENT is the offline sev-snp-measure prediction for this UKI +
-  // pinned OVMF on 4 Milan vCPUs. The runtime binary is `oram_server` of r17,
-  // built on pir1 from main f726c9f0 (`--locked --release`, strip
+  // pinned OVMF on 4 Milan vCPUs. The runtime binary is `oram_server` of r18,
+  // built on pir1 from main 38fe1091 (`--locked --release`, strip
   // --strip-debug, rustc 1.94.1); the measured startup reconstructs db0 from
   // the DB V3 inputs of the native 976083 build (32-byte script keys).
-  // UKI tier3-20261213T060946Z-f73533e746b3.efi.
+  // UKI tier3-20261213T072019Z-21a8aa69e4b9.efi.
   measurementHex:
-    '59131c6082c5e27c8716e42e3141d831bdc5b4f52cb3b5737bbfc7f6c361253297a2203ee13350a5ebf2bbadef4d596e',
+    'e0bc163520788affc609170915f02d679d0aa815111bf448156962b2b79f76ceb272b1076950e513f24cf6655c839807',
   binarySha256Hex:
-    'aa8f5b38a4f9bd47025bb6a47fdddcea1f53303ecaf54afc53e749c7eeaeabf5',
+    '0514788ba9fa05aefaca606445fc47097bd469f44968313f104b026e519e8230',
   requireHybridChannel: true,
   description: 'weikeng2.bitcoinpir.org (VPSBG server 26939, AMD Milan SEV-SNP, base 976083 DB V3: Direct ORAM only, best-effort free)',
 };
