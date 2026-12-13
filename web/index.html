@@ -1522,7 +1522,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
     </section>
 
     <script type="module">
-        import { BatchPirClientAdapter, OnionPirWebClient, HarmonyPirClientAdapter, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeysForSchema, pinsForCatalog, catalogSchemaVersion, syncSchemaVersion, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, mergeDeltaIntoHarmonySnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ONIONPIR_DB_PROOF_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
+        import { BatchPirClientAdapter, OnionPirWebClient, HarmonyPirClientAdapter, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeys, pinsForCatalog, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, mergeDeltaIntoHarmonySnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ONIONPIR_DB_PROOF_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
         import { ORAM_PAUSED_MESSAGE, ORAM_PROVIDER, PIR1_PROVIDER, PIR2_PROVIDER, PRODUCTION_DIRECTORY, PRODUCTION_ORAM_BATCH_PLANNER } from './src/production-providers.js';
         import { deploymentBoundV1 } from './src/index.ts';
         import { DIRECTORY_SLOTS_V1, describeDirectoryCatalogV1, describeDirectoryTrustV1, directoryBindingMismatchV1, directoryProviderChoicesV1, fetchLiveServerInfoV1, refreshNostrDirectoryV1 } from './src/index.ts';
@@ -2368,9 +2368,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 }
                 if (fromPoint) {
                     const fromText = `${Number(fromPoint.height).toLocaleString()} · ${truncate(fromPoint.blockHashHex, 24)}`;
-                    const inclusionVerified = state === 'verified' && verified?.fromLeaf?.height === fromPoint.height;
-                    const verificationLabel = inclusionVerified ? ' · ✓ BHTM inclusion verified' : '';
-                    rows.push(`<div class="ab-row"><span class="ab-label">from block</span><span class="ab-val" title="${escapeHtml(fromPoint.blockHashHex)}">${escapeHtml(fromText + verificationLabel)}</span></div>`);
+                    rows.push(`<div class="ab-row"><span class="ab-label">from block</span><span class="ab-val" title="${escapeHtml(fromPoint.blockHashHex)}">${escapeHtml(fromText)}</span></div>`);
                 }
                 rows.push(`<div class="ab-row"><span class="ab-label">muhash</span><span class="ab-val" title="${escapeHtml(anchor.muhashHex)}">${escapeHtml(truncate(anchor.muhashHex, 24))}</span></div>`);
             }
@@ -2410,8 +2408,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             }
 
             const manifestPath = trustChainManifestPathForDatabase(dbInfo.proof);
-            // Historical catalogs publish the delta's endpoints; the new
-            // singleton catalog publishes its snapshot anchor directly.
+            // No trust-chain manifest is published for this database.
             if (!manifestPath) {
                 return;
             }
@@ -3104,17 +3101,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             refreshSyncStateUI();
         }
 
-        // The databases a two-server backend (DPF, HarmonyPIR) offers in its
-        // Advanced selector. The catalog is the first server's alone, and a
-        // query needs the database on both. While pir1 lists a DB V2 and a
-        // DB V3 snapshot side by side, the pair shares the ones of the sync
-        // schema only, so the others are left out.
-        function pairDatabases(catalog) {
-            if (!catalog) return [];
-            const schema = syncSchemaVersion(catalog);
-            return catalog.databases.filter(db => catalogSchemaVersion(db) === schema);
-        }
-
         function populateDbSelector() {
             const catalog = client?.getCatalog();
             const select = document.getElementById('dbSelect');
@@ -3122,7 +3108,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             const infoSpan = document.getElementById('dbInfo');
             select.innerHTML = '';
 
-            const databases = pairDatabases(catalog);
+            const databases = catalog?.databases ?? [];
             if (databases.length <= 1) {
                 advancedDetails.style.display = 'none';
                 return;
@@ -3245,8 +3231,8 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 const queryClient = client;
                 const dbEntry = queryClient.getCatalogEntry(dbId);
                 const isDelta = dbEntry?.dbType === 1;
-                // Compute all script keys up front, in the selected database's schema.
-                const scriptHashes = scriptKeysForSchema(lines, dbEntry ? catalogSchemaVersion(dbEntry) : 2);
+                // Compute all script keys up front.
+                const scriptHashes = scriptKeys(lines);
 
                 setProgress(5, `Batching ${N} queries${isDelta ? ` (delta db ${dbId})` : ''}...`);
 
@@ -3373,8 +3359,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 log('No catalog available', 'error');
                 return;
             }
-            // A sync stays within one DB schema; the keys are derived for it.
-            const scriptHashes = scriptKeysForSchema(lines, syncSchemaVersion(catalog));
+            const scriptHashes = scriptKeys(lines);
 
             // computePlan applies the page-refresh safety rule: if the in-memory
             // cache does NOT hold snapshots for every scripthash, it treats the
@@ -3848,8 +3833,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 log('OnionPIR: No catalog available', 'error');
                 return;
             }
-            // A sync stays within one DB schema; the keys are derived for it.
-            const scriptHashes = scriptKeysForSchema(lines, syncSchemaVersion(catalog));
+            const scriptHashes = scriptKeys(lines);
 
             let plan;
             try {
@@ -4063,8 +4047,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             log(`OnionPIR: Starting query for ${N} addresses...`, 'info');
 
             try {
-                const opDbEntry = opClient.getCatalog()?.databases.find(db => db.dbId === opClient.getDbId());
-                const scriptHashes = scriptKeysForSchema(lines, opDbEntry ? catalogSchemaVersion(opDbEntry) : 2);
+                const scriptHashes = scriptKeys(lines);
                 opSetProgress(5, `Batching ${N} queries...`);
 
                 const results = await opClient.queryBatch(scriptHashes, (step, detail) => {
@@ -4205,7 +4188,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             const infoSpan = document.getElementById('hp-dbInfo');
             select.innerHTML = '';
 
-            const databases = pairDatabases(catalog);
+            const databases = catalog?.databases ?? [];
             if (databases.length <= 1) {
                 advancedDetails.style.display = 'none';
                 return;
@@ -4477,8 +4460,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 log('HarmonyPIR: No catalog available', 'error');
                 return;
             }
-            // A sync stays within one DB schema; the keys are derived for it.
-            const scriptHashes = scriptKeysForSchema(lines, syncSchemaVersion(catalog));
+            const scriptHashes = scriptKeys(lines);
 
             let plan;
             try {
@@ -4977,7 +4959,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             const dbId = parseInt(document.getElementById('oram-dbSelect')?.value ?? '0') || 0;
             const dbEntry = oramClient.getCatalogEntry(dbId);
             const isDelta = dbEntry?.dbType === 1;
-            const scriptHashes = scriptKeysForSchema(lines, dbEntry ? catalogSchemaVersion(dbEntry) : 2);
+            const scriptHashes = scriptKeys(lines);
 
             try {
                 oramSetProgress(5, `Preparing ${N} ORAM lookup${N === 1 ? '' : 's'}${isDelta ? ` (delta db ${dbId})` : ''}...`);

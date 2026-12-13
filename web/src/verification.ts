@@ -22,7 +22,8 @@ import {
   type DatabaseProofStatus,
   type VerifiedDatabaseProof,
 } from './db-proof.js';
-import { catalogSchemaVersion, type DatabaseCatalog } from './server-info.js';
+import { DB_SCHEMA_VERSION } from './constants.js';
+import { isDbV3, type DatabaseCatalog } from './server-info.js';
 import {
   requireSdkWasm,
   type WasmAnnounceVerification,
@@ -200,6 +201,9 @@ function pinFailure(
  */
 export const HYBRID_CHANNEL_REQUIRED =
   'a server pin requires the hybrid X25519 + ML-KEM-768 channel, which was not established';
+
+/** The BuildEvidence version of a DB V3 database's proof. */
+const DB_PROOF_VERSION = DB_SCHEMA_VERSION;
 
 type Log = (msg: string, level: 'info' | 'success' | 'error') => void;
 
@@ -509,11 +513,11 @@ export interface DatabaseProofClient {
   preflightDatabase?(dbId: number): Promise<void>;
 }
 
-/** The pins that apply to a server: for each database it lists, the pin of
- * that `dbId` and of that database's schema (a DB V3 database has a version 3
- * proof). A pin for a database the server does not list, or lists in the
- * other schema, has nothing to check there. Without a catalog every pin
- * applies. */
+/** The pins that apply to a server: for each DB V3 database it lists, the
+ * version 3 proof pin of that `dbId`. A pin for a database the server does
+ * not list has nothing to check there, a database that is not DB V3 gets no
+ * pin, and a pin of another proof version applies to nothing. Without a
+ * catalog every pin applies. */
 export function pinsForCatalog(
   pins: readonly DatabaseProofPin[],
   catalog: DatabaseCatalog | null | undefined,
@@ -521,7 +525,7 @@ export function pinsForCatalog(
   if (!catalog) return [...pins];
   return pins.filter(pin =>
     catalog.databases.some(
-      db => db.dbId === pin.dbId && catalogSchemaVersion(db) === (pin.proofVersion === 3 ? 3 : 2),
+      db => db.dbId === pin.dbId && isDbV3(db) && pin.proofVersion === DB_PROOF_VERSION,
     ),
   );
 }

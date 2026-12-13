@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { computeSyncPlan, keySchemaVersion, syncSchemaVersion } from '../sync.js';
-import { bytesToHex, scriptKeysForSchema } from '../hash.js';
+import { computeSyncPlan } from '../sync.js';
+import { bytesToHex, scriptKeys } from '../hash.js';
 import type { DatabaseCatalog, DatabaseCatalogEntry } from '../server-info.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -28,6 +28,7 @@ function entry(opts: {
     chunkMasterSeed: 0n,
     anchorKind: 0,
     anchorHex: "",
+    schemaVersion: 3,
   };
 }
 
@@ -217,76 +218,41 @@ describe('computeSyncPlan', () => {
   });
 });
 
-// DB V2 and DB V3 databases listed side by side. The V3 snapshot is the
-// highest one and a V2 delta from its height is listed first: a planner that
-// ignores the schema builds `v3_full -> v2_delta`.
-describe('computeSyncPlan with side-by-side schemas', () => {
-  const v3 = (e: DatabaseCatalogEntry): DatabaseCatalogEntry => ({
-    ...e, schemaVersion: 3, scriptHashLength: 32, tagSize: 8, indexSlotSize: 13,
-  });
-  const cat = catalog(
-    entry({ dbId: 0, dbType: 0, name: 'v2_full', baseHeight: 0, height: 100 }),
-    entry({ dbId: 1, dbType: 1, name: 'v2_delta', baseHeight: 100, height: 120 }),
-    v3(entry({ dbId: 2, dbType: 0, name: 'v3_full', baseHeight: 0, height: 110 })),
-    entry({ dbId: 3, dbType: 1, name: 'v2_delta_110', baseHeight: 110, height: 120 }),
-    v3(entry({ dbId: 4, dbType: 1, name: 'v3_delta', baseHeight: 110, height: 120 })),
-  );
-  const ids = (plan: { steps: { dbId: number }[] }) => plan.steps.map(step => step.dbId);
+// A script key fits one schema. A plan is made of DB V3 databases only, and
+// a catalog that lists anything else is rejected whole: dropping the other
+// entries could leave a chain that silently skips heights.
+describe('computeSyncPlan and the DB schema', () => {
+  const withSchema = (e: DatabaseCatalogEntry, schemaVersion: unknown): DatabaseCatalogEntry =>
+    ({ ...e, schemaVersion }) as DatabaseCatalogEntry;
+  const full = entry({ dbId: 0, dbType: 0, name: 'full', baseHeight: 0, height: 110 });
+  const delta = entry({ dbId: 1, dbType: 1, name: 'delta', baseHeight: 110, height: 120 });
 
-  it('plans each schema over its own databases', () => {
-    expect(ids(computeSyncPlan(cat))).toEqual([0, 1]);
-    expect(ids(computeSyncPlan(cat, undefined, 3))).toEqual([2, 4]);
-    expect(ids(computeSyncPlan(cat, 110))).toEqual([3]);
-    expect(ids(computeSyncPlan(cat, 110, 3))).toEqual([4]);
-    // No V3 delta starts at 100: fall back to the V3 snapshot, not to db 1.
-    expect(ids(computeSyncPlan(cat, 100, 3))).toEqual([2, 4]);
+  it('plans over a catalog of DB V3 databases', () => {
+    const plan = computeSyncPlan(catalog(full, delta));
+    expect(plan.steps.map(step => step.dbId)).toEqual([0, 1]);
   });
 
-  it('never mixes schemas', () => {
-    for (const schemaVersion of [2, 3] as const) {
-      for (const last of [undefined, 100, 105, 110, 120]) {
-        for (const step of computeSyncPlan(cat, last, schemaVersion).steps) {
-          const db = cat.databases.find(d => d.dbId === step.dbId)!;
-          expect(db.schemaVersion ?? 2).toBe(schemaVersion);
-        }
+  it('rejects a catalog that lists a database of another schema', () => {
+    for (const schemaVersion of [2, 4, 0, undefined]) {
+      for (const last of [undefined, 100, 110, 120]) {
+        // The other schema as the snapshot, as the delta, or beside both.
+        expect(() => computeSyncPlan(catalog(withSchema(full, schemaVersion), delta), last))
+          .toThrow('db_id 0 is not a DB V3 database');
+        expect(() => computeSyncPlan(catalog(full, withSchema(delta, schemaVersion)), last))
+          .toThrow('db_id 1 is not a DB V3 database');
+        const extra = entry({ dbId: 7, dbType: 1, name: 'other', baseHeight: 110, height: 120 });
+        expect(() => computeSyncPlan(catalog(full, delta, withSchema(extra, schemaVersion)), last))
+          .toThrow('db_id 7 is not a DB V3 database');
       }
     }
   });
 
-  it('has no plan for a schema the server does not hold', () => {
-    const v3Only = catalog(...cat.databases.filter(db => db.schemaVersion === 3));
-    expect(() => computeSyncPlan(v3Only)).toThrow('no DB V2 database');
-    expect(ids(computeSyncPlan(v3Only, undefined, 3))).toEqual([2, 4]);
-  });
-
-  it('syncs in DB V2 while a V2 snapshot is listed, and derives keys for the schema', () => {
-    const v3Only = catalog(...cat.databases.filter(db => db.schemaVersion === 3));
-    expect(syncSchemaVersion(cat)).toBe(2);
-    expect(syncSchemaVersion(v3Only)).toBe(3);
-
-    // scriptPubKey 0x51 (OP_TRUE): HASH160 and SHA-256 known answers.
-    const [hash160] = scriptKeysForSchema(['51'], 2);
-    const [sha256] = scriptKeysForSchema(['51'], 3);
-    expect(bytesToHex(hash160)).toBe('da1745e9b549bd0bfa1a569971c77eba30cd5a4b');
-    expect(bytesToHex(sha256)).toBe(
+  it('derives 32-byte SHA-256 script keys', () => {
+    // scriptPubKey 0x51 (OP_TRUE): SHA-256 known answer.
+    const keys = scriptKeys(['51', '0014' + '00'.repeat(20)]);
+    expect(keys.map(key => key.length)).toEqual([32, 32]);
+    expect(bytesToHex(keys[0])).toBe(
       '4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260',
     );
-    for (const schemaVersion of [2, 3] as const) {
-      const keys = scriptKeysForSchema(['51', '0014' + '00'.repeat(20)], schemaVersion);
-      expect(keySchemaVersion(keys)).toBe(schemaVersion);
-      expect(ids(computeSyncPlan(cat, undefined, keySchemaVersion(keys)))).toEqual(
-        schemaVersion === 3 ? [2, 4] : [0, 1],
-      );
-    }
-  });
-
-  it('derives the schema from the key width', () => {
-    const k20 = new Uint8Array(20);
-    const k32 = new Uint8Array(32);
-    expect(keySchemaVersion([])).toBe(2);
-    expect(keySchemaVersion([k20, k20])).toBe(2);
-    expect(keySchemaVersion([k32])).toBe(3);
-    expect(() => keySchemaVersion([k20, k32])).toThrow('Script keys');
-    expect(() => keySchemaVersion([new Uint8Array(21)])).toThrow('Script keys');
   });
 });

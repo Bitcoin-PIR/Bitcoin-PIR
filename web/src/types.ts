@@ -49,46 +49,45 @@ export interface QueryResult {
   rawChunkData?: Uint8Array;
   /** Script hash used for this query */
   scriptHash?: Uint8Array;
-  // ── Per-group OnionPIR Merkle (Phase 3 redesign) ──────────────────
+  // ── OnionPIR Merkle ───────────────────────────────────────────────
   /**
-   * Pinned super-root hex (SHA256 of the 155 per-group roots). The
-   * Phase-3 per-group redesign replaced the two flat per-table roots
-   * (`merkleIndexRoot` / `merkleDataRoot`) with a single anchor.
+   * Super-root hex the result is verified against: one anchor over the
+   * roots of every INDEX tree and of the DATA tree.
    */
   merkleSuperRoot?: string;
   /**
-   * SHA256 of the first probed INDEX bin. Retained purely as the UI's
-   * "this result is Merkle-verifiable" marker (index.html filters on
-   * `indexBinHash !== undefined`); the per-group verifier itself walks
+   * Merkle leaf hash of the first probed INDEX bin. Retained purely as the
+   * UI's "this result is Merkle-verifiable" marker (index.html filters on
+   * `indexBinHash !== undefined`); the verifier itself walks
    * `indexBinLeaves`.
    */
   indexBinHash?: Uint8Array;
   /**
-   * Every probed INDEX cuckoo bin as a per-group Merkle leaf — always
+   * Every probed INDEX cuckoo bin as a Merkle leaf — always
    * `INDEX_CUCKOO_NUM_HASHES` entries (found / not-found / whale alike,
    * per the INDEX item-count symmetry invariant). `pbcGroup` selects
-   * the per-group INDEX tree; `bin` is the leaf index within it.
+   * the group's INDEX tree; `bin` is the leaf index within it.
    */
   indexBinLeaves?: OnionMerkleLeaf[];
   /**
-   * Each fetched DATA bin as a per-group Merkle leaf — one per real
-   * chunk entry_id (so 0 for not-found / whale). `pbcGroup` selects the
-   * per-group DATA tree; `bin` is the leaf index within it.
+   * Each fetched DATA entry as a Merkle leaf of the one DATA tree — one
+   * per real chunk entry_id (so 0 for not-found / whale). `pbcGroup` is 0;
+   * `bin` is the entry id.
    */
   dataBinLeaves?: OnionMerkleLeaf[];
 }
 
 /**
- * One OnionPIR Merkle leaf. In DB V3 `hash` is the position-binding hash of
- * the bin's payload and `path` the sibling hashes the bin carried after it;
- * a DATA leaf then has `pbcGroup = 0` and `bin = entry_id` (one CHUNK tree
- * over the packed entries).
+ * One OnionPIR Merkle leaf: `hash` is the position-binding hash of the
+ * bin's payload and `path` the sibling hashes the bin carried after it. A
+ * DATA leaf has `pbcGroup = 0` and `bin = entry_id` (one CHUNK tree over the
+ * packed entries).
  */
 export interface OnionMerkleLeaf {
   hash: Uint8Array;
   pbcGroup: number;
   bin: number;
-  path?: Uint8Array;
+  path: Uint8Array;
 }
 
 // ─── Connection state ───────────────────────────────────────────────────────

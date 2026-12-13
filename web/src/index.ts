@@ -19,20 +19,15 @@ export type {
 
 export {
   splitmix64,
-  computeTag,
   computeTagV3,
-  deriveGroups,
   deriveGroupsV3,
-  cuckooHash,
   cuckooHashV3,
   deriveChunkGroups,
   cuckooHashInt,
   deriveCuckooKeyGeneric,
   sha256,
-  ripemd160,
-  scriptHash,
   scriptHashV3,
-  scriptKeysForSchema,
+  scriptKeys,
   scriptPubKeyToAddress,
   addressToScriptPubKey,
   decompileScript,
@@ -114,13 +109,9 @@ export {
 export {
   AMD_TURIN_ARK_FINGERPRINT,
   AMD_TURIN_ARK_FINGERPRINT_HEX,
-  DELTA_940611_948454_DB_PROOF_PIN,
-  MAINNET_948454_DB_PROOF_PIN,
-  MAINNET_948454_ORAM_SOURCE_DB_PROOF_PIN,
   PIR1_PIN,
   PIR2_MACBOOK_PIN,
   PIR2_TIER3_PIN,
-  PRODUCTION_DB_PROOF_PINS,
   PRODUCTION_ONION_DB_PROOF_V2_PINS,
   PRODUCTION_ONIONPIR_DB_PROOF_PINS,
   PRODUCTION_ORAM_DB_PROOF_V2_PINS,
@@ -150,7 +141,6 @@ export {
 } from './trust-chain-proof.js';
 
 export {
-  DB1_ORAM_SOURCE_PROOF_MANIFEST_PATH,
   DEFAULT_ORAM_SOURCE_PROOF_MANIFEST_PATH,
   oramSourceProofManifestPathForDbId,
   verifyOramSourceProof,
@@ -182,7 +172,8 @@ export {
 } from './codec.js';
 
 export {
-  catalogSchemaVersion,
+  isDbV3,
+  requireDbV3,
   fetchDatabaseCatalog,
   decodeDatabaseCatalog,
   type DatabaseCatalog,
@@ -192,8 +183,6 @@ export {
 
 export {
   computeSyncPlan,
-  keySchemaVersion,
-  syncSchemaVersion,
   type SyncPlan,
   type SyncStep,
 } from './sync.js';

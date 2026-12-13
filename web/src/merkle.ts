@@ -6,12 +6,9 @@
  *
  * Only the hashing helpers live here. The actual proof walks are
  * backend-specific: DPF / HarmonyPIR verify in Rust via the WASM
- * `verifyBucketMerkleItem`; the standalone OnionPIR TS client walks tree
- * tops to root in `onionpir_client.ts::walkTreeTopToRoot`. Both correctly
- * splice the verified child into its parent at `idx % arity` — a property
- * the previously-exported `verifyMerkleProof` did not have, so it was
- * removed (it never bound the leaf into the recomputed root). See
- * docs/history/CODE_REVIEW_2026-06.md W1.
+ * `verifyBucketMerkleItem`; the standalone OnionPIR TS client walks a bin's
+ * path to its tree-top in `onion-merkle-v3.ts::verifyPath`. Both bind the
+ * verified child into its parent at the child's position.
  */
 
 import { sha256 } from './hash.js';

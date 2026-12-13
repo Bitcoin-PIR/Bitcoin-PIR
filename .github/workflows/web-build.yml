@@ -136,11 +136,6 @@ jobs:
         run: npm run build
 
       # `npm test` = `vitest run`.
-      #
-      # Excludes the live cross-language diff (`onion_leakage_diff.test.ts`)
-      # — that test is gated on `RUN_LIVE_DIFF=1` because it requires
-      # live FHE setup against a Hetzner OnionPIR server (~30s per
-      # query × 2 queries). Run it manually before releases.
       - name: Run vitest unit tests
         working-directory: web
         run: npm test

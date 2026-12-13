@@ -18,11 +18,12 @@ import {
   addressToScriptPubKey,
   bytesToHex,
   hexToBytes,
-  scriptHash as computeScriptHash,
   scriptHashV3 as computeScriptHashV3,
 } from './hash.js';
+import { DB_SCHEMA_VERSION, SCRIPT_KEY_LENGTH } from './constants.js';
 import {
-  catalogSchemaVersion,
+  dbV3CatalogSchema,
+  requireDbV3Entry,
   databaseCatalogFromWasmJson,
   type DatabaseCatalog,
   type DatabaseCatalogEntry,
@@ -213,8 +214,7 @@ export class HarmonyPirClientAdapter {
     const client = this.requireClient();
     if (dbId !== undefined) this.setDbId(dbId);
 
-    const db = this.getCatalogEntry(this.dbId);
-    const schemaVersion = db ? catalogSchemaVersion(db) : 2;
+    requireDbV3Entry(this.catalog, this.dbId);
     const inputs: { index: number; address: string; scriptHash: Uint8Array }[] = [];
     addresses.forEach((input, index) => {
       const spkHex = /^[0-9a-fA-F]+$/.test(input) && input.length % 2 === 0
@@ -228,7 +228,7 @@ export class HarmonyPirClientAdapter {
       inputs.push({
         index,
         address: input,
-        scriptHash: schemaVersion === 3 ? computeScriptHashV3(spk) : computeScriptHash(spk),
+        scriptHash: computeScriptHashV3(spk),
       });
     });
     if (inputs.length === 0) return new Map();
@@ -239,12 +239,9 @@ export class HarmonyPirClientAdapter {
     }
 
     progress?.('index', `submitting ${inputs.length} queries`);
-    const keyLength = schemaVersion === 3 ? 32 : 20;
-    const packed = new Uint8Array(inputs.length * keyLength);
-    inputs.forEach((input, i) => packed.set(input.scriptHash, i * keyLength));
-    const handles = db
-      ? await client.queryBatchVerified(packed, this.dbId, schemaVersion)
-      : await client.queryBatchVerified(packed, this.dbId);
+    const packed = new Uint8Array(inputs.length * SCRIPT_KEY_LENGTH);
+    inputs.forEach((input, i) => packed.set(input.scriptHash, i * SCRIPT_KEY_LENGTH));
+    const handles = await client.queryBatchVerified(packed, this.dbId, DB_SCHEMA_VERSION);
     progress?.('decode', `translating ${handles.length} results`);
 
     const out = new Map<number, HarmonyQueryResult>();
@@ -396,9 +393,8 @@ export class HarmonyPirClientAdapter {
         chunkMasterSeed: `0x${db.chunkMasterSeed.toString(16)}`,
         anchorKind: db.anchorKind,
         anchorHex: db.anchorHex,
-        // Without it the handle reads as DB V2, and the hints saved for a
-        // DB V3 database never match the fingerprint they are restored under.
-        schemaVersion: catalogSchemaVersion(db),
+        // The schema is part of the hint fingerprint.
+        ...dbV3CatalogSchema(db),
       })),
     };
     return requireSdkWasm().WasmDatabaseCatalog.fromJson(json);

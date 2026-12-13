@@ -185,9 +185,8 @@ export function itemsUniform(
 // ─── Cross-language equality ────────────────────────────────────────────────
 
 /**
- * Deep structural equality between two [`RoundProfile`]s. Used by the
- * cross-language diff harness — if this returns `false` the two
- * implementations diverge on a wire-observable axis. Field order is
+ * Deep structural equality between two [`RoundProfile`]s: `false` means
+ * the two diverge on a wire-observable axis. Field order is
  * not checked; only field values.
  */
 export function roundProfilesEqual(a: RoundProfile, b: RoundProfile): boolean {
