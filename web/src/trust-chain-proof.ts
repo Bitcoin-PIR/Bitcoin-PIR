@@ -28,18 +28,6 @@ export function trustChainManifestPathForDatabase(
   ) {
     return '/proofs/trust-chain/snapshot_976083_v3_db0.json';
   }
-  if (proof.dbId === 0 && proof.buildKind === 'snapshot' && proof.fromHeight === 0 && proof.height === 976083) {
-    if (proof.onionEntrySize === 7_680) {
-      return '/proofs/trust-chain/snapshot_976083_7680.json';
-    }
-    return '/proofs/trust-chain/snapshot_976083.json';
-  }
-  if (
-    proof.dbId === 1 && proof.buildKind === 'snapshot' && proof.fromHeight === 0 && proof.height === 976083 &&
-    proof.proofVersion === 3
-  ) {
-    return '/proofs/trust-chain/snapshot_976083_v3.json';
-  }
   if (proof.dbId === 1 && proof.buildKind === 'delta' && proof.fromHeight === 940611 && proof.height === 948454) {
     return DEFAULT_TRUST_CHAIN_MANIFEST_PATH;
   }

@@ -390,7 +390,7 @@
                                 </li>
                                 <li>
                                     <strong>ORAM source binding</strong> checks that
-                                    AMD-signed BuildEvidence V2 commits the exact server
+                                    AMD-signed BuildEvidence V3 commits the exact server
                                     manifest whose typed <code>[direct_oram]</code> table supplies
                                     the regenerate-on-boot inputs used by the measured runtime.
                                 </li>
@@ -671,7 +671,7 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
 
                 <section id="db-proof" class="tab-panel" role="tabpanel" aria-labelledby="tab-db-proof">
                     <section>
-                        <h2>Pinned database proof <span class="badge ok">snapshot 976083 (v2)</span></h2>
+                        <h2>Pinned database proof <span class="badge ok">snapshot 976083 (DB V3)</span></h2>
                         <p>
                             Runtime attestation proves which server binary is running.
                             Database build attestation proves that the served PIR Merkle
@@ -686,7 +686,7 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                                 </tr>
                                 <tr>
                                     <td>build kind</td>
-                                    <td>snapshot (BuildEvidence v2)</td>
+                                    <td>snapshot (BuildEvidence v3)</td>
                                 </tr>
                                 <tr>
                                     <td>block</td>
@@ -698,23 +698,23 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                                 </tr>
                                 <tr>
                                     <td>bucket root</td>
-                                    <td>07ddba5b2d7944232253010ad69ee26860ea80a902dcbae2f10e9748739b7b0e</td>
+                                    <td>9235b798d694763f5808a0047089744b314f9f32600123849884e3210eba19de</td>
                                 </tr>
                                 <tr>
                                     <td>onion root</td>
-                                    <td>55dd99922d035fb9270d14ba04e4b2758e3789b691cd746a3cb07a71a8237287</td>
+                                    <td>d2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102</td>
                                 </tr>
                                 <tr>
                                     <td>builder binary</td>
-                                    <td>88be00e3d349d58716be78b64f6715ad88d0a9dbddc7b5454b463082e1f047e6</td>
+                                    <td>b1ee513e68a57d5d7c756c4438a4326f3eafccf688c02969a6a361e8f6fa270e</td>
                                 </tr>
                                 <tr>
                                     <td>builder commit</td>
-                                    <td>da75f1612387dc89e155ec723e664989c31a0b6d</td>
+                                    <td>8611f3fd774429b6fbe87073b46e365aea1d9152</td>
                                 </tr>
                                 <tr>
                                     <td>params hash</td>
-                                    <td>b364277a0e6651fff69941a3f38fa0ab25cd45764f1310714306adcef3099c3d</td>
+                                    <td>4cd1d27c99946ce2a1fea3e686188b141dde52fd53dc9a47b7f481e1ceeb8723</td>
                                 </tr>
                             </table>
                         </div>
@@ -730,17 +730,17 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                         <h2>Verify a staged database proof</h2>
 	<pre><code>cargo build --release --bin bpir-admin -p bpir-admin
 	./target/release/bpir-admin db-proof verify \
-	    --proof-dir /path/to/generations/976083/db0 \
+	    --proof-dir /path/to/mainnet_976083_v3_8611f3f_20261212 \
 	    --expect-build-kind snapshot \
 	    --expect-height 976083 \
 	    --expect-block-hash 000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161 \
 	    --expect-muhash 0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f \
-	    --expect-bucket-root 07ddba5b2d7944232253010ad69ee26860ea80a902dcbae2f10e9748739b7b0e \
-	    --expect-onion-root 55dd99922d035fb9270d14ba04e4b2758e3789b691cd746a3cb07a71a8237287 \
-	    --expect-builder-binary-sha256 88be00e3d349d58716be78b64f6715ad88d0a9dbddc7b5454b463082e1f047e6 \
-	    --expect-builder-git-commit da75f1612387dc89e155ec723e664989c31a0b6d \
+	    --expect-bucket-root 9235b798d694763f5808a0047089744b314f9f32600123849884e3210eba19de \
+	    --expect-onion-root d2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102 \
+	    --expect-builder-binary-sha256 b1ee513e68a57d5d7c756c4438a4326f3eafccf688c02969a6a361e8f6fa270e \
+	    --expect-builder-git-commit 8611f3fd774429b6fbe87073b46e365aea1d9152 \
 	    --expect-network-magic f9beb4d9 \
-	    --expect-params-hash b364277a0e6651fff69941a3f38fa0ab25cd45764f1310714306adcef3099c3d</code></pre>
+	    --expect-params-hash 4cd1d27c99946ce2a1fea3e686188b141dde52fd53dc9a47b7f481e1ceeb8723</code></pre>
                     </section>
                 </section>
 

@@ -299,35 +299,11 @@ export const PRODUCTION_DB_PROOF_PINS: DatabaseProofPin[] = [
   DELTA_940611_948454_DB_PROOF_PIN,
 ];
 
-/** Native 7680-byte OnionPIR D2 snapshot served by pir1 (`mainnet_976083_d2_7680_da75f16_20261211`). */
-const MAINNET_976083_7680_DB_PROOF_V2_PIN: DatabaseProofPin = {
-  dbId: 0,
-  buildKind: 'snapshot',
-  fromHeight: 0,
-  height: 976083,
-  fromBlockHashHex: '0000000000000000000000000000000000000000000000000000000000000000',
-  blockHashHex: '000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161',
-  muhashHex: '0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f',
-  bucketSuperRootHex: '07ddba5b2d7944232253010ad69ee26860ea80a902dcbae2f10e9748739b7b0e',
-  onionSuperRootHex: '55dd99922d035fb9270d14ba04e4b2758e3789b691cd746a3cb07a71a8237287',
-  paramsHashHex: 'b364277a0e6651fff69941a3f38fa0ab25cd45764f1310714306adcef3099c3d',
-  networkMagicHex: 'f9beb4d9',
-  builderBinarySha256Hex: '88be00e3d349d58716be78b64f6715ad88d0a9dbddc7b5454b463082e1f047e6',
-  builderGitCommit: 'da75f1612387dc89e155ec723e664989c31a0b6d',
-  onionEntrySize: 7_680,
-  proofVersion: 2,
-  onionTotalPackedEntries: 407_104,
-  onionIndexBinsPerTable: 4_512,
-  onionChunkBinsPerTable: 16_348,
-  onionIndexSlotsPerBin: 512,
-  onionIndexSlotSize: 15,
-  description: 'mainnet_976083 native full-build v2 snapshot (7680-byte OnionPIR bins)',
-};
-
-/** DB V3 snapshot of the same UTXO set, which pir1 serves as db 1 beside the DB V2 one
- * (`mainnet_976083_v3_8611f3f_20261212`): 32-byte script keys, OnionPIR Merkle paths in the bins. */
+/** The production database of every host: the DB V3 snapshot of mainnet 976,083
+ * (`mainnet_976083_v3_8611f3f_20261212`), db 0. 32-byte SHA-256 script keys, OnionPIR
+ * Merkle paths in the bins. */
 const MAINNET_976083_V3_DB_PROOF_PIN: DatabaseProofPin = {
-  dbId: 1,
+  dbId: 0,
   buildKind: 'snapshot',
   fromHeight: 0,
   height: 976083,
@@ -350,25 +326,11 @@ const MAINNET_976083_V3_DB_PROOF_PIN: DatabaseProofPin = {
   description: 'mainnet_976083 native full-build DB V3 snapshot (7680-byte OnionPIR bins, in-bin Merkle paths)',
 };
 
-/** The same DB V3 snapshot where it is a server's only database, db 0. */
-const MAINNET_976083_V3_DB0_PROOF_PIN: DatabaseProofPin = { ...MAINNET_976083_V3_DB_PROOF_PIN, dbId: 0 };
+/** The database DPF and Harmony query: both servers of the pair hold it. */
+export const PRODUCTION_ONION_DB_PROOF_V2_PINS: DatabaseProofPin[] = [MAINNET_976083_V3_DB_PROOF_PIN];
 
-// A server lists either the DB V2 snapshot as db 0 with the DB V3 one as db 1,
-// or the DB V3 snapshot alone as db 0. `pinsForCatalog` picks, per listed
-// database, the pin of its db id and schema, so one list covers both.
-
-/** The database DPF and Harmony query, which both servers of the pair hold: db 0. */
-export const PRODUCTION_ONION_DB_PROOF_V2_PINS: DatabaseProofPin[] = [
-  MAINNET_976083_7680_DB_PROOF_V2_PIN,
-  MAINNET_976083_V3_DB0_PROOF_PIN,
-];
-
-/** The databases of pir1 that OnionPIR can query. */
-export const PRODUCTION_ONIONPIR_DB_PROOF_PINS: DatabaseProofPin[] = [
-  MAINNET_976083_7680_DB_PROOF_V2_PIN,
-  MAINNET_976083_V3_DB_PROOF_PIN,
-  MAINNET_976083_V3_DB0_PROOF_PIN,
-];
+/** The database of pir1 that OnionPIR queries. */
+export const PRODUCTION_ONIONPIR_DB_PROOF_PINS: DatabaseProofPin[] = [MAINNET_976083_V3_DB_PROOF_PIN];
 
 /** The Direct ORAM host's one database: the DB V3 snapshot, whose inputs its measured startup rebuilds from. */
-export const PRODUCTION_ORAM_DB_PROOF_V2_PINS: DatabaseProofPin[] = [MAINNET_976083_V3_DB0_PROOF_PIN];
+export const PRODUCTION_ORAM_DB_PROOF_V2_PINS: DatabaseProofPin[] = [MAINNET_976083_V3_DB_PROOF_PIN];
