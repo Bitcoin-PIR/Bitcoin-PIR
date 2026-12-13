@@ -7,12 +7,12 @@
 # DPF/HarmonyPIR delta dir at /Volumes/Bitcoin/data/deltas/<A>_<B>/.
 #
 # Pipeline:
-#   1. delta_gen_1_onion           — pack delta into OnionPIR entries + 27B index
-#   2. gen_2_onion   --data-dir …  — chunk cuckoo, DATA bin hashes
-#   3. gen_3_onion   --data-dir …  — raw INDEX bins, INDEX bin hashes, INDEX meta
+#   1. delta_gen_1_onion           — pack delta into OnionPIR entries + 39B index
+#   2. gen_2_onion   --data-dir …  — chunk cuckoo
+#   3. gen_3_onion   --data-dir …  — raw INDEX bins, INDEX meta
 #   4. gen_4_build_merkle_onion
-#        --data-dir …              — per-group Merkle trees (INDEX + DATA): raw
-#                                    sibling rows, tree-tops, roots
+#        --data-dir …              — Merkle trees: the path of every bin written
+#                                    into the raw tables, tree-tops, roots
 #   5. onion_prepare               — NTT-form tables the server reads, derived
 #                                    from the raw tables for the FHE parameters
 #                                    of this build, into <delta dir>.onion-derived
@@ -25,23 +25,22 @@
 #
 # Output files (in /Volumes/Bitcoin/data/deltas/940611_944000/):
 #   onion_packed_entries.bin        — raw CHUNK table
-#   onion_index.bin                 — 27B index records (input of gen_3_onion)
+#   onion_index.bin                 — 39B index records (input of gen_3_onion)
 #   onion_chunk_cuckoo.bin
-#   onion_data_bin_hashes.bin
 #   onion_index_bins.bin            — raw INDEX table (K groups of bins)
 #   onion_index_meta.bin
-#   onion_index_bin_hashes.bin
-#   merkle_onion_sib_rows_{index,data}.bin — raw Merkle sibling rows
-#   (DB_SCHEMA=3 writes neither the bin hashes nor the sibling rows: the
-#   Merkle paths are in onion_packed_entries.bin and onion_index_bins.bin)
+#   (the Merkle paths are in onion_packed_entries.bin and onion_index_bins.bin)
 #   merkle_onion_tree_tops.bin
 #   merkle_onion_roots.bin
 #   merkle_onion_root.bin
 #
 # Derived tables (in /Volumes/Bitcoin/data/deltas/940611_944000.onion-derived/):
-#   onion_shared_ntt.bin, onion_index_all.bin, merkle_onion_sib_{index,data}.bin
+#   onion_shared_ntt.bin, onion_index_all.bin
 #   DERIVED.toml                    — FHE parameters and the hash of every
 #                                     raw file and derived table
+#
+# The database is DB V3 (32-byte SHA-256 script keys). DB_SCHEMA may be unset
+# or 3; any other value stops the script.
 
 set -euo pipefail
 
@@ -77,16 +76,12 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# DB_SCHEMA=3 builds DB V3 (32-byte SHA-256 script keys). Every stage that
-# depends on the key width takes --schema-v3 from this one switch, and each
-# stage checks the schema marker of its input, so the pipeline cannot mix
-# schemas.
-DB_SCHEMA="${DB_SCHEMA:-2}"
-case "$DB_SCHEMA" in
-    2) SCHEMA_FLAG=() ;;
-    3) SCHEMA_FLAG=(--schema-v3) ;;
-    *) echo "ERROR: DB_SCHEMA must be 2 or 3, got: $DB_SCHEMA" >&2; exit 1 ;;
-esac
+# The stages build DB V3 and nothing else, and each checks the schema marker
+# of its input. A caller that asks for another schema is stopped here.
+if [[ "${DB_SCHEMA:-3}" != 3 ]]; then
+    echo "ERROR: DB_SCHEMA=$DB_SCHEMA is not supported: this pipeline builds DB V3 only (unset DB_SCHEMA, or set it to 3)" >&2
+    exit 1
+fi
 
 cd "$PROJECT_DIR"
 
@@ -94,7 +89,7 @@ echo "========================================"
 echo "Bitcoin PIR — OnionPIR Delta Build"
 echo "========================================"
 echo "Range:      $START_HEIGHT -> $END_HEIGHT"
-echo "DB schema:  V$DB_SCHEMA"
+echo "DB schema:  V3"
 echo "Input:      $DELTA_GROUPED_FILE"
 echo "Output dir: $DELTA_OUT_DIR"
 echo ""
@@ -109,25 +104,25 @@ cargo build --release -p build \
     --bin onion_prepare
 echo ""
 
-# ── Step 1: pack delta into OnionPIR entries + 27B index ───────────────────
+# ── Step 1: pack delta into OnionPIR entries + 39B index ───────────────────
 echo "[1/5] delta_gen_1_onion — packing delta into OnionPIR entries..."
 ./target/release/delta_gen_1_onion "$START_HEIGHT" "$END_HEIGHT" \
-    --data-dir "$DELTA_OUT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
+    --data-dir "$DELTA_OUT_DIR"
 echo ""
 
-# ── Step 2: chunk cuckoo + DATA bin hashes ─────────────────────────────────
+# ── Step 2: chunk cuckoo ───────────────────────────────────────────────────
 echo "[2/5] gen_2_onion — building chunk cuckoo..."
-./target/release/gen_2_onion --data-dir "$DELTA_OUT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
+./target/release/gen_2_onion --data-dir "$DELTA_OUT_DIR"
 echo ""
 
-# ── Step 3: raw INDEX bins + INDEX bin hashes ──────────────────────────────
+# ── Step 3: raw INDEX bins ─────────────────────────────────────────────────
 echo "[3/5] gen_3_onion — building INDEX bins..."
-./target/release/gen_3_onion --data-dir "$DELTA_OUT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
+./target/release/gen_3_onion --data-dir "$DELTA_OUT_DIR"
 echo ""
 
-# ── Step 4: per-group Merkle trees (INDEX + DATA) ──────────────────────────
-echo "[4/5] gen_4_build_merkle_onion — building per-group Merkle trees..."
-./target/release/gen_4_build_merkle_onion --data-dir "$DELTA_OUT_DIR" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
+# ── Step 4: Merkle trees (paths into the raw tables, tree-tops, roots) ─────
+echo "[4/5] gen_4_build_merkle_onion — building Merkle trees..."
+./target/release/gen_4_build_merkle_onion --data-dir "$DELTA_OUT_DIR"
 echo ""
 
 # ── Step 5: NTT-form tables for the server ─────────────────────────────────

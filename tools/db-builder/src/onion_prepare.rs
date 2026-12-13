@@ -7,7 +7,10 @@
 //! | `onion_packed_entries.bin` | `E` entries of `entry_size` bytes |
 //! | `onion_index_bins.bin` | `K` groups of `bins` raw bins of `entry_size` bytes |
 //! | `onion_index_meta.bin` | 44-byte header (`K`, `bins`, seeds) and the chain anchor |
-//! | `merkle_onion_sib_rows_{index,data}.bin` | 24-byte header, then `K` groups of `rows` sibling rows |
+//!
+//! Every bin carries its Merkle path in its last 256 bytes, so there are no
+//! sibling tables to derive. A database whose `onion_index_meta.bin` does not
+//! carry the DB V3 magic is refused.
 //!
 //! Output, in the derived directory, with a `DERIVED.toml` that names the
 //! FHE parameters and the hash of every input and output
@@ -17,7 +20,6 @@
 //! | --- | --- |
 //! | `onion_shared_ntt.bin` | shared store of `E + 1` entries: `[level][entry]` u64. Entry `E` is all zero; empty bins point to it |
 //! | `onion_index_all.bin` | 32-byte header, `K` per-group tables, the chain anchor |
-//! | `merkle_onion_sib_{index,data}.bin` | 24-byte header, `K` per-group tables |
 //!
 //! The result is a function of the raw files and of the FHE parameters of
 //! the linked `onionpir` only: two runs give the same bytes.
@@ -27,8 +29,7 @@ use onionpir::{Client as PirClient, Server as PirServer};
 use pir_core::onion_unpack::{pack_bytes_into_coefficients, unpack_onion_plaintext};
 use pir_runtime_core::onion_derived::{
     OnionDerived, DERIVED_FILENAME, INDEX_ALL_FILENAME, INDEX_BINS_FILENAME, INDEX_META_FILENAME,
-    PACKED_ENTRIES_FILENAME, SHARED_NTT_FILENAME, SIB_DATA_FILENAME, SIB_INDEX_FILENAME,
-    SIB_ROWS_DATA_FILENAME, SIB_ROWS_INDEX_FILENAME,
+    PACKED_ENTRIES_FILENAME, SHARED_NTT_FILENAME,
 };
 use rayon::prelude::*;
 use std::fs::{File, OpenOptions};
@@ -40,11 +41,6 @@ const INDEX_META_MAGIC: u64 = 0xBA7C_0010_0000_0002;
 const INDEX_META_HEADER_BYTES: usize = 44;
 const INDEX_ALL_MAGIC: u64 = 0xBA7C_0010_0000_0003;
 const INDEX_ALL_HEADER_BYTES: usize = 32;
-const SIB_ROWS_INDEX_MAGIC: u64 = 0xBA7C_0E52_0000_0000;
-const SIB_ROWS_DATA_MAGIC: u64 = 0xBA7C_0E52_0000_0001;
-const SIB_DB_INDEX_MAGIC: u64 = 0xBA7C_0E51_0000_0000;
-const SIB_DB_DATA_MAGIC: u64 = 0xBA7C_0E51_0000_0001;
-const SIB_HEADER_BYTES: usize = 24;
 
 /// Entries transformed per call into the shared store.
 const STORE_BATCH: usize = 64;
@@ -62,14 +58,9 @@ pub struct Report {
     pub packed_entries: u64,
     pub index_groups: u32,
     pub index_bins_per_group: u32,
-    pub sibling_rows_index: u32,
-    pub sibling_rows_data: u32,
-    /// Bytes of the four derived tables, in `OUTPUT_FILENAMES` order. A DB V3
-    /// database has no sibling rows or tables: those four fields are 0.
+    /// Bytes of the two derived tables.
     pub shared_ntt_bytes: u64,
     pub index_all_bytes: u64,
-    pub sib_index_bytes: u64,
-    pub sib_data_bytes: u64,
     /// Queries answered from the derived tables and compared with the raw
     /// bytes (0 when verification was skipped).
     pub verified_queries: usize,
@@ -264,25 +255,12 @@ fn group_table_len(rows: usize) -> usize {
 struct IndexMeta {
     k: usize,
     bins: usize,
-    /// 0, or the snapshot / delta marker XOR'd into every Onion magic.
+    /// The DB V3 snapshot / delta marker XOR'd into every Onion magic.
     magic_xor: u64,
     anchor: Vec<u8>,
 }
 
-impl IndexMeta {
-    /// A DB V3 database: Merkle siblings in the bins, no sibling tables.
-    fn schema_v3(&self) -> bool {
-        matches!(
-            self.magic_xor,
-            ANCHOR_MAGIC_V3_SNAPSHOT_XOR | ANCHOR_MAGIC_V3_DELTA_XOR
-        )
-    }
-}
-
-use pir_core::cuckoo::{
-    ANCHOR_MAGIC_DELTA_XOR, ANCHOR_MAGIC_SNAPSHOT_XOR, ANCHOR_MAGIC_V3_DELTA_XOR,
-    ANCHOR_MAGIC_V3_SNAPSHOT_XOR,
-};
+use pir_core::cuckoo::{ANCHOR_MAGIC_V3_DELTA_XOR, ANCHOR_MAGIC_V3_SNAPSHOT_XOR};
 const CHAIN_ANCHOR_BYTES: usize = 36;
 const DELTA_ANCHOR_BYTES: usize = 72;
 
@@ -294,12 +272,11 @@ fn read_index_meta(path: &Path) -> Result<IndexMeta, String> {
     let magic = u64_at(&data, 0);
     let magic_xor = magic ^ INDEX_META_MAGIC;
     let expected_anchor_len = match magic_xor {
-        0 => 0,
-        ANCHOR_MAGIC_SNAPSHOT_XOR | ANCHOR_MAGIC_V3_SNAPSHOT_XOR => CHAIN_ANCHOR_BYTES,
-        ANCHOR_MAGIC_DELTA_XOR | ANCHOR_MAGIC_V3_DELTA_XOR => DELTA_ANCHOR_BYTES,
+        ANCHOR_MAGIC_V3_SNAPSHOT_XOR => CHAIN_ANCHOR_BYTES,
+        ANCHOR_MAGIC_V3_DELTA_XOR => DELTA_ANCHOR_BYTES,
         _ => {
             return Err(format!(
-                "{} has unknown magic 0x{magic:016x}",
+                "{} is not a DB V3 Onion INDEX header (magic 0x{magic:016x})",
                 path.display()
             ))
         }
@@ -363,66 +340,6 @@ fn prepare_index_all(
     Ok(bytes)
 }
 
-/// `merkle_onion_sib_rows_*.bin` → `merkle_onion_sib_*.bin`. Returns
-/// `(rows per group, bytes)`.
-fn prepare_sibling_db(
-    rows_path: &Path,
-    out: &Path,
-    index: bool,
-    entry_size: usize,
-) -> Result<(u32, u64), String> {
-    let input = map_read(rows_path)?;
-    if input.len() < SIB_HEADER_BYTES {
-        return Err(format!("{} is truncated", rows_path.display()));
-    }
-    let (rows_magic, db_magic) = if index {
-        (SIB_ROWS_INDEX_MAGIC, SIB_DB_INDEX_MAGIC)
-    } else {
-        (SIB_ROWS_DATA_MAGIC, SIB_DB_DATA_MAGIC)
-    };
-    let (k, arity) = (u32_at(&input, 8) as usize, u32_at(&input, 12) as usize);
-    let (rows, row_bytes) = (u32_at(&input, 16) as usize, u32_at(&input, 20) as usize);
-    if u64_at(&input, 0) != rows_magic
-        || k == 0
-        || row_bytes != arity * 32
-        || row_bytes != entry_size
-        || input.len() != SIB_HEADER_BYTES + k * rows * row_bytes
-    {
-        return Err(format!(
-            "{} has a bad header or length (K = {k}, arity = {arity}, rows = {rows}, row bytes = {row_bytes}, entry size = {entry_size})",
-            rows_path.display()
-        ));
-    }
-    // A single-bin tree has no sibling rows: a header with no tables.
-    let blob_len = if rows == 0 { 0 } else { group_table_len(rows) };
-    let blob_len_u32 =
-        u32::try_from(blob_len).map_err(|_| "sibling table exceeds 4 GiB".to_string())?;
-    let mut header = Vec::with_capacity(SIB_HEADER_BYTES);
-    header.extend_from_slice(&db_magic.to_le_bytes());
-    header.extend_from_slice(&(k as u32).to_le_bytes());
-    header.extend_from_slice(&(arity as u32).to_le_bytes());
-    header.extend_from_slice(&(rows as u32).to_le_bytes());
-    header.extend_from_slice(&blob_len_u32.to_le_bytes());
-    let bytes = (SIB_HEADER_BYTES + k * blob_len) as u64;
-    let mut output = map_new(out, bytes)?;
-    output[..SIB_HEADER_BYTES].copy_from_slice(&header);
-    if rows != 0 {
-        let group_bytes = rows * row_bytes;
-        output[SIB_HEADER_BYTES..]
-            .par_chunks_mut(blob_len)
-            .enumerate()
-            .try_for_each(|(group, table)| {
-                let start = SIB_HEADER_BYTES + group * group_bytes;
-                write_group_table(&input[start..start + group_bytes], rows, row_bytes, table)
-                    .map_err(|e| format!("sibling group {group}: {e}"))
-            })?;
-    }
-    output
-        .flush()
-        .map_err(|e| format!("cannot flush {}: {e}", out.display()))?;
-    Ok((rows as u32, bytes))
-}
-
 /// Answer a query for plaintext `pt` of `server` and return the decoded bin.
 fn query_bin(
     server: &mut PirServer,
@@ -465,8 +382,8 @@ fn sample(len: usize, want: usize) -> Vec<usize> {
 
 /// Answer real queries from the derived tables and compare with the raw
 /// bytes: entries of the shared store through an index table (including the
-/// zero entry), bins of the first and last INDEX group, rows of the first
-/// and last group of each sibling table. Returns the number of queries.
+/// zero entry) and bins of the first and last INDEX group. Returns the
+/// number of queries.
 fn verify(db_dir: &Path, derived_dir: &Path, entry_size: usize) -> Result<usize, String> {
     let mut queries = 0;
 
@@ -541,37 +458,6 @@ fn verify(db_dir: &Path, derived_dir: &Path, entry_size: usize) -> Result<usize,
             meta.bins,
         )?;
     }
-    let sibling_tables: &[(&str, &str)] = if meta.schema_v3() {
-        &[]
-    } else {
-        &[
-            (SIB_ROWS_INDEX_FILENAME, SIB_INDEX_FILENAME),
-            (SIB_ROWS_DATA_FILENAME, SIB_DATA_FILENAME),
-        ]
-    };
-    for &(rows_name, db_name) in sibling_tables {
-        let rows_file = map_read(&db_dir.join(rows_name))?;
-        let db_file = map_read(&derived_dir.join(db_name))?;
-        let (k, rows) = (
-            u32_at(&rows_file, 8) as usize,
-            u32_at(&rows_file, 16) as usize,
-        );
-        let blob_len = u32_at(&db_file, 20) as usize;
-        if rows == 0 {
-            continue;
-        }
-        for group in sample(k, 2) {
-            let raw =
-                &rows_file[SIB_HEADER_BYTES + group * rows * entry_size..][..rows * entry_size];
-            let start = SIB_HEADER_BYTES + group * blob_len;
-            check_group(
-                &format!("{db_name} group {group}"),
-                raw,
-                &db_file[start..start + blob_len],
-                rows,
-            )?;
-        }
-    }
     Ok(queries)
 }
 
@@ -616,25 +502,6 @@ pub fn prepare(db_dir: &Path, derived_dir: &Path, verify_queries: bool) -> Resul
     )?;
     step(INDEX_ALL_FILENAME, started, index_all_bytes);
 
-    // A DB V3 database carries its Merkle siblings in the bins derived above.
-    let mut siblings = [(0u32, 0u64); 2];
-    if !meta.schema_v3() {
-        for (slot, rows_name, db_name, index) in [
-            (0, SIB_ROWS_INDEX_FILENAME, SIB_INDEX_FILENAME, true),
-            (1, SIB_ROWS_DATA_FILENAME, SIB_DATA_FILENAME, false),
-        ] {
-            let started = Instant::now();
-            siblings[slot] = prepare_sibling_db(
-                &db_dir.join(rows_name),
-                &derived_dir.join(db_name),
-                index,
-                entry_size,
-            )?;
-            step(db_name, started, siblings[slot].1);
-        }
-    }
-    let [(sibling_rows_index, sib_index_bytes), (sibling_rows_data, sib_data_bytes)] = siblings;
-
     let verified_queries = if verify_queries {
         let started = Instant::now();
         let count = verify(db_dir, derived_dir, entry_size)?;
@@ -648,12 +515,8 @@ pub fn prepare(db_dir: &Path, derived_dir: &Path, verify_queries: bool) -> Resul
     };
 
     let started = Instant::now();
-    let sidecar = OnionDerived::describe(
-        db_dir,
-        derived_dir,
-        &onionpir::params_id(),
-        meta.schema_v3(),
-    )?;
+    // `true`: the file set of a DB V3 database, which has no sibling tables.
+    let sidecar = OnionDerived::describe(db_dir, derived_dir, &onionpir::params_id(), true)?;
     let tmp_sidecar = derived_dir.join(format!(".{DERIVED_FILENAME}.tmp"));
     let final_sidecar = derived_dir.join(DERIVED_FILENAME);
     {
@@ -675,12 +538,8 @@ pub fn prepare(db_dir: &Path, derived_dir: &Path, verify_queries: bool) -> Resul
         packed_entries,
         index_groups: meta.k as u32,
         index_bins_per_group: meta.bins as u32,
-        sibling_rows_index,
-        sibling_rows_data,
         shared_ntt_bytes,
         index_all_bytes,
-        sib_index_bytes,
-        sib_data_bytes,
         verified_queries,
     })
 }

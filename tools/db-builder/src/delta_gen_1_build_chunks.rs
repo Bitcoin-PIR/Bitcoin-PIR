@@ -13,8 +13,8 @@
 //!   [varint num_new]
 //!     per new: [32B txid][varint vout][varint amount]
 //!
-//! Index entry format (25 bytes, same as main UTXO):
-//!   [20B scripthash][4B start_chunk_id LE][1B num_chunks]
+//! Index entry format (37 bytes, same as main UTXO):
+//!   [32B scripthash][4B start_chunk_id LE][1B num_chunks]
 //!
 //! Usage:
 //!   delta_gen_1 <start_height> <end_height>
@@ -27,28 +27,23 @@ use std::time::Instant;
 
 const DATA_DIR: &str = "/Volumes/Bitcoin/data/intermediate";
 const BLOCK_SIZE: usize = 40;
-// Schema controls the grouped key and INDEX record widths.
 const MAX_CHUNKS_PER_SPK: usize = 255; // u8 max
 const ZERO_PAD: [u8; BLOCK_SIZE] = [0u8; BLOCK_SIZE];
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let schema_v3 = args.iter().any(|arg| arg == "--schema-v3");
-    let positional: Vec<&String> = args[1..]
-        .iter()
-        .filter(|arg| arg.as_str() != "--schema-v3")
-        .collect();
+    let positional: Vec<&String> = args[1..].iter().collect();
+    if let Some(option) = positional.iter().find(|arg| arg.starts_with("--")) {
+        eprintln!("error: unknown option: {}", option);
+        std::process::exit(2);
+    }
     if positional.len() != 2 {
-        eprintln!(
-            "Usage: {} <start_height> <end_height> [--schema-v3]",
-            args[0]
-        );
+        eprintln!("Usage: {} <start_height> <end_height>", args[0]);
         std::process::exit(1);
     }
 
     let start_height: u64 = positional[0].parse().expect("start_height");
     let end_height: u64 = positional[1].parse().expect("end_height");
-    let script_hash_size = if schema_v3 { 32 } else { 20 };
 
     let input_path = format!(
         "{}/delta_grouped_{}_{}.bin",
@@ -73,15 +68,15 @@ fn main() {
 
     // Read entire grouped delta file
     println!("[1] Reading grouped delta...");
-    build::schema_marker::require_or_exit(&input_path, schema_v3);
-    build::schema_marker::record_or_exit(&index_path, schema_v3);
+    build::schema_marker::require_or_exit(&input_path);
+    build::schema_marker::record_or_exit(&index_path);
     let mut data = Vec::new();
     File::open(&input_path)
         .expect("open delta grouped file")
         .read_to_end(&mut data)
         .expect("read delta grouped file");
 
-    let scripts = parse_grouped_delta(&data, script_hash_size).unwrap_or_else(|error| {
+    let scripts = parse_grouped_delta(&data).unwrap_or_else(|error| {
         eprintln!("error: {input_path}: {error}");
         std::process::exit(1);
     });

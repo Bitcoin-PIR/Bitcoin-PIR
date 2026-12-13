@@ -1,10 +1,10 @@
 //! Sidecar marker binding an intermediate artifact to DB V3.
 //!
 //! The intermediate files (flat UTXO set, INDEX records, grouped delta) are
-//! headerless and differ between schemas only in key width, which a length
-//! check cannot tell apart: a file of 25 × 37 bytes divides both ways. A DB
-//! V3 artifact `<file>` therefore has a sidecar `<file>.schema` holding `3`.
-//! A DB V2 artifact has none, so DB V2 build directories are unchanged.
+//! headerless, and a length check cannot tell a file with 32-byte SHA-256
+//! script keys from one with keys of another width: a file of 25 × 37 bytes
+//! divides both ways. An artifact `<file>` therefore has a sidecar
+//! `<file>.schema` holding `3`, and a stage refuses an input without it.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -18,50 +18,35 @@ pub fn sidecar(artifact: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Mark `artifact` as written for the given schema.
-pub fn record(artifact: &Path, schema_v3: bool) -> Result<(), String> {
+/// Mark `artifact` as a DB V3 artifact.
+pub fn record(artifact: &Path) -> Result<(), String> {
     let path = sidecar(artifact);
-    let result = if schema_v3 {
-        std::fs::write(&path, V3)
-    } else {
-        match std::fs::remove_file(&path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
-    };
-    result.map_err(|error| format!("schema marker {}: {error}", path.display()))
+    std::fs::write(&path, V3).map_err(|error| format!("schema marker {}: {error}", path.display()))
 }
 
-/// Check that `artifact` was written for the schema this stage runs with.
-pub fn require(artifact: &Path, schema_v3: bool) -> Result<(), String> {
+/// Check that `artifact` is marked as a DB V3 artifact.
+pub fn require(artifact: &Path) -> Result<(), String> {
     let path = sidecar(artifact);
-    let marked_v3 = match std::fs::read(&path) {
-        Ok(bytes) if bytes == V3 => true,
-        Ok(_) => return Err(format!("schema marker {} is not `3`", path.display())),
-        Err(error) if error.kind() == ErrorKind::NotFound => false,
-        Err(error) => return Err(format!("schema marker {}: {error}", path.display())),
-    };
-    match (marked_v3, schema_v3) {
-        (true, false) => Err(format!(
-            "{} is a DB V3 artifact: run this stage with --schema-v3",
-            artifact.display()
+    match std::fs::read(&path) {
+        Ok(bytes) if bytes == V3 => Ok(()),
+        Ok(_) => Err(format!("schema marker {} is not `3`", path.display())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Err(format!(
+            "{} is not marked DB V3 ({} is missing): only DB V3 inputs can be built from",
+            artifact.display(),
+            path.display()
         )),
-        (false, true) => Err(format!(
-            "{} is not marked DB V3: --schema-v3 needs inputs built with --schema-v3",
-            artifact.display()
-        )),
-        _ => Ok(()),
+        Err(error) => Err(format!("schema marker {}: {error}", path.display())),
     }
 }
 
 /// [`record`], exiting with the error. For the stage binaries.
-pub fn record_or_exit(artifact: impl AsRef<Path>, schema_v3: bool) {
-    exit_on_error(record(artifact.as_ref(), schema_v3));
+pub fn record_or_exit(artifact: impl AsRef<Path>) {
+    exit_on_error(record(artifact.as_ref()));
 }
 
 /// [`require`], exiting with the error. For the stage binaries.
-pub fn require_or_exit(artifact: impl AsRef<Path>, schema_v3: bool) {
-    exit_on_error(require(artifact.as_ref(), schema_v3));
+pub fn require_or_exit(artifact: impl AsRef<Path>) {
+    exit_on_error(require(artifact.as_ref()));
 }
 
 fn exit_on_error(result: Result<(), String>) {

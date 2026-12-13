@@ -1,11 +1,11 @@
-//! Pack delta data into 3840-byte OnionPIR entries + 27-byte index.
+//! Pack delta data into 3840-byte OnionPIR entries + 39-byte index.
 //!
 //! This is the delta-DB analogue of `gen_1_onion`. It reads a grouped delta
 //! file (`delta_grouped_<A>_<B>.bin`) produced by `delta_gen_0` and packs
 //! each scripthash's raw delta bytes into 3840-byte OnionPIR entries, writing:
 //!
 //!   <data-dir>/onion_packed_entries.bin   — 3840B packed entries
-//!   <data-dir>/onion_index.bin            — 27B index records
+//!   <data-dir>/onion_index.bin            — 39B index records
 //!
 //! The per-scripthash byte layout inside the packed entry is the same as
 //! what `delta_gen_1` writes to 40B chunks, so the existing delta decoder
@@ -38,8 +38,6 @@ use std::time::Instant;
 const DEFAULT_INTERMEDIATE_DIR: &str = "/Volumes/Bitcoin/data/intermediate";
 const DEFAULT_DELTA_ROOT: &str = "/Volumes/Bitcoin/data/deltas";
 
-// Grouped key width is selected by --schema-v3.
-
 /// OnionPIR entry size derived from the linked `onionpir` crate at runtime.
 /// Pre-port (SEAL build, PlainMod=15) this was 3840 bytes hardcoded.
 /// Post-port (BV build, default CONFIG_N2048_K1) it's 3328. Mirrors the
@@ -48,8 +46,8 @@ fn onion_entry_size() -> usize {
     onionpir::params_info(0).entry_size as usize
 }
 
-/// Onion index record: 20B script_hash + 4B entry_id + 2B byte_offset + 1B num_entries.
-// Onion INDEX records contain script key, entry id, offset and entry count.
+/// Onion index record: 32B script_hash + 4B entry_id + 2B byte_offset + 1B num_entries.
+const ONION_INDEX_RECORD_SIZE: usize = pir_core::params::ONION_INDEX_RECORD_V3_SIZE;
 
 /// Whale flag (same value as gen_1_onion).
 const FLAG_WHALE: u8 = 0x40;
@@ -64,8 +62,8 @@ struct Packer {
     total_padding: u64,
     total_data: u64,
     /// Bytes of one packed entry that hold data (matches
-    /// `gen_1_onion::Packer::entry_size`): the whole entry in DB V2, all but
-    /// the trailing 256-byte Merkle path in DB V3.
+    /// `gen_1_onion::Packer::entry_size`): all but the trailing 256-byte
+    /// Merkle path.
     entry_size: usize,
 }
 
@@ -196,7 +194,6 @@ struct CliArgs {
     end_height: u64,
     intermediate_dir: String,
     data_dir: String,
-    schema_v3: bool,
 }
 
 fn parse_args() -> CliArgs {
@@ -218,11 +215,9 @@ fn parse_args() -> CliArgs {
     let mut intermediate_dir = DEFAULT_INTERMEDIATE_DIR.to_string();
     let mut data_dir = format!("{}/{}_{}", DEFAULT_DELTA_ROOT, start_height, end_height);
 
-    let mut schema_v3 = false;
     let mut i = 3;
     while i < args.len() {
         match args[i].as_str() {
-            "--schema-v3" => schema_v3 = true,
             "--data-dir" => {
                 if let Some(v) = args.get(i + 1) {
                     data_dir = v.clone();
@@ -236,7 +231,8 @@ fn parse_args() -> CliArgs {
                 }
             }
             other => {
-                eprintln!("warning: ignoring unknown arg {}", other);
+                eprintln!("error: unexpected argument: {}", other);
+                std::process::exit(2);
             }
         }
         i += 1;
@@ -247,14 +243,11 @@ fn parse_args() -> CliArgs {
         end_height,
         intermediate_dir,
         data_dir,
-        schema_v3,
     }
 }
 
 fn main() {
     let cli = parse_args();
-    let script_hash_size = if cli.schema_v3 { 32 } else { 20 };
-    let onion_index_record_size = script_hash_size + 7;
 
     let input_path = format!(
         "{}/delta_grouped_{}_{}.bin",
@@ -266,12 +259,8 @@ fn main() {
     // OnionPIRv2 port (commit 5b extension): pull entry size from the
     // linked onionpir crate (3328 default post-port, was 3840 pre-port).
     let packed_entry_size = onion_entry_size();
-    let payload_size = if cli.schema_v3 {
-        pir_core::onion_merkle_v3::payload_bytes(packed_entry_size)
-            .expect("OnionPIR entry too small for the DB V3 Merkle path")
-    } else {
-        packed_entry_size
-    };
+    let payload_size = pir_core::onion_merkle_v3::payload_bytes(packed_entry_size)
+        .expect("OnionPIR entry too small for the DB V3 Merkle path");
 
     println!(
         "=== delta_gen_1_onion: Pack Delta into OnionPIR {}-byte Entries ===",
@@ -288,7 +277,7 @@ fn main() {
         packed_entry_size
     );
     println!("  Entry payload:      {} bytes", payload_size);
-    println!("  Index record size:  {} bytes", onion_index_record_size);
+    println!("  Index record size:  {} bytes", ONION_INDEX_RECORD_SIZE);
     println!("  Input (grouped):    {}", input_path);
     println!("  Output packed:      {}", packed_path);
     println!("  Output index:       {}", index_path);
@@ -300,11 +289,11 @@ fn main() {
 
     // ── 1. mmap grouped delta ──────────────────────────────────────────────
     println!("[1] Memory-mapping input...");
-    build::schema_marker::require_or_exit(&input_path, cli.schema_v3);
-    build::schema_marker::record_or_exit(&index_path, cli.schema_v3);
+    build::schema_marker::require_or_exit(&input_path);
+    build::schema_marker::record_or_exit(&index_path);
     let input_file = File::open(&input_path).expect("open grouped delta file");
     let mmap = unsafe { Mmap::map(&input_file) }.expect("mmap grouped delta file");
-    let scripts = parse_grouped_delta(&mmap, script_hash_size).unwrap_or_else(|error| {
+    let scripts = parse_grouped_delta(&mmap).unwrap_or_else(|error| {
         eprintln!("error: {input_path}: {error}");
         std::process::exit(1);
     });
@@ -346,7 +335,7 @@ fn main() {
         // Whale: drop entries that would span > 255 packed entries.
         let num_blocks_if_packed = data_len.div_ceil(payload_size);
         if num_blocks_if_packed > 255 {
-            index_writer.write_all(&script_hash).unwrap();
+            index_writer.write_all(script_hash).unwrap();
             index_writer.write_all(&0u32.to_le_bytes()).unwrap();
             index_writer.write_all(&0u16.to_le_bytes()).unwrap();
             index_writer.write_all(&[FLAG_WHALE]).unwrap();
@@ -375,7 +364,7 @@ fn main() {
         // Pack into entries and emit index record.
         let (entry_id, byte_offset, num_entries) = packer.pack(delta_bytes);
 
-        index_writer.write_all(&script_hash).unwrap();
+        index_writer.write_all(script_hash).unwrap();
         index_writer.write_all(&entry_id.to_le_bytes()).unwrap();
         index_writer.write_all(&byte_offset.to_le_bytes()).unwrap();
         index_writer.write_all(&[num_entries]).unwrap();
@@ -405,7 +394,7 @@ fn main() {
     // ── 5. Summary ─────────────────────────────────────────────────────────
     let total_elapsed = total_start.elapsed();
     let packed_file_size = packer.entry_count * packed_entry_size as u64;
-    let index_file_size = (total_groups + total_whale) * onion_index_record_size as u64;
+    let index_file_size = (total_groups + total_whale) * ONION_INDEX_RECORD_SIZE as u64;
 
     println!("=== Summary ===");
     println!("Input scripthashes:   {}", num_scripts);
@@ -423,7 +412,7 @@ fn main() {
         "Index file size:      {} ({} entries × {} B)",
         format_bytes(index_file_size),
         total_groups + total_whale,
-        onion_index_record_size
+        ONION_INDEX_RECORD_SIZE
     );
     println!();
     println!(

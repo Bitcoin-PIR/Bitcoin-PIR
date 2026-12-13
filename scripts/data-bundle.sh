@@ -15,12 +15,12 @@
 #         relative to DATA_ROOT, sorted. Files are read with O_DIRECT where the
 #         filesystem allows it, so a serving node's page cache is left alone.
 # upload  copies those directories and BUNDLE_DIR/{SHA256SUMS,databases.toml}
-#         to REMOTE, an rclone path such as r2:bitcoinpir-data/948454.
+#         to REMOTE, an rclone path such as r2:bitcoinpir-data/976083.
 #         BUNDLE_DIR is deploy/data-bundles/<generation>, whose databases.toml
 #         is the catalog with relative paths. BPIR_BUNDLE_BWLIMIT (rclone
 #         --bwlimit, default off) and BPIR_BUNDLE_TRANSFERS (2) apply.
 # verify  streams every file of BUNDLE_DIR/SHA256SUMS from URL, the public
-#         base of the generation (https://data.bitcoinpir.org/948454), through
+#         base of the generation (https://data.bitcoinpir.org/976083), through
 #         sha256 and compares; SHA256SUMS and databases.toml are compared too.
 #         Nothing is written to disk.
 # fetch   downloads SHA256SUMS, databases.toml and every listed file from URL

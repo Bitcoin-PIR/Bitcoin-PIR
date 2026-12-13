@@ -1,4 +1,5 @@
 use super::*;
+use pir_runtime_core::onion_derived::{SIB_DATA_FILENAME, SIB_INDEX_FILENAME};
 use std::path::PathBuf;
 
 /// Deterministic bytes that differ per file and position.
@@ -14,19 +15,9 @@ fn bytes(tag: u64, len: usize) -> Vec<u8> {
         .collect()
 }
 
-fn sibling_rows(magic: u64, k: u32, rows: u32, entry_size: usize, tag: u64) -> Vec<u8> {
-    let mut file = magic.to_le_bytes().to_vec();
-    file.extend_from_slice(&k.to_le_bytes());
-    file.extend_from_slice(&((entry_size / 32) as u32).to_le_bytes());
-    file.extend_from_slice(&rows.to_le_bytes());
-    file.extend_from_slice(&(entry_size as u32).to_le_bytes());
-    file.extend_from_slice(&bytes(tag, k as usize * rows as usize * entry_size));
-    file
-}
-
-/// The raw OnionPIR tables of a small database: 5 packed entries, 2 INDEX
-/// groups of 3 bins, sibling tables of `index_rows` and 2 rows per group.
-fn raw_database(index_rows: u32) -> (tempfile::TempDir, PathBuf) {
+/// The raw OnionPIR tables of a small DB V3 database: 5 packed entries and
+/// 2 INDEX groups of 3 bins, under a snapshot header.
+fn raw_database() -> (tempfile::TempDir, PathBuf) {
     let entry_size = onionpir::params_info(1).entry_size as usize;
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("server-db");
@@ -35,7 +26,17 @@ fn raw_database(index_rows: u32) -> (tempfile::TempDir, PathBuf) {
 
     write(PACKED_ENTRIES_FILENAME, bytes(1, 5 * entry_size));
     write(INDEX_BINS_FILENAME, bytes(2, 2 * 3 * entry_size));
-    let mut meta = INDEX_META_MAGIC.to_le_bytes().to_vec();
+    write(
+        INDEX_META_FILENAME,
+        index_meta(ANCHOR_MAGIC_V3_SNAPSHOT_XOR, &[0x5a; CHAIN_ANCHOR_BYTES]),
+    );
+    (root, db)
+}
+
+/// `onion_index_meta.bin`: the header under `magic_xor`, then `anchor`.
+fn index_meta(magic_xor: u64, anchor: &[u8]) -> Vec<u8> {
+    let entry_size = onionpir::params_info(1).entry_size as usize;
+    let mut meta = (INDEX_META_MAGIC ^ magic_xor).to_le_bytes().to_vec();
     // K, cuckoo hashes, slots per bin, bins per group.
     for word in [2u32, 2, (entry_size / 15) as u32, 3] {
         meta.extend_from_slice(&word.to_le_bytes());
@@ -44,23 +45,15 @@ fn raw_database(index_rows: u32) -> (tempfile::TempDir, PathBuf) {
     meta.extend_from_slice(&9u64.to_le_bytes()); // tag seed
     meta.extend_from_slice(&15u32.to_le_bytes()); // slot bytes
     assert_eq!(meta.len(), INDEX_META_HEADER_BYTES);
-    write(INDEX_META_FILENAME, meta);
-    write(
-        SIB_ROWS_INDEX_FILENAME,
-        sibling_rows(SIB_ROWS_INDEX_MAGIC, 2, index_rows, entry_size, 3),
-    );
-    write(
-        SIB_ROWS_DATA_FILENAME,
-        sibling_rows(SIB_ROWS_DATA_MAGIC, 3, 2, entry_size, 4),
-    );
-    (root, db)
+    meta.extend_from_slice(anchor);
+    meta
 }
 
 /// The tables are derived, answer real queries with the raw bytes, and carry
 /// a sidecar the server accepts. A second run gives the same bytes.
 #[test]
 fn tables_are_derived_verified_and_reproducible() {
-    let (root, db) = raw_database(1);
+    let (root, db) = raw_database();
     let derived = root.path().join("derived");
     let report = prepare(&db, &derived, true).unwrap();
     let info = onionpir::params_info(1);
@@ -73,15 +66,8 @@ fn tables_are_derived_verified_and_reproducible() {
         ),
         (5, 2, 3)
     );
-    assert_eq!(
-        (report.sibling_rows_index, report.sibling_rows_data),
-        (1, 2)
-    );
     // 5 entries and the zero entry, one u64 per coefficient.
     assert_eq!(report.shared_ntt_bytes, 6 * info.coeff_val_cnt * 8);
-    // 3 shared-store entries and the zero entry, 2 bins of 2 INDEX groups,
-    // 1 row of 2 groups and 2 rows of 2 groups.
-    assert_eq!(report.verified_queries, 4 + 4 + 2 + 4);
 
     let params_id = onionpir::params_id();
     OnionDerived::load_and_check(&db, &derived, &params_id, true).unwrap();
@@ -100,27 +86,10 @@ fn tables_are_derived_verified_and_reproducible() {
 /// rows to read and no sibling tables to derive.
 #[test]
 fn a_db_v3_database_derives_no_sibling_tables() {
-    let (root, db) = raw_database(1);
-    for name in [SIB_ROWS_INDEX_FILENAME, SIB_ROWS_DATA_FILENAME] {
-        std::fs::remove_file(db.join(name)).unwrap();
-    }
-    // The DB V3 snapshot header: V3 magic and the chain anchor.
-    let mut meta = std::fs::read(db.join(INDEX_META_FILENAME)).unwrap();
-    meta[0..8].copy_from_slice(&(INDEX_META_MAGIC ^ ANCHOR_MAGIC_V3_SNAPSHOT_XOR).to_le_bytes());
-    meta.extend_from_slice(&[0x5a; CHAIN_ANCHOR_BYTES]);
-    std::fs::write(db.join(INDEX_META_FILENAME), meta).unwrap();
+    let (root, db) = raw_database();
 
     let derived = root.path().join("derived");
     let report = prepare(&db, &derived, true).unwrap();
-    assert_eq!(
-        (
-            report.sibling_rows_index,
-            report.sibling_rows_data,
-            report.sib_index_bytes,
-            report.sib_data_bytes
-        ),
-        (0, 0, 0, 0)
-    );
     // The shared store and the INDEX tables only.
     assert_eq!(report.verified_queries, 4 + 4);
     assert!(!derived.join(SIB_INDEX_FILENAME).exists());
@@ -135,25 +104,9 @@ fn a_db_v3_database_derives_no_sibling_tables() {
     );
 }
 
-/// A tree over a single bin has no sibling rows: its table is a header.
-#[test]
-fn a_sibling_file_without_rows_becomes_a_header() {
-    let (root, db) = raw_database(0);
-    let derived = root.path().join("derived");
-    let report = prepare(&db, &derived, true).unwrap();
-    assert_eq!(report.sibling_rows_index, 0);
-    assert_eq!(report.sib_index_bytes, SIB_HEADER_BYTES as u64);
-    let header = std::fs::read(derived.join(SIB_INDEX_FILENAME)).unwrap();
-    assert_eq!(u64_at(&header, 0), SIB_DB_INDEX_MAGIC);
-    assert_eq!(
-        (u32_at(&header, 8), u32_at(&header, 16), u32_at(&header, 20)),
-        (2, 0, 0)
-    );
-}
-
 #[test]
 fn bad_inputs_and_a_used_directory_are_refused() {
-    let (root, db) = raw_database(1);
+    let (root, db) = raw_database();
     let entry_size = onionpir::params_info(1).entry_size as usize;
 
     // A directory that already holds something is left alone.
@@ -181,19 +134,38 @@ fn bad_inputs_and_a_used_directory_are_refused() {
     std::fs::write(db.join(INDEX_BINS_FILENAME), bytes(2, 5 * entry_size)).unwrap();
     let error = prepare(&db, &root.path().join("b"), false).unwrap_err();
     assert!(error.contains("expected K * bins * entry_size"), "{error}");
-    std::fs::write(db.join(INDEX_BINS_FILENAME), bytes(2, 6 * entry_size)).unwrap();
-
-    // Sibling rows under the other table's magic.
-    std::fs::write(
-        db.join(SIB_ROWS_INDEX_FILENAME),
-        sibling_rows(SIB_ROWS_DATA_MAGIC, 2, 1, entry_size, 3),
-    )
-    .unwrap();
-    let error = prepare(&db, &root.path().join("c"), false).unwrap_err();
-    assert!(error.contains("bad header or length"), "{error}");
     // No sidecar was written by any failed run.
-    for name in ["a", "b", "c"] {
+    for name in ["a", "b"] {
         assert!(!root.path().join(name).join(DERIVED_FILENAME).exists());
+    }
+}
+
+/// A database of another schema is not derived from: the header without a
+/// chain anchor and the DB V2 snapshot and delta headers (markers 1 and 2
+/// where DB V3 has 3 and 4).
+#[test]
+fn a_database_that_is_not_db_v3_is_refused() {
+    let (root, db) = raw_database();
+    let headers: [(u64, usize); 4] = [
+        (0, 0),
+        (0x0000_0001_0000_0000, CHAIN_ANCHOR_BYTES),
+        (0x0000_0002_0000_0000, DELTA_ANCHOR_BYTES),
+        (0x0000_0005_0000_0000, CHAIN_ANCHOR_BYTES),
+    ];
+    for (case, (magic_xor, anchor_len)) in headers.into_iter().enumerate() {
+        std::fs::write(
+            db.join(INDEX_META_FILENAME),
+            index_meta(magic_xor, &vec![0x5a; anchor_len]),
+        )
+        .unwrap();
+        let derived = root.path().join(format!("derived-{case}"));
+        let error = prepare(&db, &derived, false).unwrap_err();
+        assert!(
+            error.contains("is not a DB V3 Onion INDEX header"),
+            "{error}"
+        );
+        assert!(!derived.join(DERIVED_FILENAME).exists());
+        assert!(!derived.join(INDEX_ALL_FILENAME).exists());
     }
 }
 
@@ -243,14 +215,10 @@ fn multi_tile_multi_batch_shared_store_matches_single_call_reference() {
 }
 
 #[test]
-fn anchored_index_meta_roundtrips_and_rejects_bad_magic() {
-    let (root, db) = raw_database(1);
-    let mut meta = std::fs::read(db.join(INDEX_META_FILENAME)).unwrap();
-    let anchored_magic = INDEX_META_MAGIC ^ ANCHOR_MAGIC_SNAPSHOT_XOR;
-    meta[..8].copy_from_slice(&anchored_magic.to_le_bytes());
+fn anchored_index_meta_roundtrips_and_rejects_a_truncated_anchor() {
+    let (root, db) = raw_database();
     let anchor = [0x5au8; CHAIN_ANCHOR_BYTES];
-    meta.extend_from_slice(&anchor);
-    std::fs::write(db.join(INDEX_META_FILENAME), &meta).unwrap();
+    let mut meta = index_meta(ANCHOR_MAGIC_V3_SNAPSHOT_XOR, &anchor);
 
     let derived = root.path().join("derived-anchored");
     let report = prepare(&db, &derived, true).unwrap();
@@ -258,9 +226,28 @@ fn anchored_index_meta_roundtrips_and_rejects_bad_magic() {
     assert_eq!(index_all.len() as u64, report.index_all_bytes);
     assert_eq!(
         u64_at(&index_all, 0),
-        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_SNAPSHOT_XOR
+        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_V3_SNAPSHOT_XOR
     );
     assert_eq!(&index_all[index_all.len() - CHAIN_ANCHOR_BYTES..], &anchor);
+
+    // A delta header carries the 72-byte delta anchor.
+    let delta_anchor = [0xa5u8; DELTA_ANCHOR_BYTES];
+    std::fs::write(
+        db.join(INDEX_META_FILENAME),
+        index_meta(ANCHOR_MAGIC_V3_DELTA_XOR, &delta_anchor),
+    )
+    .unwrap();
+    let derived = root.path().join("derived-delta");
+    prepare(&db, &derived, false).unwrap();
+    let index_all = std::fs::read(derived.join(INDEX_ALL_FILENAME)).unwrap();
+    assert_eq!(
+        u64_at(&index_all, 0),
+        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_V3_DELTA_XOR
+    );
+    assert_eq!(
+        &index_all[index_all.len() - DELTA_ANCHOR_BYTES..],
+        &delta_anchor
+    );
 
     // Truncating the anchor trailer must be rejected.
     meta.pop();

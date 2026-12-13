@@ -19,19 +19,28 @@ Output is deterministic: paths use forward slashes and are sorted
 under LC_ALL=C.
 
 To commit Direct ORAM sources before BuildEvidence is created, provide all:
-  --direct-oram-index PATH
+  --direct-oram-index PATH       (DB V3 records: 32B script key, 37B each;
+                                  PATH.schema must hold 3)
   --direct-oram-chunks PATH
   --direct-index-slots-per-bin N
   --direct-index-hash-fns N
   --direct-index-load-factor-ppb N
   --direct-index-seed N
-  --schema-v3                    (32B script key / 37B INDEX records)
+
+DB_SCHEMA may be unset or 3; any other value stops the script.
 
 Exit codes:
   0  manifest written
   1  io error or no files found
   64 usage error
 EOF
+    exit 64
+fi
+
+# The databases are DB V3 and nothing else. A caller that asks for another
+# schema is stopped here.
+if [ "${DB_SCHEMA:-3}" != 3 ]; then
+    echo "error: DB_SCHEMA=$DB_SCHEMA is not supported: the databases are DB V3 only (unset DB_SCHEMA, or set it to 3)" >&2
     exit 64
 fi
 
@@ -45,7 +54,6 @@ direct_slots=""
 direct_hash_fns=""
 direct_load_ppb=""
 direct_seed=""
-direct_schema=2
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --direct-oram-index) direct_index="${2:-}"; shift 2 ;;
@@ -54,19 +62,15 @@ while [ "$#" -gt 0 ]; do
         --direct-index-hash-fns) direct_hash_fns="${2:-}"; shift 2 ;;
         --direct-index-load-factor-ppb) direct_load_ppb="${2:-}"; shift 2 ;;
         --direct-index-seed) direct_seed="${2:-}"; shift 2 ;;
-        --schema-v3) direct_schema=3; shift ;;
         *) echo "error: unknown argument: $1" >&2; exit 64 ;;
     esac
 done
 
-direct_version=1
-script_hash_len=20
-index_record_size=25
-if [ "$direct_schema" -eq 3 ]; then
-    direct_version=2
-    script_hash_len=32
-    index_record_size=37
-fi
+# The [direct_oram] section of a DB V3 database: version 2, 32-byte SHA-256
+# script keys, 37-byte INDEX records.
+direct_version=2
+script_hash_len=32
+index_record_size=37
 
 direct_requested=0
 for value in "$direct_index" "$direct_chunks" "$direct_slots" "$direct_hash_fns" "$direct_load_ppb" "$direct_seed"; do
@@ -75,6 +79,10 @@ done
 if [ "$direct_requested" -eq 1 ]; then
     [ -f "$direct_index" ] || { echo "error: direct INDEX source missing: $direct_index" >&2; exit 1; }
     [ -f "$direct_chunks" ] || { echo "error: direct CHUNK source missing: $direct_chunks" >&2; exit 1; }
+    # The INDEX records carry no key width; the builders mark DB V3 records
+    # with a `.schema` file holding 3.
+    [ "$(cat "$direct_index.schema" 2>/dev/null)" = "3" ] \
+        || { echo "error: direct INDEX source is not marked DB V3 ($direct_index.schema must hold 3)" >&2; exit 1; }
     for pair in "slots:$direct_slots" "hash_fns:$direct_hash_fns" "load_factor_ppb:$direct_load_ppb" "seed:$direct_seed"; do
         label=${pair%%:*}
         value=${pair#*:}
@@ -137,9 +145,7 @@ generated_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     if [ "$direct_requested" -eq 1 ]; then
         printf '[direct_oram]\n'
         printf 'version = %s\n' "$direct_version"
-        if [ "$direct_schema" -eq 3 ]; then
-            printf 'script_hash_len = %s\n' "$script_hash_len"
-        fi
+        printf 'script_hash_len = %s\n' "$script_hash_len"
         printf 'index_sha256 = "%s"\n' "$direct_index_sha"
         printf 'index_bytes = %s\n' "$direct_index_bytes"
         printf 'index_records = %s\n' "$direct_index_records"

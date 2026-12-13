@@ -11,7 +11,6 @@ CONFIG=${BPIR_BUILDER_CONFIG:-/home/pir/data/attested-builder/config.env}
 BIN=/usr/local/bin/pir-attested-builder
 PIPELINE_DIR=/usr/local/lib/attested-builder/scripts
 SNAPSHOT_PIPELINE=$PIPELINE_DIR/build-snapshot-database.sh
-DELTA_PIPELINE=$PIPELINE_DIR/build-delta-database.sh
 
 fail() {
     printf '[bpir-builder-run] FATAL: %s\n' "$*" >&2
@@ -92,116 +91,6 @@ verified_evidence_field() {
     ' "$report"
 }
 
-run_reattest_v2_job() {
-    local job=$1
-    local predecessor_name="V2_DB${job}_PREDECESSOR_PROOF_DIR"
-    local artifact_name="V2_DB${job}_ARTIFACT_DIR"
-    local output_name="V2_DB${job}_OUT_DIR"
-    local predecessor=${!predecessor_name:-}
-    local artifact=${!artifact_name:-}
-    local output=${!output_name:-}
-    local attest_log="$OUT_BASE/v2-db${job}-$RUN_ID.attest.log"
-
-    [[ -n "$predecessor" ]] || fail "$predecessor_name is required"
-    [[ -n "$artifact" ]] || fail "$artifact_name is required"
-    [[ -n "$output" ]] || fail "$output_name is required"
-    require_data_path "$predecessor_name"
-    require_data_path "$artifact_name"
-    require_data_path "$output_name"
-    [[ -d "$predecessor" ]] || fail "$predecessor_name not found: $predecessor"
-    [[ -d "$artifact" ]] || fail "$artifact_name not found: $artifact"
-    [[ ! -e "$output" ]] || fail "$output_name already exists: $output"
-    mkdir -p "$(dirname "$output")"
-
-    echo "[bpir-builder-run] re-attesting v2 db${job}"
-    echo "[bpir-builder-run] WARNING: reattest-existing-v2 cannot add a Direct ORAM manifest commitment; db${job} remains ineligible for production TEE-ORAM"
-    echo "[bpir-builder-run] predecessor=$predecessor"
-    echo "[bpir-builder-run] artifacts=$artifact"
-    echo "[bpir-builder-run] output=$output"
-    "$BIN" attest-existing-layout \
-        "$predecessor" \
-        "$artifact" \
-        "${BAKED_BUILDER_GIT_COMMIT:-unknown}" \
-        "$BIN" \
-        sev-snp \
-        none \
-        "$ISSUED_AT" \
-        "$output" | tee "$attest_log"
-    mv "$attest_log" "$output/attest-existing-layout.txt"
-
-    "$BIN" emit-sev-snp-quote \
-        "$output/build-evidence.bin" \
-        "$output/build-evidence.sev-snp-report.bin" \
-        "$output/build-evidence.report-data"
-
-    "$BIN" verify-build-evidence \
-        "$output/build-evidence.bin" \
-        --builder-bin "$BIN" \
-        --payload "$output/root-bundle-payload.bin" \
-        --database-manifest "$output/database.manifest.sha256" \
-        --all-artifacts-manifest "$output/all-artifacts.manifest.sha256" \
-        --server-db-manifest "$output/server-db/MANIFEST.toml" \
-        --sev-snp-report "$output/build-evidence.sev-snp-report.bin" \
-        | tee "$output/build-evidence.verify.txt"
-
-    (
-        cd "$output"
-        find . -type f ! -name SHA256SUMS -print \
-            | sort \
-            | while IFS= read -r file; do sha256sum "$file"; done \
-            > SHA256SUMS
-    )
-    ln -sfn "$output" "$OUT_BASE/v2-db${job}-latest"
-    {
-        printf 'db%s_status=ok\n' "$job"
-        printf 'db%s_out_dir=%s\n' "$job" "$output"
-        printf 'db%s_evidence=%s\n' "$job" "$output/build-evidence.bin"
-        printf 'db%s_sev_snp_report=%s\n' "$job" "$output/build-evidence.sev-snp-report.bin"
-        printf 'db%s_direct_oram_eligible=no\n' "$job"
-        printf 'db%s_direct_oram_blocker=reattest-existing-cannot-add-pre-evidence-direct-oram-manifest\n' "$job"
-    } >> "$STATUS_FILE"
-}
-
-run_reattest_v2() {
-    OUT_BASE=${OUT_BASE:-/home/pir/data/attested-builder-runs}
-    require_data_path OUT_BASE
-    mkdir -p "$OUT_BASE"
-    RUN_ID=${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}
-    [[ "$RUN_ID" =~ ^[A-Za-z0-9._=-]+$ ]] || fail "RUN_ID contains unsafe characters: $RUN_ID"
-    ISSUED_AT=${ISSUED_AT:-$(date -u +%s)}
-    [[ "$ISSUED_AT" =~ ^[0-9]+$ ]] || fail "ISSUED_AT must be an integer"
-    V2_JOB_COUNT=${V2_JOB_COUNT:-2}
-    [[ "$V2_JOB_COUNT" == 1 || "$V2_JOB_COUNT" == 2 ]] ||
-        fail "V2_JOB_COUNT must be 1 or 2"
-
-    STATUS_FILE="$OUT_BASE/builder-tier3-v2-$RUN_ID.status"
-    {
-        printf 'status=running\n'
-        printf 'mode=reattest-existing-v2\n'
-        printf 'direct_oram_eligible=no\n'
-        printf 'direct_oram_blocker=requires-new-measured-snapshot-or-delta-build-with-typed-manifest-before-evidence\n'
-        printf 'run_id=%s\n' "$RUN_ID"
-        printf 'issued_at=%s\n' "$ISSUED_AT"
-        printf 'baked_builder_git_commit=%s\n' "${BAKED_BUILDER_GIT_COMMIT:-unknown}"
-        printf 'baked_builder_bin_sha256=%s\n' "${BAKED_BUILDER_BIN_SHA256:-unknown}"
-        printf 'started_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    } > "$STATUS_FILE"
-
-    local status=0
-    trap 'status=$?; if [[ $status -ne 0 ]]; then printf "status=failed\nexit_code=%s\nfinished_at=%s\n" "$status" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$STATUS_FILE"; fi' EXIT
-    local job
-    for ((job = 0; job < V2_JOB_COUNT; job++)); do
-        run_reattest_v2_job "$job"
-    done
-    {
-        printf 'status=ok\n'
-        printf 'exit_code=0\n'
-        printf 'finished_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    } >> "$STATUS_FILE"
-    trap - EXIT
-    echo "[bpir-builder-run] v2 re-attestation completed successfully"
-}
-
 [[ -r "$BAKED_ENV" ]] || fail "missing baked metadata: $BAKED_ENV"
 load_kv_file "$BAKED_ENV" \
     "BAKED_BUILDER_REPO BAKED_BUILDER_GIT_COMMIT BAKED_BUILDER_REQUIRED_GIT_COMMIT BAKED_BUILDER_BIN_SHA256"
@@ -212,25 +101,18 @@ load_kv_file "$BAKED_ENV" \
 
 [[ -r "$CONFIG" ]] || fail "missing runtime config: $CONFIG"
 load_kv_file "$CONFIG" \
-    "MODE SNAPSHOT EXPECTED_MUHASH NETWORK_MAGIC ANCHOR_HEIGHT ANCHOR_HASH FROM_SNAPSHOT FROM_EXPECTED_MUHASH FROM_ANCHOR_HEIGHT FROM_ANCHOR_HASH TO_SNAPSHOT TO_EXPECTED_MUHASH TO_ANCHOR_HEIGHT TO_ANCHOR_HASH CORE_VERSION OUT_BASE OUT_DIR RUN_ID MIN_FREE_KB REFERENCE_DATABASE_MANIFEST REFERENCE_ALL_ARTIFACTS_MANIFEST ONION_ENTRY_SIZE PARTITIONS ISSUED_AT PRUNE_INTERMEDIATES ORAM_DIRECT_INPUT_DIR DIRECT_ORAM_INDEX_SLOTS_PER_BIN DIRECT_ORAM_INDEX_HASH_FNS DIRECT_ORAM_INDEX_LOAD_FACTOR_PPB DIRECT_ORAM_INDEX_SEED V2_JOB_COUNT V2_DB0_PREDECESSOR_PROOF_DIR V2_DB0_ARTIFACT_DIR V2_DB0_OUT_DIR V2_DB1_PREDECESSOR_PROOF_DIR V2_DB1_ARTIFACT_DIR V2_DB1_OUT_DIR"
+    "MODE SNAPSHOT EXPECTED_MUHASH NETWORK_MAGIC ANCHOR_HEIGHT ANCHOR_HASH CORE_VERSION OUT_BASE OUT_DIR RUN_ID MIN_FREE_KB REFERENCE_DATABASE_MANIFEST REFERENCE_ALL_ARTIFACTS_MANIFEST ONION_ENTRY_SIZE PARTITIONS ISSUED_AT PRUNE_INTERMEDIATES ORAM_DIRECT_INPUT_DIR DIRECT_ORAM_INDEX_SLOTS_PER_BIN DIRECT_ORAM_INDEX_HASH_FNS DIRECT_ORAM_INDEX_LOAD_FACTOR_PPB DIRECT_ORAM_INDEX_SEED"
 
 [[ -x "$BIN" ]] || fail "builder binary missing or not executable: $BIN"
 [[ -c /dev/sev-guest ]] || fail "/dev/sev-guest missing"
 
 MODE=${MODE:-}
-if [[ "$MODE" == reattest-existing-v2 ]]; then
-    run_reattest_v2
-    exit 0
-fi
-# The database schema a mode builds, and with it the BuildEvidence version
-# the run must end with: DB V2 (20-byte HASH160 script keys) is evidence
-# version 2, DB V3 (32-byte SHA-256 keys, in-bin OnionPIR Merkle) version 3.
+# The database schema the builder is asked for, and with it the BuildEvidence
+# version the run must end with: DB V3 (32-byte SHA-256 script keys, in-bin
+# OnionPIR Merkle), evidence version 3.
+DB_SCHEMA=3
 case "$MODE" in
-    native-full-build-v3-snapshot) DB_SCHEMA=3 ;;
-    *) DB_SCHEMA=2 ;;
-esac
-case "$MODE" in
-    native-full-build-v2-snapshot | native-full-build-v3-snapshot)
+    native-full-build-v3-snapshot)
         BUILD_KIND=snapshot
         PIPELINE=$SNAPSHOT_PIPELINE
         require_env SNAPSHOT
@@ -243,32 +125,7 @@ case "$MODE" in
         [[ "$NETWORK_MAGIC" =~ ^[0-9a-fA-F]{8}$ ]] || fail "NETWORK_MAGIC must be 8 hex chars"
         [[ "$ANCHOR_HEIGHT" =~ ^[0-9]+$ ]] || fail "ANCHOR_HEIGHT must be an integer"
         ;;
-    native-full-build-v2-delta)
-        BUILD_KIND=delta
-        PIPELINE=$DELTA_PIPELINE
-        require_env FROM_SNAPSHOT
-        require_env FROM_EXPECTED_MUHASH
-        require_env FROM_ANCHOR_HEIGHT
-        require_env TO_SNAPSHOT
-        require_env TO_EXPECTED_MUHASH
-        require_env TO_ANCHOR_HEIGHT
-        require_env NETWORK_MAGIC
-        require_data_path FROM_SNAPSHOT
-        require_data_path TO_SNAPSHOT
-        [[ -f "$FROM_SNAPSHOT" ]] || fail "from snapshot not found: $FROM_SNAPSHOT"
-        [[ -f "$TO_SNAPSHOT" ]] || fail "to snapshot not found: $TO_SNAPSHOT"
-        [[ "$FROM_EXPECTED_MUHASH" =~ ^[0-9a-fA-F]{64}$ ]] || fail "FROM_EXPECTED_MUHASH must be 64 hex chars"
-        [[ "$TO_EXPECTED_MUHASH" =~ ^[0-9a-fA-F]{64}$ ]] || fail "TO_EXPECTED_MUHASH must be 64 hex chars"
-        [[ "$NETWORK_MAGIC" =~ ^[0-9a-fA-F]{8}$ ]] || fail "NETWORK_MAGIC must be 8 hex chars"
-        [[ "$FROM_ANCHOR_HEIGHT" =~ ^[0-9]+$ && "$TO_ANCHOR_HEIGHT" =~ ^[0-9]+$ ]] ||
-            fail "delta anchor heights must be integers"
-        ((FROM_ANCHOR_HEIGHT < TO_ANCHOR_HEIGHT)) || fail "FROM_ANCHOR_HEIGHT must be < TO_ANCHOR_HEIGHT"
-        SNAPSHOT=$TO_SNAPSHOT
-        EXPECTED_MUHASH=$TO_EXPECTED_MUHASH
-        ANCHOR_HEIGHT=$TO_ANCHOR_HEIGHT
-        ANCHOR_HASH=${TO_ANCHOR_HASH:-}
-        ;;
-    *) fail "MODE must be native-full-build-v2-snapshot, native-full-build-v2-delta, native-full-build-v3-snapshot, or reattest-existing-v2" ;;
+    *) fail "MODE must be native-full-build-v3-snapshot, got: ${MODE:-(unset)}" ;;
 esac
 
 require_env CORE_VERSION
@@ -284,11 +141,7 @@ mkdir -p "$OUT_BASE"
 RUN_ID=${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}
 [[ "$RUN_ID" =~ ^[A-Za-z0-9._=-]+$ ]] || fail "RUN_ID contains unsafe characters: $RUN_ID"
 
-if [[ "$BUILD_KIND" == delta ]]; then
-    OUT_DIR=${OUT_DIR:-"$OUT_BASE/delta_${FROM_ANCHOR_HEIGHT}_${TO_ANCHOR_HEIGHT}_${RUN_ID}"}
-else
-    OUT_DIR=${OUT_DIR:-"$OUT_BASE/mainnet_${ANCHOR_HEIGHT}_${RUN_ID}"}
-fi
+OUT_DIR=${OUT_DIR:-"$OUT_BASE/mainnet_${ANCHOR_HEIGHT}_${RUN_ID}"}
 require_data_path OUT_DIR
 case "$OUT_DIR" in
     "$OUT_BASE"/*) ;;
@@ -377,11 +230,6 @@ export PRUNE_INTERMEDIATES=${PRUNE_INTERMEDIATES:-0}
 export DIRECT_ORAM_INDEX_SLOTS_PER_BIN DIRECT_ORAM_INDEX_HASH_FNS
 export DIRECT_ORAM_INDEX_LOAD_FACTOR_PPB DIRECT_ORAM_INDEX_SEED
 
-if [[ "$BUILD_KIND" == delta ]]; then
-    export FROM_SNAPSHOT FROM_EXPECTED_MUHASH FROM_ANCHOR_HEIGHT
-    export TO_SNAPSHOT TO_EXPECTED_MUHASH TO_ANCHOR_HEIGHT
-fi
-
 if [[ -n "${REFERENCE_DATABASE_MANIFEST:-}" ]]; then
     export REFERENCE_DATABASE_MANIFEST
 fi
@@ -415,7 +263,7 @@ echo "[bpir-builder-run] verifying build evidence and SEV-SNP report_data"
 # Production Direct ORAM requires the native pipeline to have emitted
 # predecessor-free full-build evidence of the version of the schema this mode
 # builds. Fail closed before publishing `latest` or an eligibility claim: a
-# builder that does not know DB_SCHEMA would have built DB V2.
+# builder that does not know DB_SCHEMA does not build DB V3.
 evidence_version=$(verified_evidence_field "$OUT_DIR/build-evidence.verify.txt" evidence_version)
 evidence_mode=$(verified_evidence_field "$OUT_DIR/build-evidence.verify.txt" evidence_mode)
 predecessor_evidence=$(verified_evidence_field \

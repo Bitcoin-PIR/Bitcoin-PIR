@@ -1,20 +1,19 @@
 //! Build the OnionPIR INDEX tables: 75 groups with 2-hash cuckoo.
 //!
-//! Reads the OnionPIR index file (27-byte entries from gen_1_onion), assigns
+//! Reads the OnionPIR index file (39-byte entries from gen_1_onion), assigns
 //! entries to 75 PBC groups, builds per-group cuckoo tables, and writes every
 //! bin as the raw bytes of one OnionPIR entry. `onion_prepare` derives the
 //! NTT-form tables the server reads from them.
 //!
-//! Each cuckoo bin holds `entry_size / 15` tagged index slots of 15 bytes
-//! (512 slots in 7680 bytes), which is one OnionPIR entry.
+//! Each cuckoo bin is one OnionPIR entry: `(entry_size - 256) / 15` tagged
+//! index slots of 15 bytes (494 slots in 7680 bytes), then 256 bytes left
+//! zero for the Merkle path `gen_4_build_merkle_onion` writes.
 //!
 //! Index slot format (15 bytes):
 //!   [8B tag | 4B entry_id | 2B byte_offset | 1B num_entries]
 //!
 //! Output:
 //!   - onion_index_bins.bin: K groups of `bins_per_table` raw bins, no header
-//!   - onion_index_bin_hashes.bin: SHA-256 of every bin, the Merkle leaves
-//!     (DB V2 only)
 //!   - onion_index_meta.bin: header with parameters for the server to load
 //!
 //! Usage:
@@ -25,11 +24,16 @@
 //!
 //! With `--data-dir <D>`, reads `<D>/onion_index.bin` and writes all outputs
 //! under `<D>/`. Use this for delta DB builds.
+//!
+//! The cuckoo and tag seeds are derived from the chain anchor
+//! (`--anchor <path>`, or `chain_anchor.bin` / `delta_anchor.bin` in the data
+//! dir), and the meta header carries the DB V3 magic and the anchor.
 
+use build::onion_schema;
 use memmap2::Mmap;
-use pir_core::cuckoo::{
-    HeaderAnchor, ANCHOR_MAGIC_DELTA_XOR, ANCHOR_MAGIC_SNAPSHOT_XOR, ANCHOR_MAGIC_V3_DELTA_XOR,
-    ANCHOR_MAGIC_V3_SNAPSHOT_XOR,
+use pir_core::cuckoo::HeaderAnchor;
+use pir_core::params::{
+    ONION_INDEX_RECORD_V3_SIZE, ONION_INDEX_SLOT_V3_SIZE, SCRIPT_HASH_V3_SIZE, TAG_V3_SIZE,
 };
 use pir_core::seeds::{AnchorSeeds, CHAIN_ANCHOR_BYTES, DELTA_ANCHOR_BYTES};
 use rayon::prelude::*;
@@ -46,10 +50,9 @@ use std::time::Instant;
 const DEFAULT_INDEX_FILE: &str = "/Volumes/Bitcoin/data/intermediate/onion_index.bin";
 const DEFAULT_INDEX_BINS_FILE: &str = "/Volumes/Bitcoin/data/onion_index_bins.bin";
 const DEFAULT_META_FILE: &str = "/Volumes/Bitcoin/data/onion_index_meta.bin";
-const DEFAULT_BIN_HASHES_FILE: &str = "/Volumes/Bitcoin/data/onion_index_bin_hashes.bin";
 
-/// Groups serialized and hashed at a time (bounds memory at this many
-/// groups of raw bins).
+/// Groups serialized at a time (bounds memory at this many groups of raw
+/// bins).
 const GROUPS_PER_WRITE: usize = 8;
 
 /// Paths resolved from optional `--data-dir <D>` argument.
@@ -57,22 +60,18 @@ struct GenPaths {
     index_file: String,
     index_bins_file: String,
     meta_file: String,
-    bin_hashes_file: String,
 }
 
 struct GenArgs {
     paths: GenPaths,
-    /// Optional chain/delta anchor for chain-derived seeds. If absent,
-    /// LEGACY_MASTER_SEED + LEGACY_TAG_SEED are used with a warning.
+    /// Chain/delta anchor the seeds are derived from.
     anchor_file: Option<PathBuf>,
-    schema_v3: bool,
 }
 
 fn resolve_paths() -> GenArgs {
     let args: Vec<String> = env::args().collect();
     let mut data_dir: Option<String> = None;
     let mut anchor_file: Option<PathBuf> = None;
-    let mut schema_v3 = false;
     let mut i = 1;
     while i < args.len() {
         if args[i] == "--data-dir" {
@@ -80,8 +79,6 @@ fn resolve_paths() -> GenArgs {
                 data_dir = Some(v.clone());
                 i += 1;
             }
-        } else if args[i] == "--schema-v3" {
-            schema_v3 = true;
         } else if args[i] == "--consolidate-only" {
             eprintln!(
                 "error: --consolidate-only is gone; gen_3_onion writes raw bins and \
@@ -93,6 +90,9 @@ fn resolve_paths() -> GenArgs {
                 anchor_file = Some(PathBuf::from(v));
                 i += 1;
             }
+        } else {
+            eprintln!("error: unexpected argument: {}", args[i]);
+            std::process::exit(2);
         }
         i += 1;
     }
@@ -112,59 +112,41 @@ fn resolve_paths() -> GenArgs {
             index_file: format!("{}/onion_index.bin", d),
             index_bins_file: format!("{}/onion_index_bins.bin", d),
             meta_file: format!("{}/onion_index_meta.bin", d),
-            bin_hashes_file: format!("{}/onion_index_bin_hashes.bin", d),
         },
         None => GenPaths {
             index_file: DEFAULT_INDEX_FILE.to_string(),
             index_bins_file: DEFAULT_INDEX_BINS_FILE.to_string(),
             meta_file: DEFAULT_META_FILE.to_string(),
-            bin_hashes_file: DEFAULT_BIN_HASHES_FILE.to_string(),
         },
     };
-    GenArgs {
-        paths,
-        anchor_file,
-        schema_v3,
-    }
+    GenArgs { paths, anchor_file }
 }
 
-// ─── Chain-derived seeds (with legacy fallback) ─────────────────────────────
-
-/// Legacy fallbacks for the INDEX cuckoo master + tag seeds, used only
-/// when no `--anchor` is supplied. Match pre-chain-derivation builds.
-const LEGACY_INDEX_MASTER_SEED: u64 = 0x71a2ef38b4c90d15;
-const LEGACY_INDEX_TAG_SEED: u64 = 0xd4e5f6a7b8c91023;
+// ─── Chain-derived seeds ────────────────────────────────────────────────────
 
 static INDEX_MASTER_CELL: OnceLock<u64> = OnceLock::new();
 static INDEX_TAG_CELL: OnceLock<u64> = OnceLock::new();
-/// Chain anchor for embedding in the v2 onion_index_meta.bin header
-/// (Phase C2). `None` → emit legacy ONION_INDEX_META_MAGIC.
-static INDEX_ANCHOR_CELL: OnceLock<Option<HeaderAnchor>> = OnceLock::new();
-static INDEX_SCHEMA_V3_CELL: OnceLock<bool> = OnceLock::new();
+/// Chain anchor the onion_index_meta.bin header magic is marked for and
+/// whose bytes follow the header.
+static INDEX_ANCHOR_CELL: OnceLock<HeaderAnchor> = OnceLock::new();
 
-fn schema_v3() -> bool {
-    INDEX_SCHEMA_V3_CELL.get().copied().unwrap_or(false)
-}
-
+/// A script key: SHA-256 of the scriptPubKey.
 fn script_hash_size() -> usize {
-    if schema_v3() {
-        32
-    } else {
-        20
-    }
+    SCRIPT_HASH_V3_SIZE
 }
 
-/// Both schemas: 8-byte tag, entry id, byte offset, entry count.
+/// 8-byte tag, entry id, byte offset, entry count.
 fn index_slot_size() -> usize {
-    15
+    ONION_INDEX_SLOT_V3_SIZE
 }
 
 fn tag_size() -> usize {
-    index_slot_size() - 7
+    TAG_V3_SIZE
 }
 
+/// Script key, entry id, byte offset, entry count.
 fn onion_index_record_size() -> usize {
-    script_hash_size() + 7
+    ONION_INDEX_RECORD_V3_SIZE
 }
 
 fn master_seed() -> u64 {
@@ -179,15 +161,15 @@ fn tag_seed() -> u64 {
         .expect("INDEX_TAG_CELL not initialised — call init_index_seeds first")
 }
 
-fn index_anchor() -> Option<&'static HeaderAnchor> {
+fn index_anchor() -> &'static HeaderAnchor {
     INDEX_ANCHOR_CELL
         .get()
         .expect("INDEX_ANCHOR_CELL not initialised — call init_index_seeds first")
-        .as_ref()
 }
 
+/// Derive the seeds from the anchor file. Exits if there is none.
 fn init_index_seeds(anchor: Option<&PathBuf>) {
-    let (master, tag, header_anchor): (u64, u64, Option<HeaderAnchor>) = match anchor {
+    let (master, tag, header_anchor): (u64, u64, HeaderAnchor) = match anchor {
         Some(path) => {
             let bytes = std::fs::read(path).unwrap_or_else(|e| {
                 eprintln!("error: failed to read anchor {}: {}", path.display(), e);
@@ -199,43 +181,27 @@ fn init_index_seeds(anchor: Option<&PathBuf>) {
                         eprintln!("error: bad ChainAnchor {}: {}", path.display(), e);
                         std::process::exit(1);
                     });
-                    let s = AnchorSeeds::Snapshot(if schema_v3() {
-                        pir_core::seeds::SnapshotSeeds::derive_v3(&a)
-                    } else {
-                        pir_core::seeds::SnapshotSeeds::derive(&a)
-                    });
+                    let s = AnchorSeeds::Snapshot(pir_core::seeds::SnapshotSeeds::derive_v3(&a));
                     println!(
                         "Anchor: {} (snapshot, height={})",
                         path.display(),
                         a.block_height
                     );
-                    (
-                        s.index_master(),
-                        s.index_tag(),
-                        Some(HeaderAnchor::Snapshot(a)),
-                    )
+                    (s.index_master(), s.index_tag(), HeaderAnchor::Snapshot(a))
                 }
                 DELTA_ANCHOR_BYTES => {
                     let a = pir_core::seeds::DeltaAnchor::from_bytes(&bytes).unwrap_or_else(|e| {
                         eprintln!("error: bad DeltaAnchor {}: {}", path.display(), e);
                         std::process::exit(1);
                     });
-                    let s = AnchorSeeds::Delta(if schema_v3() {
-                        pir_core::seeds::DeltaSeeds::derive_v3(&a)
-                    } else {
-                        pir_core::seeds::DeltaSeeds::derive(&a)
-                    });
+                    let s = AnchorSeeds::Delta(pir_core::seeds::DeltaSeeds::derive_v3(&a));
                     println!(
                         "Anchor: {} (delta, {}→{})",
                         path.display(),
                         a.from.block_height,
                         a.to.block_height
                     );
-                    (
-                        s.index_master(),
-                        s.index_tag(),
-                        Some(HeaderAnchor::Delta(a)),
-                    )
+                    (s.index_master(), s.index_tag(), HeaderAnchor::Delta(a))
                 }
                 n => {
                     eprintln!(
@@ -250,9 +216,11 @@ fn init_index_seeds(anchor: Option<&PathBuf>) {
             }
         }
         None => {
-            eprintln!("WARNING: no --anchor supplied; using LEGACY hardcoded INDEX seeds.");
-            eprintln!("         Output is NOT reproducible against peers without coordination.");
-            (LEGACY_INDEX_MASTER_SEED, LEGACY_INDEX_TAG_SEED, None)
+            eprintln!(
+                "error: no anchor: pass --anchor <path>, or put chain_anchor.bin or \
+                 delta_anchor.bin in the --data-dir"
+            );
+            std::process::exit(2);
         }
     };
     INDEX_MASTER_CELL
@@ -266,30 +234,6 @@ fn init_index_seeds(anchor: Option<&PathBuf>) {
         .expect("init_index_seeds called twice");
 }
 
-fn onion_index_meta_magic_with_anchor(legacy_magic: u64, anchor: Option<&HeaderAnchor>) -> u64 {
-    match anchor {
-        None => legacy_magic,
-        Some(HeaderAnchor::Snapshot(_)) => {
-            legacy_magic
-                ^ if schema_v3() {
-                    ANCHOR_MAGIC_V3_SNAPSHOT_XOR
-                } else {
-                    ANCHOR_MAGIC_SNAPSHOT_XOR
-                }
-        }
-        Some(HeaderAnchor::Delta(_)) => {
-            legacy_magic
-                ^ if schema_v3() {
-                    ANCHOR_MAGIC_V3_DELTA_XOR
-                } else {
-                    ANCHOR_MAGIC_DELTA_XOR
-                }
-        }
-    }
-}
-
-/// Record, key and slot widths are derived from the selected DB schema.
-
 /// PBC parameters
 const K: usize = 75;
 const NUM_HASHES: usize = 3;
@@ -301,24 +245,18 @@ const CUCKOO_MAX_KICKS: usize = 5000;
 const EMPTY: u32 = u32::MAX;
 
 /// SLOTS_PER_BIN and ONIONPIR_ENTRY_SIZE derive from the linked onionpir crate
-/// at startup (`CONFIG_N4096_K1_COMP`: 7680-byte bins, 512 15-byte slots/bin).
-/// The pair must satisfy `slots_per_bin * index_slot_size() <= entry_size`
+/// at startup (`CONFIG_N4096_K1_COMP`: 7680-byte bins, 494 15-byte slots/bin).
+/// The pair must satisfy `slots_per_bin * index_slot_size() <= bin_payload_size()`
 /// — asserted in `main()`.
 fn onionpir_entry_size() -> usize {
     onionpir::params_info(0).entry_size as usize
 }
 
-/// Bytes of a bin that hold slots: all of it in DB V2; in DB V3 the last
-/// 256 bytes are left zero for the Merkle path `gen_4_build_merkle_onion`
-/// writes.
+/// Bytes of a bin that hold slots: the last 256 bytes are left zero for the
+/// Merkle path `gen_4_build_merkle_onion` writes.
 fn bin_payload_size() -> usize {
-    let entry_size = onionpir_entry_size();
-    if schema_v3() {
-        pir_core::onion_merkle_v3::payload_bytes(entry_size)
-            .expect("OnionPIR entry too small for the DB V3 Merkle path")
-    } else {
-        entry_size
-    }
+    pir_core::onion_merkle_v3::payload_bytes(onionpir_entry_size())
+        .expect("OnionPIR entry too small for the DB V3 Merkle path")
 }
 
 fn slots_per_bin() -> usize {
@@ -340,29 +278,8 @@ fn splitmix64(mut x: u64) -> u64 {
 }
 
 #[inline]
-fn sh_a(sh: &[u8]) -> u64 {
-    u64::from_le_bytes([sh[0], sh[1], sh[2], sh[3], sh[4], sh[5], sh[6], sh[7]])
-}
-
-#[inline]
-fn sh_b(sh: &[u8]) -> u64 {
-    u64::from_le_bytes([sh[8], sh[9], sh[10], sh[11], sh[12], sh[13], sh[14], sh[15]])
-}
-
-#[inline]
-fn sh_c(sh: &[u8]) -> u64 {
-    u32::from_le_bytes([sh[16], sh[17], sh[18], sh[19]]) as u64
-}
-
-#[inline]
 fn hash_for_group(sh: &[u8], nonce: u64) -> u64 {
-    if schema_v3() {
-        pir_core::hash::hash_for_group_v3(sh, nonce)
-    } else {
-        let mut h = sh_a(sh).wrapping_add(nonce.wrapping_mul(0x9e3779b97f4a7c15));
-        h ^= sh_b(sh);
-        splitmix64(h ^ sh_c(sh))
-    }
+    pir_core::hash::hash_for_group_v3(sh, nonce)
 }
 
 fn derive_groups(sh: &[u8]) -> [usize; NUM_HASHES] {
@@ -400,25 +317,12 @@ fn derive_cuckoo_key(group_id: usize, hash_fn: usize) -> u64 {
 
 #[inline]
 fn cuckoo_hash(sh: &[u8], key: u64, num_bins: usize) -> usize {
-    if schema_v3() {
-        pir_core::hash::cuckoo_hash_v3(sh, key, num_bins)
-    } else {
-        let mut h = sh_a(sh) ^ key;
-        h ^= sh_b(sh);
-        h = splitmix64(h ^ sh_c(sh));
-        (h % num_bins as u64) as usize
-    }
+    pir_core::hash::cuckoo_hash_v3(sh, key, num_bins)
 }
 
 #[inline]
 fn compute_tag(tag_seed: u64, sh: &[u8]) -> [u8; 8] {
-    if schema_v3() {
-        pir_core::hash::compute_tag_v3(tag_seed, sh)
-    } else {
-        let mut h = sh_a(sh) ^ tag_seed;
-        h ^= sh_b(sh);
-        splitmix64(h ^ sh_c(sh)).to_le_bytes()
-    }
+    pir_core::hash::compute_tag_v3(tag_seed, sh)
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -576,9 +480,6 @@ fn serialize_cuckoo_bin(
 
 fn main() {
     let gen_args = resolve_paths();
-    INDEX_SCHEMA_V3_CELL
-        .set(gen_args.schema_v3)
-        .expect("schema initialized twice");
     // OnionPIRv2 port (commit 5b): pull the OnionPIR entry size from
     // the linked crate at startup; derive slots_per_bin from it.
     let onionpir_entry_size = onionpir_entry_size();
@@ -605,12 +506,7 @@ fn main() {
     let index_file_path = &paths.index_file;
     let index_bins_file = &paths.index_bins_file;
     let meta_file = &paths.meta_file;
-    let bin_hashes_file = &paths.bin_hashes_file;
 
-    assert!(
-        !gen_args.schema_v3 || gen_args.anchor_file.is_some(),
-        "--schema-v3 requires an anchor"
-    );
     // Initialise chain-derived INDEX cuckoo + tag seeds before any work
     // that would call derive_cuckoo_key or compute_tag.
     init_index_seeds(gen_args.anchor_file.as_ref());
@@ -619,15 +515,12 @@ fn main() {
     println!("  Input index:     {}", index_file_path);
     println!("  Output bins:     {}", index_bins_file);
     println!("  Output meta:     {}", meta_file);
-    if !gen_args.schema_v3 {
-        println!("  Output hashes:   {}", bin_hashes_file);
-    }
     println!("  master_seed:     0x{:016x}", master_seed());
     println!("  tag_seed:        0x{:016x}", tag_seed());
     println!();
 
     // ── 1. Read index file ──────────────────────────────────────────────
-    build::schema_marker::require_or_exit(index_file_path, gen_args.schema_v3);
+    build::schema_marker::require_or_exit(index_file_path);
     println!("[1] Memory-mapping index file: {}", index_file_path);
     let file = File::open(index_file_path).expect("open index file");
     let mmap = unsafe { Mmap::map(&file) }.expect("mmap index");
@@ -713,7 +606,7 @@ fn main() {
                     u64::from_le_bytes(compute_tag(tag_seed(), sh))
                 })
                 .collect();
-            build::tag_check::check_group_tags("OnionPIR INDEX", group_id, &mut tags, schema_v3());
+            build::tag_check::check_group_tags("OnionPIR INDEX", group_id, &mut tags);
             drop(tags);
 
             let (table, success) = build_index_cuckoo(
@@ -744,12 +637,11 @@ fn main() {
         panic!("{} groups failed cuckoo insertion!", failures.len());
     }
 
-    // ── 4. Write raw bins and their hashes ──────────────────────────────
+    // ── 4. Write raw bins ───────────────────────────────────────────────
     //
-    // Every bin is `entry_size` bytes, group after group. In DB V2 the
-    // SHA-256 of a bin is its Merkle leaf (no domain prefix), in the same
-    // order. DB V3 leaves bind the bin's position and cover its payload only;
-    // `gen_4_build_merkle_onion --schema-v3` computes them from the bins.
+    // Every bin is `entry_size` bytes, group after group. The Merkle leaves
+    // bind a bin's position and cover its payload only;
+    // `gen_4_build_merkle_onion` computes them from the bins.
     println!(
         "\n[4] Writing {} x {} raw bins to {}...",
         K, bins_per_table, index_bins_file
@@ -761,42 +653,24 @@ fn main() {
             16 * 1024 * 1024,
             File::create(index_bins_file).expect("create index bins file"),
         );
-        let mut hashes_w = (!gen_args.schema_v3).then(|| {
-            let mut w =
-                BufWriter::new(File::create(bin_hashes_file).expect("create bin hashes file"));
-            // Header: [4B K][4B bins_per_table]
-            w.write_all(&(K as u32).to_le_bytes()).unwrap();
-            w.write_all(&(bins_per_table as u32).to_le_bytes()).unwrap();
-            w
-        });
         for groups in cuckoo_results.chunks(GROUPS_PER_WRITE) {
-            let serialized: Vec<(Vec<u8>, Vec<u8>)> = groups
+            let serialized: Vec<Vec<u8>> = groups
                 .par_iter()
                 .map(|(_, table, _)| {
                     let mut bins = Vec::with_capacity(bins_per_table * entry_size);
-                    let mut hashes = Vec::with_capacity(bins_per_table * 32);
                     for bin in 0..bins_per_table {
                         let entry_bytes =
                             serialize_cuckoo_bin(table, bin, mmap_slice, slots_per_bin, entry_size);
-                        if !gen_args.schema_v3 {
-                            hashes.extend_from_slice(&pir_core::merkle::sha256(&entry_bytes));
-                        }
                         bins.extend_from_slice(&entry_bytes);
                     }
-                    (bins, hashes)
+                    bins
                 })
                 .collect();
-            for (bins, hashes) in &serialized {
+            for bins in &serialized {
                 bins_w.write_all(bins).unwrap();
-                if let Some(w) = hashes_w.as_mut() {
-                    w.write_all(hashes).unwrap();
-                }
             }
         }
         bins_w.flush().unwrap();
-        if let Some(mut w) = hashes_w {
-            w.flush().unwrap();
-        }
     }
     let total_bins = K * bins_per_table;
     println!(
@@ -811,13 +685,11 @@ fn main() {
     {
         let meta_out = File::create(meta_file).expect("create meta file");
         let mut w = BufWriter::new(meta_out);
-        // Phase C2 v2: legacy magic XOR'd with snapshot/delta marker when
-        // a chain anchor is loaded, anchor bytes appended after the
-        // 44-byte legacy header section. Byte-identical to legacy when
-        // no --anchor.
+        // The magic XOR'd with the DB V3 snapshot/delta marker, a 44-byte
+        // section of parameters, then the anchor bytes.
         const ONION_INDEX_META_MAGIC: u64 = 0xBA7C_0010_0000_0002;
         let anchor = index_anchor();
-        let magic = onion_index_meta_magic_with_anchor(ONION_INDEX_META_MAGIC, anchor);
+        let magic = onion_schema::anchored_magic(ONION_INDEX_META_MAGIC, anchor);
         w.write_all(&magic.to_le_bytes()).unwrap();
         w.write_all(&(K as u32).to_le_bytes()).unwrap();
         w.write_all(&(CUCKOO_NUM_HASHES as u32).to_le_bytes())
@@ -828,11 +700,9 @@ fn main() {
         w.write_all(&tag_seed().to_le_bytes()).unwrap();
         w.write_all(&(index_slot_size() as u32).to_le_bytes())
             .unwrap();
-        if let Some(a) = anchor {
-            match a {
-                HeaderAnchor::Snapshot(c) => w.write_all(&c.to_bytes()).unwrap(),
-                HeaderAnchor::Delta(d) => w.write_all(&d.to_bytes()).unwrap(),
-            }
+        match anchor {
+            HeaderAnchor::Snapshot(c) => w.write_all(&c.to_bytes()).unwrap(),
+            HeaderAnchor::Delta(d) => w.write_all(&d.to_bytes()).unwrap(),
         }
         w.flush().unwrap();
     }

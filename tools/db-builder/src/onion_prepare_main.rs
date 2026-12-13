@@ -55,21 +55,16 @@ fn main() -> ExitCode {
     match onion_prepare::prepare(&db_dir, &derived_dir, verify) {
         Ok(report) => {
             println!(
-                "done in {:.1} s: {} packed entries, {} x {} INDEX bins, {} / {} sibling rows, {} bytes per bin",
+                "done in {:.1} s: {} packed entries, {} x {} INDEX bins, {} bytes per bin",
                 started.elapsed().as_secs_f64(),
                 report.packed_entries,
                 report.index_groups,
                 report.index_bins_per_group,
-                report.sibling_rows_index,
-                report.sibling_rows_data,
                 report.entry_size,
             );
             println!(
                 "derived tables: {} bytes",
-                report.shared_ntt_bytes
-                    + report.index_all_bytes
-                    + report.sib_index_bytes
-                    + report.sib_data_bytes
+                report.shared_ntt_bytes + report.index_all_bytes
             );
             ExitCode::SUCCESS
         }

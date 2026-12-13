@@ -106,16 +106,10 @@ fn db_v3_bins_carry_paths_to_the_published_tree_tops() {
 
     run(
         env!("CARGO_BIN_EXE_gen_1_onion"),
-        &["--data-dir", d, "--schema-v3", "--partitions", "3"],
+        &["--data-dir", d, "--partitions", "3"],
     );
-    run(
-        env!("CARGO_BIN_EXE_gen_2_onion"),
-        &["--data-dir", d, "--schema-v3"],
-    );
-    run(
-        env!("CARGO_BIN_EXE_gen_3_onion"),
-        &["--data-dir", d, "--schema-v3"],
-    );
+    run(env!("CARGO_BIN_EXE_gen_2_onion"), &["--data-dir", d]);
+    run(env!("CARGO_BIN_EXE_gen_3_onion"), &["--data-dir", d]);
     // Before the Merkle stage the path bytes of every bin are zero.
     let entry_size = onionpir::params_info(0).entry_size as usize;
     let payload = payload_bytes(entry_size).unwrap();
@@ -127,17 +121,17 @@ fn db_v3_bins_carry_paths_to_the_published_tree_tops() {
     let packed_before = read(&dir, "onion_packed_entries.bin");
     run(
         env!("CARGO_BIN_EXE_gen_4_build_merkle_onion"),
-        &["--data-dir", d, "--schema-v3"],
+        &["--data-dir", d],
     );
 
-    // No DB V2 Merkle artifacts.
+    // No bin-hash files and no sibling rows: the paths are in the bins.
     for name in [
         "onion_index_bin_hashes.bin",
         "onion_data_bin_hashes.bin",
         "merkle_onion_sib_rows_index.bin",
         "merkle_onion_sib_rows_data.bin",
     ] {
-        assert!(!dir.join(name).exists(), "{name} is a DB V2 artifact");
+        assert!(!dir.join(name).exists(), "{name} was written");
     }
 
     let meta = read(&dir, "onion_index_meta.bin");
@@ -209,7 +203,7 @@ fn db_v3_bins_carry_paths_to_the_published_tree_tops() {
     // The stage is a function of the payloads: a second run changes nothing.
     run(
         env!("CARGO_BIN_EXE_gen_4_build_merkle_onion"),
-        &["--data-dir", d, "--schema-v3"],
+        &["--data-dir", d],
     );
     assert_eq!(read(&dir, "onion_packed_entries.bin"), packed);
     assert_eq!(read(&dir, "onion_index_bins.bin"), index_bins);

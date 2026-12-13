@@ -3,10 +3,9 @@
 //! keys of one PBC group with the same tag could therefore be served each
 //! other's UTXOs, and a key whose tag is zero reads as an empty slot.
 //!
-//! A DB V3 tag is a keyed hash under a seed derived from the anchor block,
-//! so the build refuses such a group: at another anchor height the tags are
-//! different. DB V2 tags do not depend on the seed (the same two keys share a
-//! tag in every build), so a DB V2 build only reports the pair.
+//! A tag is a keyed hash under a seed derived from the anchor block, so the
+//! build refuses such a group: at another anchor height the tags are
+//! different.
 
 /// What is wrong with the tags of one PBC group, if anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,8 +28,8 @@ pub fn tag_defect(tags: &mut [u64]) -> Option<TagDefect> {
 }
 
 /// Check the tags of the script keys of PBC group `group` of `table`.
-/// Panics for a DB V3 table; warns for a DB V2 one.
-pub fn check_group_tags(table: &str, group: usize, tags: &mut [u64], schema_v3: bool) {
+/// Panics if two keys share a tag or a key has the tag 0.
+pub fn check_group_tags(table: &str, group: usize, tags: &mut [u64]) {
     let Some(defect) = tag_defect(tags) else {
         return;
     };
@@ -40,15 +39,9 @@ pub fn check_group_tags(table: &str, group: usize, tags: &mut [u64], schema_v3: 
         }
         TagDefect::Zero => "a script key has the fingerprint tag 0 (an empty slot)".to_string(),
     };
-    if schema_v3 {
-        panic!(
-            "[{table}] PBC group {group}: {what}; a client could not tell their slots apart. \
-             DB V3 tags depend on the anchor block: build at another height."
-        );
-    }
-    eprintln!(
-        "WARNING [{table}] PBC group {group}: {what}; a client cannot tell their slots apart \
-         (DB V2 tags do not depend on the seed)."
+    panic!(
+        "[{table}] PBC group {group}: {what}; a client could not tell their slots apart. \
+         DB V3 tags depend on the anchor block: build at another height."
     );
 }
 
