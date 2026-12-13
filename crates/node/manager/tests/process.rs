@@ -55,3 +55,51 @@ async fn fake_sidecar_reports_listening_and_stops_cleanly() {
     assert_eq!(stopped.status, ProcessStatus::Stopped);
     assert!(stopped.pid.is_none());
 }
+
+#[tokio::test]
+async fn stop_clears_a_failure_back_to_stopped() {
+    let temporary = tempfile::tempdir().unwrap();
+    let script = temporary.path().join("failing server.sh");
+    std::fs::write(&script, "#!/bin/sh\necho 'cannot serve' >&2\nexit 3\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let catalog = temporary.path().join("databases.toml");
+    std::fs::write(&catalog, "").unwrap();
+    let mut settings = ServiceSettings::new("node", 8091);
+    settings.server_binary = Some(script);
+    settings.active_catalog = Some(catalog);
+
+    let manager = Arc::new(ProcessManager::new(
+        Arc::new(NoEvents),
+        Vec::new(),
+        &settings,
+    ));
+    manager.start(settings.clone()).await.unwrap();
+    let failed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = manager.snapshot().await.unwrap();
+            if snapshot.status == ProcessStatus::Failed {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(failed.exit_code, Some(3));
+    assert!(failed.last_error.is_some());
+    assert!(failed.pid.is_none());
+
+    let stopped = manager.stop().await.unwrap();
+    assert_eq!(stopped.status, ProcessStatus::Stopped);
+    assert_eq!(stopped.exit_code, None);
+    assert_eq!(stopped.last_error, None);
+    assert_eq!(
+        manager.snapshot().await.unwrap().status,
+        ProcessStatus::Stopped
+    );
+
+    // Stopping what is stopped changes nothing.
+    let again = manager.stop().await.unwrap();
+    assert_eq!(again.status, ProcessStatus::Stopped);
+    assert_eq!((again.exit_code, again.last_error), (None, None));
+}

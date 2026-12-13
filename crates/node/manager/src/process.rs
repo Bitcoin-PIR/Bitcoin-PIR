@@ -169,11 +169,17 @@ impl ProcessManager {
         inner.snapshot.status = ProcessStatus::Stopping;
         let snapshot = inner.snapshot.clone();
         self.emit_status(&snapshot);
-        if let Some(mut child) = inner.child.take() {
-            let _ = child.kill().await;
-            let status = child.wait().await.map_err(|error| error.to_string())?;
-            inner.snapshot.exit_code = status.code();
+        match inner.child.take() {
+            Some(mut child) => {
+                let _ = child.kill().await;
+                let status = child.wait().await.map_err(|error| error.to_string())?;
+                inner.snapshot.exit_code = status.code();
+            }
+            // Nothing runs. After a failure this is the reset: the exit code
+            // and the error of the run that failed go with it.
+            None => inner.snapshot.exit_code = None,
         }
+        inner.snapshot.last_error = None;
         inner.snapshot.status = ProcessStatus::Stopped;
         inner.snapshot.pid = None;
         let snapshot = inner.snapshot.clone();

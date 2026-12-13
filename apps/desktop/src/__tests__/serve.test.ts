@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DatabaseConfig } from "../ipc";
-import { makeDatabaseDraft, moveDatabase, selectedDatabases } from "../pages/serve";
+import { disabledControls, makeDatabaseDraft, moveDatabase, selectedDatabases } from "../pages/serve";
 
 function database(name: string, height = 100): DatabaseConfig {
   return {
@@ -13,6 +13,21 @@ function database(name: string, height = 100): DatabaseConfig {
     height,
   };
 }
+
+describe("Start, Stop and Restart", () => {
+  it("offers Stop after a failure, to clear it, and not when nothing is to stop", () => {
+    expect(disabledControls("failed", true)).toEqual({ start: false, stop: false, restart: false });
+    expect(disabledControls("stopped", true)).toEqual({ start: false, stop: true, restart: false });
+    expect(disabledControls("running", true)).toEqual({ start: true, stop: false, restart: false });
+    expect(disabledControls("starting", true)).toEqual({ start: true, stop: false, restart: true });
+    expect(disabledControls("stopping", true)).toEqual({ start: true, stop: true, restart: true });
+  });
+
+  it("offers neither Start nor Restart without a catalog", () => {
+    expect(disabledControls("failed", false)).toEqual({ start: true, stop: false, restart: true });
+    expect(disabledControls("stopped", false)).toEqual({ start: true, stop: true, restart: true });
+  });
+});
 
 describe("database catalog editing", () => {
   it("keeps active databases first and preserves their order", () => {
