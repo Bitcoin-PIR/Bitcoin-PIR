@@ -171,15 +171,15 @@ export function pinAcceptsBinary(
  */
 export const PIR2_TIER3_PIN: ServerAttestPin = {
   // MEASUREMENT is the offline sev-snp-measure prediction for this UKI +
-  // pinned OVMF on 4 Milan vCPUs. The runtime binary is `oram_server` of r18,
-  // built on pir1 from main 38fe1091 (`--locked --release`, strip
+  // pinned OVMF on 4 Milan vCPUs. The runtime binary is `oram_server` of r19,
+  // built on pir1 from main 35f562c1 (`--locked --release`, strip
   // --strip-debug, rustc 1.94.1); the measured startup reconstructs db0 from
   // the DB V3 inputs of the native 976083 build (32-byte script keys).
-  // UKI tier3-20261213T072019Z-21a8aa69e4b9.efi.
+  // UKI tier3-20261213T125018Z-1f2c7dce862e.efi.
   measurementHex:
-    'e0bc163520788affc609170915f02d679d0aa815111bf448156962b2b79f76ceb272b1076950e513f24cf6655c839807',
+    '756efce9afe4aa64014ba2389ee9f0f4efe2bf8a3635826506752c0fbd259ce3a30190a5cd79c03ff62564c903ba8d5b',
   binarySha256Hex:
-    '0514788ba9fa05aefaca606445fc47097bd469f44968313f104b026e519e8230',
+    'a6474d7b1334ec506da99558ac1cd9c756877d4c6d173fe7328d42298485717f',
   requireHybridChannel: true,
   description: 'weikeng2.bitcoinpir.org (VPSBG server 26939, AMD Milan SEV-SNP, base 976083 DB V3: Direct ORAM only, best-effort free)',
 };
@@ -216,14 +216,17 @@ export const PIR2_MACBOOK_PIN: ServerAttestPin = {
  */
 export const PIR1_PIN: ServerAttestPin = {
   // No measurementHex — Hetzner has no SEV.
-  // unified_server of r16 from the pir1 Flow D build of a963fbb5 (OnionPIR D2
+  // unified_server of r19 from the pir1 Flow D build of 35f562c1 (OnionPIR D2
   // N=4096 7680-byte bins, Intel HEXL 1.2.6 statically linked, host-derived NTT
-  // tables, DB V3 with the 8-byte keyed tag, PIR1_2026_12 gas calibration),
-  // `--locked --release` + strip --strip-debug, rustc 1.94.1.
+  // tables, DB V3 only, PIR1_2026_12 gas calibration),
+  // `--locked --release` + strip --strip-debug, rustc 1.94.1. The transition
+  // build is the one pir1 runs until its switch (r16, a963fbb5).
   binarySha256Hex:
+    'dc110924e489ccc26f7768808d762b01bd0543a7780c45fc072d1b145e3cd5c9',
+  transitionBinarySha256Hex:
     'd628ac6bf00e38c2b8a4bbc45dc938ecffcdb8cf513fc19f29c993410e12c123',
   requireHybridChannel: true,
-  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server a963fbb5 + Intel HEXL 1.2.6: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
+  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server 35f562c1 + Intel HEXL 1.2.6: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
 };
 
 /**
