@@ -13,6 +13,25 @@ impl Events for NoEvents {
     fn log(&self, _: &LogLine) {}
 }
 
+/// Start `settings`, retrying while Linux reports the script as busy: a
+/// test thread that forks while another one still holds a freshly written
+/// script open for writing gives the child that descriptor, and exec of
+/// the script fails with ETXTBSY until the child has exec'd itself.
+async fn start_retrying(
+    manager: &Arc<ProcessManager>,
+    settings: ServiceSettings,
+) -> Result<ProcessSnapshot, String> {
+    for _ in 0..100 {
+        match manager.start(settings.clone()).await {
+            Err(error) if error.contains("Text file busy") => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            result => return result,
+        }
+    }
+    manager.start(settings).await
+}
+
 #[tokio::test]
 async fn fake_sidecar_reports_listening_and_stops_cleanly() {
     let temporary = tempfile::tempdir().unwrap();
@@ -34,7 +53,7 @@ async fn fake_sidecar_reports_listening_and_stops_cleanly() {
         Vec::new(),
         &settings,
     ));
-    let started = manager.start(settings).await.unwrap();
+    let started = start_retrying(&manager, settings).await.unwrap();
     assert_eq!(started.status, ProcessStatus::Starting);
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -73,7 +92,7 @@ async fn stop_clears_a_failure_back_to_stopped() {
         Vec::new(),
         &settings,
     ));
-    manager.start(settings.clone()).await.unwrap();
+    start_retrying(&manager, settings.clone()).await.unwrap();
     let failed = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let snapshot = manager.snapshot().await.unwrap();
@@ -156,7 +175,7 @@ async fn a_failure_quotes_the_last_stderr_line() {
             Vec::new(),
             &settings,
         ));
-        manager.start(settings).await.unwrap();
+        start_retrying(&manager, settings).await.unwrap();
         // The exit and the last stderr lines can be seen in either order.
         let failed = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
