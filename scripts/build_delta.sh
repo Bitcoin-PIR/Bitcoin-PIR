@@ -33,6 +33,13 @@
 #   /Volumes/Bitcoin/data/deltas/940611_944000/merkle_bucket_roots.bin
 #   /Volumes/Bitcoin/data/deltas/940611_944000/merkle_bucket_root.bin
 #
+# The database is DB V3 (32-byte SHA-256 script keys). DB_SCHEMA may be unset
+# or 3; any other value stops the script.
+#
+# The cuckoo tables derive their seeds from the delta anchor
+# /Volumes/Bitcoin/data/intermediate/delta_anchor_<A>_<B>.bin (written by
+# `delta_gen_0 ... --to-block-hash <hash of block B>`), which must exist.
+#
 # Optional ORAM direct-input preservation:
 #   KEEP_ORAM_DIRECT_INPUTS=1 copies delta_index/chunks into
 #   /Volumes/Bitcoin/data/oram-inputs/deltas/<A>_<B>/ using the canonical
@@ -75,16 +82,22 @@ CHUNK_CUCKOO_OUT="$DELTA_OUT_DIR/chunk_pir_cuckoo.bin"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# DB_SCHEMA=3 builds DB V3 (32-byte SHA-256 script keys). Every stage that
-# depends on the key width takes --schema-v3 from this one switch, and each
-# stage checks the schema marker of its input, so the pipeline cannot mix
-# schemas.
-DB_SCHEMA="${DB_SCHEMA:-2}"
-case "$DB_SCHEMA" in
-    2) SCHEMA_FLAG=() ;;
-    3) SCHEMA_FLAG=(--schema-v3) ;;
-    *) echo "ERROR: DB_SCHEMA must be 2 or 3, got: $DB_SCHEMA" >&2; exit 1 ;;
-esac
+# The stages build DB V3 and nothing else, and each checks the schema marker
+# of its input. A caller that asks for another schema is stopped here.
+if [[ "${DB_SCHEMA:-3}" != 3 ]]; then
+    echo "ERROR: DB_SCHEMA=$DB_SCHEMA is not supported: this pipeline builds DB V3 only (unset DB_SCHEMA, or set it to 3)" >&2
+    exit 1
+fi
+
+# The cuckoo builders derive their seeds from the delta anchor and do not run
+# without it. Nothing in this script writes it, so a missing anchor stops the
+# build here and not after the delta has been computed.
+DELTA_ANCHOR="$INTERMEDIATE_DIR/delta_anchor_${START_HEIGHT}_${END_HEIGHT}.bin"
+if [[ ! -f "$DELTA_ANCHOR" ]]; then
+    echo "ERROR: delta anchor not found: $DELTA_ANCHOR" >&2
+    echo "Write it with: delta_gen_0 <snapshot> <bitcoin_datadir> $START_HEIGHT $END_HEIGHT --to-block-hash <hash of block $END_HEIGHT>" >&2
+    exit 1
+fi
 
 cd "$PROJECT_DIR"
 
@@ -97,7 +110,7 @@ echo "========================================"
 echo "Snapshot:    $SNAPSHOT"
 echo "Bitcoin dir: $BITCOIN_DIR"
 echo "Range:       $START_HEIGHT -> $END_HEIGHT"
-echo "DB schema:   V$DB_SCHEMA"
+echo "DB schema:   V3"
 echo "Output dir:  $DELTA_OUT_DIR"
 echo ""
 
@@ -113,21 +126,18 @@ echo ""
 
 # ── Step 1: compute the grouped delta ───────────────────────────────────────
 echo "[1/5] delta_gen_0 — computing grouped delta..."
-./target/release/delta_gen_0 "$SNAPSHOT" "$BITCOIN_DIR" "$START_HEIGHT" "$END_HEIGHT" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
+./target/release/delta_gen_0 "$SNAPSHOT" "$BITCOIN_DIR" "$START_HEIGHT" "$END_HEIGHT"
 echo ""
 
 # ── Step 2: pack into chunks + index ────────────────────────────────────────
 echo "[2/5] delta_gen_1 — packing into chunks + index..."
-./target/release/delta_gen_1 "$START_HEIGHT" "$END_HEIGHT" ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
+./target/release/delta_gen_1 "$START_HEIGHT" "$END_HEIGHT"
 if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
     echo "[2/5] Preserving direct ORAM inputs..."
     mkdir -p "$ORAM_DIRECT_INPUT_DIR"
     cp -f "$DELTA_INDEX_FILE" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin"
     cp -f "$DELTA_CHUNKS_FILE" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_nodust.bin"
-    rm -f "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin.schema"
-    if [[ -f "$DELTA_INDEX_FILE.schema" ]]; then
-        cp -f "$DELTA_INDEX_FILE.schema" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin.schema"
-    fi
+    cp -f "$DELTA_INDEX_FILE.schema" "$ORAM_DIRECT_INPUT_DIR/utxo_chunks_index_nodust.bin.schema"
     (
         cd "$ORAM_DIRECT_INPUT_DIR"
         sha256sum utxo_chunks_index_nodust.bin utxo_chunks_nodust.bin > direct-inputs.sha256
@@ -136,23 +146,14 @@ if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
 fi
 echo ""
 
-# If delta_anchor_<A>_<B>.bin exists (delta_gen_0 was run with
-# --to-block-hash), feed it to the cuckoo builder for chain-derived seeds.
-# Otherwise legacy hardcoded seeds are used (with a warning from the binary).
-DELTA_ANCHOR="/Volumes/Bitcoin/data/intermediate/delta_anchor_${START_HEIGHT}_${END_HEIGHT}.bin"
-ANCHOR_FLAG=()
-if [[ -f "$DELTA_ANCHOR" ]]; then
-    ANCHOR_FLAG=(--anchor "$DELTA_ANCHOR")
-fi
-
 # ── Step 3: build INDEX cuckoo for the delta ────────────────────────────────
 echo "[3/5] build_cuckoo_generic index — building delta INDEX cuckoo..."
-./target/release/build_cuckoo_generic index "$DELTA_INDEX_FILE" "$INDEX_CUCKOO_OUT" ${ANCHOR_FLAG[@]+"${ANCHOR_FLAG[@]}"} ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
+./target/release/build_cuckoo_generic index "$DELTA_INDEX_FILE" "$INDEX_CUCKOO_OUT" --anchor "$DELTA_ANCHOR"
 echo ""
 
 # ── Step 4: build CHUNK cuckoo for the delta ────────────────────────────────
 echo "[4/5] build_cuckoo_generic chunk — building delta CHUNK cuckoo..."
-./target/release/build_cuckoo_generic chunk "$DELTA_CHUNKS_FILE" "$DELTA_INDEX_FILE" "$CHUNK_CUCKOO_OUT" ${ANCHOR_FLAG[@]+"${ANCHOR_FLAG[@]}"} ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
+./target/release/build_cuckoo_generic chunk "$DELTA_CHUNKS_FILE" "$DELTA_INDEX_FILE" "$CHUNK_CUCKOO_OUT" --anchor "$DELTA_ANCHOR"
 echo ""
 
 # ── Step 5: build per-bucket bin Merkle for the delta dir ───────────────────
@@ -160,6 +161,8 @@ echo "[5/5] gen_4_build_merkle_bucket — building per-bucket bin Merkle..."
 ./target/release/gen_4_build_merkle_bucket --data-dir "$DELTA_OUT_DIR"
 echo ""
 
+# An empty array is expanded as ${a[@]+"${a[@]}"}: under `set -u`, bash 3.2
+# (macOS) rejects a plain "${a[@]}" of an empty array as unbound.
 manifest_direct_args=()
 if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
     manifest_direct_args=(
@@ -169,7 +172,6 @@ if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
         --direct-index-hash-fns "$DIRECT_ORAM_INDEX_HASH_FNS"
         --direct-index-load-factor-ppb "$DIRECT_ORAM_INDEX_LOAD_FACTOR_PPB"
         --direct-index-seed "$DIRECT_ORAM_INDEX_SEED"
-        ${SCHEMA_FLAG[@]+"${SCHEMA_FLAG[@]}"}
     )
 fi
 "$SCRIPT_DIR/build_db_manifest.sh" "$DELTA_OUT_DIR" ${manifest_direct_args[@]+"${manifest_direct_args[@]}"}

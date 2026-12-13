@@ -5,9 +5,10 @@
 # that records the environment it is given, and a stub builder binary that
 # reports a BuildEvidence version.
 #
-# A mode must hand the pipeline the schema it names, and a run publishes
+# The one mode must hand the pipeline DB_SCHEMA=3, and a run publishes
 # `latest` only when the verified evidence is of that schema's version: a
-# builder that does not know DB_SCHEMA builds DB V2 whatever it is asked.
+# builder that does not know DB_SCHEMA does not build DB V3, whatever it is
+# asked. Any other mode stops before the pipeline, naming the mode it wants.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,9 +17,10 @@ failures=0
 
 # run_case <MODE> <evidence version the stub builder reports>
 #          <expected exit code> <expected DB_SCHEMA given to the pipeline, or ->
+#          [<text the runner's output must contain>]
 run_case() {
-    local mode=$1 reported=$2 want_rc=$3 want_schema=$4
-    local root rc=0 out got_schema=- latest=no status=
+    local mode=$1 reported=$2 want_rc=$3 want_schema=$4 want_text=${5:-}
+    local root rc=0 out got_schema=- latest=no said=yes status=
     root=$(mktemp -d "${TMPDIR:-/tmp}/tier3-runner.XXXXXX")
     root=$(cd "$root" && pwd -P)
     mkdir -p "$root/etc" "$root/data/attested-builder" "$root/bin" "$root/lib"
@@ -62,6 +64,7 @@ PIPELINE
     fi
     [[ -L "$root/data/runs/latest" ]] && latest=yes
     status=$(grep -h -E '^direct_oram_eligible=(yes|no)$' "$root"/data/runs/*.status 2>/dev/null | tail -1 || true)
+    [[ -z "$want_text" ]] || grep -q -F -- "$want_text" "$root/out.log" || said=no
 
     local want_latest=no want_status=
     if [[ "$want_rc" == 0 ]]; then
@@ -71,26 +74,31 @@ PIPELINE
         want_status=direct_oram_eligible=no
     fi
     if [[ "$rc" == "$want_rc" && "$got_schema" == "$want_schema" && "$latest" == "$want_latest" &&
-          "$status" == "$want_status" ]]; then
+          "$status" == "$want_status" && "$said" == yes ]]; then
         printf 'ok    %-32s builder reports v%s: exit %s, pipeline schema %s, latest %s\n' \
             "$mode" "$reported" "$rc" "$got_schema" "$latest"
     else
         printf 'FAIL  %-32s builder reports v%s: exit %s (want %s), pipeline schema %s (want %s), latest %s (want %s), %s\n' \
             "$mode" "$reported" "$rc" "$want_rc" "$got_schema" "$want_schema" "$latest" "$want_latest" "${status:-no eligibility line}"
+        [[ "$said" == yes ]] || printf '      the output lacks: %s\n' "$want_text"
         sed 's/^/      /' "$root/out.log" | tail -5
         failures=$((failures + 1))
     fi
     rm -rf "$root"
 }
 
-run_case native-full-build-v2-snapshot 2 0 2
 run_case native-full-build-v3-snapshot 3 0 3
 # The evidence is not of the schema the mode builds: nothing is published.
-run_case native-full-build-v3-snapshot 2 1 3
-run_case native-full-build-v2-snapshot 3 1 2
-# Modes the runner does not have stop before the pipeline.
-run_case native-full-build-v3-delta 3 1 -
-run_case native-full-build-v4-snapshot 3 1 -
+run_case native-full-build-v3-snapshot 2 1 3 'did not emit predecessor-free full-build-v3 evidence'
+# Modes the runner does not have stop before the pipeline, whatever the
+# builder would report.
+only_mode='MODE must be native-full-build-v3-snapshot, got: '
+run_case native-full-build-v2-snapshot 2 1 - "${only_mode}native-full-build-v2-snapshot"
+run_case native-full-build-v2-delta 2 1 - "${only_mode}native-full-build-v2-delta"
+run_case reattest-existing-v2 2 1 - "${only_mode}reattest-existing-v2"
+run_case native-full-build-v3-delta 3 1 - "${only_mode}native-full-build-v3-delta"
+run_case native-full-build-v4-snapshot 3 1 - "${only_mode}native-full-build-v4-snapshot"
+run_case '' 3 1 - "${only_mode}(unset)"
 
 [[ "$failures" == 0 ]] || { echo "$failures case(s) failed" >&2; exit 1; }
 echo "tier3 builder runner modes: all cases passed"

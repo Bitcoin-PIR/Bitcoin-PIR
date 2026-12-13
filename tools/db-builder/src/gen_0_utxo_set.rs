@@ -1,27 +1,23 @@
-//! Generate flat UTXO set with HASH160 script hashes and full TXIDs
+//! Generate the flat UTXO set with SHA-256 script keys and full TXIDs
 //!
 //! This tool reads a Bitcoin Core UTXO snapshot (`bitcoin-cli dumptxoutset`)
-//! and produces a flat binary file with 64-byte entries suitable for
+//! and produces a flat binary file with 80-byte entries suitable for
 //! downstream PIR database construction.
 //!
-//! Unlike gen_4_utxo_remapped, this step does NOT require MPHF or
-//! txid_locations — it stores the full 32-byte TXID directly and uses
-//! HASH160 (RIPEMD160(SHA256(scriptPubKey))) instead of bare RIPEMD160.
-//!
-//! Output format per UTXO (68 bytes):
-//!   [0..20)   HASH160 of scriptPubKey (20 bytes) — RIPEMD160(SHA256(script))
-//!   [20..52)  Full TXID (32 bytes)
-//!   [52..56)  vout (u32 little-endian)
-//!   [56..64)  amount in satoshis (u64 little-endian)
-//!   [64..68)  block height (u32 little-endian)
+//! Output format per UTXO (80 bytes):
+//!   [0..32)   SHA-256 of scriptPubKey (32 bytes)
+//!   [32..64)  Full TXID (32 bytes)
+//!   [64..68)  vout (u32 little-endian)
+//!   [68..76)  amount in satoshis (u64 little-endian)
+//!   [76..80)  block height (u32 little-endian)
 //!
 //! Usage:
-//!   gen_1_utxo_set <utxo_snapshot_file>
+//!   gen_0_extract_utxo_set <utxo_snapshot_file> [--data-dir <dir>] [--anchor-height <H>]
 //!
 //! Example:
-//!   gen_1_utxo_set /path/to/utxo.dat
+//!   gen_0_extract_utxo_set /path/to/utxo.dat --anchor-height 976083
 
-use bitcoin::hashes::{ripemd160, sha256, Hash};
+use bitcoin::hashes::{sha256, Hash};
 use pir_core::seeds::{ChainAnchor, CHAIN_ANCHOR_FILENAME};
 use std::env;
 use std::fs::File;
@@ -56,13 +52,14 @@ fn format_bytes(bytes: u64) -> String {
 /// Override with `--data-dir <D>`.
 const DEFAULT_DATA_DIR: &str = "/Volumes/Bitcoin/data/intermediate";
 
-/// V2 output entries are 68 bytes; V3 entries are 80 bytes.
+/// Bytes of one output entry.
+const ENTRY_SIZE: u64 = 80;
 
 /// Write a single UTXO entry to the output file
-/// Format: hash160 (20B) + txid (32B) + vout (4B) + amount (8B) + height (4B) = 68 bytes
+/// Format: script key (32B) + txid (32B) + vout (4B) + amount (8B) + height (4B) = 80 bytes
 fn write_utxo_entry(
     writer: &mut BufWriter<File>,
-    script_hash: &[u8],
+    script_hash: &[u8; 32],
     txid: &[u8; 32],
     vout: u32,
     amount: u64,
@@ -86,9 +83,7 @@ fn process_utxo_snapshot(
     snapshot_path: &Path,
     output_file: &Path,
     anchor_height: Option<u32>,
-    schema_v3: bool,
 ) -> Result<(), String> {
-    let entry_size = if schema_v3 { 80 } else { 68 };
     println!();
     println!("[1] Opening UTXO snapshot...");
     println!("    Snapshot path: {}", snapshot_path.display());
@@ -132,7 +127,7 @@ fn process_utxo_snapshot(
         );
     } else {
         eprintln!("    WARNING: --anchor-height not supplied — chain_anchor.bin NOT written.");
-        eprintln!("    Downstream stages will fall back to legacy hardcoded seeds.");
+        eprintln!("    The cuckoo stages derive their seeds from it and do not run without it.");
     }
 
     let total_entries = dump.utxo_set_size;
@@ -200,15 +195,8 @@ fn process_utxo_snapshot(
         let amount: u64 = txout.amount.into();
         let script = txout.script_pubkey;
 
-        // Compute HASH160 = RIPEMD160(SHA256(scriptPubKey))
-        let sha256_hash = sha256::Hash::hash(script.as_bytes());
-        let script_hash_array = if schema_v3 {
-            sha256_hash.to_byte_array().to_vec()
-        } else {
-            ripemd160::Hash::hash(&sha256_hash.to_byte_array())
-                .to_byte_array()
-                .to_vec()
-        };
+        // The script key: SHA256(scriptPubKey)
+        let script_hash_array = sha256::Hash::hash(script.as_bytes()).to_byte_array();
 
         let height = txout.height;
         if height > max_height {
@@ -270,9 +258,9 @@ fn process_utxo_snapshot(
         println!("Output file size: {} ({})", format_bytes(size), size);
         println!(
             "Entry count from file size: {} ({}B x {})",
-            size / entry_size,
-            entry_size,
-            size / entry_size
+            size / ENTRY_SIZE,
+            ENTRY_SIZE,
+            size / ENTRY_SIZE
         );
     }
 
@@ -285,7 +273,6 @@ fn main() {
     let mut snapshot: Option<&str> = None;
     let mut data_dir: &str = DEFAULT_DATA_DIR;
     let mut anchor_height: Option<u32> = None;
-    let mut schema_v3 = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -309,7 +296,6 @@ fn main() {
                     std::process::exit(2);
                 }));
             }
-            "--schema-v3" => schema_v3 = true,
             "-h" | "--help" => {
                 println!(
                     "Usage: {} <utxo_snapshot_file> [--data-dir <dir>] [--anchor-height <H>]",
@@ -347,16 +333,16 @@ fn main() {
     let snapshot_path = Path::new(snapshot);
     let output_file = Path::new(data_dir).join("utxo_set.bin");
 
-    println!("=== Generate UTXO Set (64-byte entries with HASH160 + full TXID) ===");
+    println!("=== Generate UTXO Set (80-byte entries with SHA-256 script key + full TXID) ===");
     println!("Snapshot: {}", snapshot_path.display());
     println!("Output:   {}", output_file.display());
     println!();
 
-    if let Err(e) = process_utxo_snapshot(snapshot_path, &output_file, anchor_height, schema_v3) {
+    if let Err(e) = process_utxo_snapshot(snapshot_path, &output_file, anchor_height) {
         eprintln!("Error: {}", e);
         std::process::exit(1);
     }
-    build::schema_marker::record_or_exit(&output_file, schema_v3);
+    build::schema_marker::record_or_exit(&output_file);
 
     println!();
     println!("Done.");

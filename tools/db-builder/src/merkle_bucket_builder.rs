@@ -41,24 +41,21 @@ pub fn build_bucket_merkle(data_dir: &str) {
     println!("Arity: {}", ARITY);
     println!();
 
-    // Load INDEX cuckoo table. Accept legacy + chain-anchored magic. The
-    // header magic selects the DB schema; the bins of both are 52 B (4 × 13).
+    // Load INDEX cuckoo table. Only a DB V3 table is accepted; its bins are
+    // 52 B (4 × 13).
     let index_path = Path::new(data_dir).join("batch_pir_cuckoo.bin");
     let index_mmap = mmap_file(&index_path);
     let index_header = pir_core::cuckoo::read_cuckoo_header_with_anchor(&index_mmap, &INDEX_PARAMS)
         .expect("INDEX cuckoo header parse");
-    let index_params = if index_header.schema_version == 3 {
-        INDEX_PARAMS_V3
-    } else {
-        INDEX_PARAMS
-    };
+    assert_schema_v3(&index_path, &index_header);
+    let index_params = INDEX_PARAMS_V3;
     assert_table_len(&index_path, &index_mmap, &index_header, &index_params);
     let index_bins = index_header.bins_per_table;
-    // Anchor-aware offset to the per-group tables (legacy header + anchor
-    // length). Building leaves at the legacy params.header_size on a v2
-    // (chain-anchored) cuckoo file hashes misaligned bins, so the roots
-    // disagree with the anchor-correct served bins and client Merkle
-    // verification fails. Mirrors MappedSubTable::data_offset.
+    // Offset to the per-group tables: the fixed header section and the
+    // chain anchor after it. Leaves hashed from `params.header_size` would
+    // be misaligned bins, so the roots would disagree with the served bins
+    // and client Merkle verification would fail. Mirrors
+    // MappedSubTable::data_offset.
     let index_data_offset = index_header.header_size;
     let index_bin_size = index_params.bin_size();
     println!(
@@ -71,10 +68,7 @@ pub fn build_bucket_merkle(data_dir: &str) {
     let chunk_mmap = mmap_file(&chunk_path);
     let chunk_header = pir_core::cuckoo::read_cuckoo_header_with_anchor(&chunk_mmap, &CHUNK_PARAMS)
         .expect("CHUNK cuckoo header parse");
-    assert_eq!(
-        index_header.schema_version, chunk_header.schema_version,
-        "INDEX and CHUNK cuckoo tables are from different DB schemas"
-    );
+    assert_schema_v3(&chunk_path, &chunk_header);
     assert_table_len(&chunk_path, &chunk_mmap, &chunk_header, &CHUNK_PARAMS);
     let chunk_bins = chunk_header.bins_per_table;
     let chunk_data_offset = chunk_header.header_size;
@@ -473,13 +467,19 @@ fn write_one_tree_top(w: &mut impl Write, tree: &PerGroupTree, cache_from_level:
 
 // ─── Utility ──────────────────────────────────────────────────────────────
 
-/// Refuse a chain-anchored table whose size disagrees with its header and
-/// the schema's bin width, instead of hashing misaligned bins. Mirrors
-/// `MappedSubTable::load`.
+/// Refuse a table whose header does not carry a DB V3 magic.
+fn assert_schema_v3(path: &Path, header: &CuckooHeader) {
+    assert_eq!(
+        header.schema_version,
+        3,
+        "cuckoo table {} is not a DB V3 table (its header magic is of another schema)",
+        path.display(),
+    );
+}
+
+/// Refuse a table whose size disagrees with its header and the bin width,
+/// instead of hashing misaligned bins. Mirrors `MappedSubTable::load`.
 fn assert_table_len(path: &Path, mmap: &[u8], header: &CuckooHeader, params: &TableParams) {
-    if header.anchor.is_none() {
-        return;
-    }
     let expected = header.header_size + params.k * params.table_byte_size(header.bins_per_table);
     assert_eq!(
         mmap.len(),

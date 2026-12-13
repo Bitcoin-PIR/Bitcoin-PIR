@@ -7,7 +7,7 @@
 //! Output format (`delta_grouped_<A>_<B>.bin`):
 //!   [4B num_scripthashes LE]
 //!   Per scripthash:
-//!     [20B scripthash]
+//!     [32B scripthash: SHA-256 of the scriptPubKey]
 //!     [varint num_spent]
 //!       per spent: [32B txid][varint vout]
 //!     [varint num_new]
@@ -16,7 +16,7 @@
 //! Usage:
 //!   delta_gen_0 <dumptxoutset_file> <bitcoin_datadir> <start_height> <end_height>
 
-use bitcoin::hashes::{ripemd160, sha256, Hash};
+use bitcoin::hashes::{sha256, Hash};
 use brk_reader::Reader;
 use brk_rpc::{Auth, Client};
 use build::delta_grouped::{write_grouped_delta, NewUtxo, ScriptDelta, SpentRef};
@@ -42,15 +42,9 @@ fn format_duration(secs: f64) -> String {
     }
 }
 
-fn delta_script_hash(script: &[u8], schema_v3: bool) -> Vec<u8> {
-    let sha256_hash = sha256::Hash::hash(script);
-    if schema_v3 {
-        sha256_hash.to_byte_array().to_vec()
-    } else {
-        ripemd160::Hash::hash(&sha256_hash.to_byte_array())
-            .to_byte_array()
-            .to_vec()
-    }
+/// The script key: SHA-256 of the scriptPubKey.
+fn delta_script_hash(script: &[u8]) -> Vec<u8> {
+    sha256::Hash::hash(script).to_byte_array().to_vec()
 }
 
 /// Parse a 32-byte hex string into a block hash (32 bytes, network byte order).
@@ -73,11 +67,9 @@ fn main() {
     // chain-derived delta anchor.
     let mut positional: Vec<&str> = Vec::new();
     let mut to_block_hash_hex: Option<String> = None;
-    let mut schema_v3 = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--schema-v3" => schema_v3 = true,
             "--to-block-hash" => {
                 i += 1;
                 if i >= args.len() {
@@ -85,6 +77,10 @@ fn main() {
                     std::process::exit(2);
                 }
                 to_block_hash_hex = Some(args[i].clone());
+            }
+            other if other.starts_with("--") => {
+                eprintln!("error: unknown option: {}", other);
+                std::process::exit(2);
             }
             other => positional.push(other),
         }
@@ -156,7 +152,7 @@ fn main() {
         let vout = txout.out_point.vout;
         let script = txout.script_pubkey;
 
-        let script_hash = delta_script_hash(script.as_bytes(), schema_v3);
+        let script_hash = delta_script_hash(script.as_bytes());
 
         utxo_map.insert((txid_bytes, vout), script_hash);
 
@@ -183,7 +179,7 @@ fn main() {
     );
     println!(
         "    Map memory: ~{:.1} GB (estimated)",
-        (utxo_map.len() as f64 * (32.0 + 4.0 + 20.0 + 40.0)) / 1e9
+        (utxo_map.len() as f64 * (32.0 + 4.0 + 32.0 + 40.0)) / 1e9
     ); // key+value+overhead
 
     // ── Step 2: Replay blocks, compute per-scripthash delta ─────────────────
@@ -266,7 +262,7 @@ fn main() {
                 let amount = output.value.to_sat();
 
                 // Compute scripthash for the new output
-                let script_hash = delta_script_hash(output.script_pubkey.as_bytes(), schema_v3);
+                let script_hash = delta_script_hash(output.script_pubkey.as_bytes());
 
                 in_range_created.insert((txid_bytes, vout as u32), (script_hash, amount));
             }
@@ -344,7 +340,7 @@ fn main() {
     );
     println!("[3] Writing grouped delta to {} ...", output_path);
 
-    build::schema_marker::record_or_exit(&output_path, schema_v3);
+    build::schema_marker::record_or_exit(&output_path);
     let f = File::create(&output_path).expect("create delta file");
     let mut w = BufWriter::with_capacity(4 * 1024 * 1024, f);
 
@@ -364,8 +360,8 @@ fn main() {
     // ── Step 4: Write delta_anchor.bin for chain-derived seeds ──────────────
     //
     // Skipped if the operator didn't supply --to-block-hash. The
-    // downstream cuckoo builders fall back to legacy hardcoded seeds in
-    // that case (with a warning).
+    // downstream cuckoo builders derive their seeds from this anchor and do
+    // not run without it.
     if let Some(hex) = to_block_hash_hex {
         let to_hash = parse_block_hash(&hex).unwrap_or_else(|e| {
             eprintln!("error: invalid --to-block-hash: {}", e);
@@ -392,7 +388,7 @@ fn main() {
         eprintln!(
             "    WARNING: --to-block-hash not supplied — delta_anchor_<A>_<B>.bin NOT written."
         );
-        eprintln!("    Downstream cuckoo builders will fall back to legacy hardcoded seeds.");
+        eprintln!("    The cuckoo builders derive their seeds from it and do not run without it.");
     }
 
     println!();

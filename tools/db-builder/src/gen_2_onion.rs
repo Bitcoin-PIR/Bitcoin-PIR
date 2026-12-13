@@ -1,4 +1,4 @@
-//! Build the OnionPIR CHUNK tables: per-group cuckoo tables and leaf hashes.
+//! Build the OnionPIR CHUNK tables: per-group cuckoo tables.
 //!
 //! Reads packed entries from gen_1_onion and builds 6-hash cuckoo tables
 //! (bs=1) for each of 80 PBC groups. The packed entries themselves are the
@@ -7,22 +7,21 @@
 //!
 //! Output:
 //!   - onion_chunk_cuckoo.bin: per-group cuckoo tables (bin → entry_id mapping)
-//!   - onion_data_bin_hashes.bin: SHA-256 of every bin, the Merkle leaves
 //!
 //! Usage:
 //!   cargo run --release -p build --bin gen_2_onion [-- --data-dir <dir>]
 //!
 //! With no flags, reads `/Volumes/Bitcoin/data/intermediate/onion_packed_entries.bin`
-//! and writes the cuckoo table and bin-hash sidecar to
-//! `/Volumes/Bitcoin/data/`.
+//! and writes the cuckoo table to `/Volumes/Bitcoin/data/`.
 //!
 //! With `--data-dir <D>`, reads `<D>/onion_packed_entries.bin` and writes
 //! all outputs under `<D>/`. Use this for delta DB builds.
 //!
-//! `--schema-v3` builds for DB V3: the CHUNK cuckoo seed comes from the
-//! `seed/v2` domain and the header carries the V3 magic. Requires an anchor.
-//! No bin hashes are written: the DB V3 CHUNK Merkle tree is over the packed
-//! entries, and `gen_4_build_merkle_onion --schema-v3` hashes them itself.
+//! The CHUNK cuckoo seed is derived from the chain anchor (`--anchor <path>`,
+//! or `chain_anchor.bin` / `delta_anchor.bin` in the data dir) and the header
+//! carries the DB V3 magic and the anchor. No bin hashes are written: the
+//! CHUNK Merkle tree is over the packed entries, and
+//! `gen_4_build_merkle_onion` hashes them itself.
 
 use build::onion_schema;
 use memmap2::Mmap;
@@ -39,18 +38,14 @@ use std::time::Instant;
 
 const DEFAULT_PACKED_FILE: &str = "/Volumes/Bitcoin/data/intermediate/onion_packed_entries.bin";
 const DEFAULT_CUCKOO_FILE: &str = "/Volumes/Bitcoin/data/onion_chunk_cuckoo.bin";
-const DEFAULT_BIN_HASHES_FILE: &str = "/Volumes/Bitcoin/data/onion_data_bin_hashes.bin";
 
 struct ResolvedPaths {
     packed_file: String,
     cuckoo_file: String,
-    bin_hashes_file: String,
-    /// Optional chain/delta anchor file for chain-derived seeds.
+    /// Chain/delta anchor file the seeds are derived from.
     /// If `--anchor <path>` is passed, that wins; otherwise we look for
     /// `<data_dir>/chain_anchor.bin` or `<data_dir>/delta_anchor.bin`.
     anchor_file: Option<PathBuf>,
-    /// `--schema-v3`: DB V3 seed domain and header magic.
-    schema_v3: bool,
 }
 
 /// Resolve input/output paths from `--data-dir <D>` and optional `--anchor <path>`.
@@ -58,7 +53,6 @@ fn resolve_paths() -> ResolvedPaths {
     let args: Vec<String> = env::args().collect();
     let mut data_dir: Option<String> = None;
     let mut anchor_file: Option<PathBuf> = None;
-    let mut schema_v3 = false;
     let mut i = 1;
     while i < args.len() {
         if args[i] == "--data-dir" {
@@ -71,8 +65,9 @@ fn resolve_paths() -> ResolvedPaths {
                 anchor_file = Some(PathBuf::from(v));
                 i += 1;
             }
-        } else if args[i] == "--schema-v3" {
-            schema_v3 = true;
+        } else {
+            eprintln!("error: unexpected argument: {}", args[i]);
+            std::process::exit(2);
         }
         i += 1;
     }
@@ -91,32 +86,23 @@ fn resolve_paths() -> ResolvedPaths {
         Some(d) => ResolvedPaths {
             packed_file: format!("{}/onion_packed_entries.bin", d),
             cuckoo_file: format!("{}/onion_chunk_cuckoo.bin", d),
-            bin_hashes_file: format!("{}/onion_data_bin_hashes.bin", d),
             anchor_file,
-            schema_v3,
         },
         None => ResolvedPaths {
             packed_file: DEFAULT_PACKED_FILE.to_string(),
             cuckoo_file: DEFAULT_CUCKOO_FILE.to_string(),
-            bin_hashes_file: DEFAULT_BIN_HASHES_FILE.to_string(),
             anchor_file,
-            schema_v3,
         },
     }
 }
-
-/// Legacy fallback for CHUNK cuckoo master seed, used only when no
-/// anchor is supplied. Matches pre-chain-derivation builds.
-const LEGACY_CHUNK_MASTER_SEED: u64 = 0xa3f7c2d918e4b065;
 
 /// Process-wide CHUNK cuckoo master seed cell. Initialised exactly once
 /// at the top of `main` via `init_chunk_master_seed`.
 static CHUNK_MASTER_SEED_CELL: OnceLock<u64> = OnceLock::new();
 
-/// Process-wide chain anchor cell (parallel to CHUNK_MASTER_SEED_CELL).
-/// `None` means no anchor available → emit legacy ONION_CHUNK_MAGIC.
-/// `Some` means emit the v2 magic + appended anchor bytes.
-static CHUNK_ANCHOR_CELL: OnceLock<Option<HeaderAnchor>> = OnceLock::new();
+/// Process-wide chain anchor cell (parallel to CHUNK_MASTER_SEED_CELL): the
+/// anchor the header magic is marked for and whose bytes follow the header.
+static CHUNK_ANCHOR_CELL: OnceLock<HeaderAnchor> = OnceLock::new();
 
 /// Read the configured CHUNK master seed. Panics if init wasn't called.
 fn chunk_master_seed() -> u64 {
@@ -125,18 +111,17 @@ fn chunk_master_seed() -> u64 {
         .expect("CHUNK_MASTER_SEED_CELL not initialised — call init_chunk_master_seed first")
 }
 
-/// Read the configured chain anchor (or None). Panics if init wasn't called.
-fn chunk_anchor() -> Option<&'static HeaderAnchor> {
+/// Read the configured chain anchor. Panics if init wasn't called.
+fn chunk_anchor() -> &'static HeaderAnchor {
     CHUNK_ANCHOR_CELL
         .get()
         .expect("CHUNK_ANCHOR_CELL not initialised — call init_chunk_master_seed first")
-        .as_ref()
 }
 
 /// Initialise CHUNK_MASTER_SEED_CELL + CHUNK_ANCHOR_CELL from the anchor
-/// file or fall back to legacy (no anchor, legacy magic).
-fn init_chunk_master_seed(anchor: Option<&PathBuf>, schema_v3: bool) {
-    let (seed, header_anchor) = match anchor {
+/// file. Exits if there is none: the seed is derived from the anchor.
+fn init_chunk_master_seed(anchor: Option<&PathBuf>) {
+    let header_anchor = match anchor {
         Some(path) => {
             let bytes = std::fs::read(path).unwrap_or_else(|e| {
                 eprintln!("error: failed to read anchor {}: {}", path.display(), e);
@@ -153,8 +138,7 @@ fn init_chunk_master_seed(anchor: Option<&PathBuf>, schema_v3: bool) {
                         path.display(),
                         a.block_height
                     );
-                    let a = HeaderAnchor::Snapshot(a);
-                    (onion_schema::chunk_master_seed(&a, schema_v3), Some(a))
+                    HeaderAnchor::Snapshot(a)
                 }
                 DELTA_ANCHOR_BYTES => {
                     let a = pir_core::seeds::DeltaAnchor::from_bytes(&bytes).unwrap_or_else(|e| {
@@ -167,8 +151,7 @@ fn init_chunk_master_seed(anchor: Option<&PathBuf>, schema_v3: bool) {
                         a.from.block_height,
                         a.to.block_height
                     );
-                    let a = HeaderAnchor::Delta(a);
-                    (onion_schema::chunk_master_seed(&a, schema_v3), Some(a))
+                    HeaderAnchor::Delta(a)
                 }
                 n => {
                     eprintln!(
@@ -183,17 +166,15 @@ fn init_chunk_master_seed(anchor: Option<&PathBuf>, schema_v3: bool) {
             }
         }
         None => {
-            if schema_v3 {
-                eprintln!("error: --schema-v3 requires an anchor to select V3 magic and seeds");
-                std::process::exit(2);
-            }
-            eprintln!("WARNING: no --anchor supplied; using LEGACY hardcoded CHUNK_MASTER_SEED.");
-            eprintln!("         Output is NOT reproducible against peers without coordination.");
-            (LEGACY_CHUNK_MASTER_SEED, None)
+            eprintln!(
+                "error: no anchor: pass --anchor <path>, or put chain_anchor.bin or \
+                 delta_anchor.bin in the --data-dir"
+            );
+            std::process::exit(2);
         }
     };
     CHUNK_MASTER_SEED_CELL
-        .set(seed)
+        .set(onion_schema::chunk_master_seed(&header_anchor))
         .expect("init_chunk_master_seed called twice");
     CHUNK_ANCHOR_CELL
         .set(header_anchor)
@@ -365,18 +346,13 @@ fn main() {
     let paths = resolve_paths();
     let packed_file_path = paths.packed_file;
     let cuckoo_file = paths.cuckoo_file;
-    let bin_hashes_file = paths.bin_hashes_file;
 
-    // Initialise chain-derived seeds BEFORE any cuckoo work. Falls back
-    // to LEGACY_CHUNK_MASTER_SEED with a warning if no anchor is found.
-    init_chunk_master_seed(paths.anchor_file.as_ref(), paths.schema_v3);
+    // Initialise chain-derived seeds BEFORE any cuckoo work.
+    init_chunk_master_seed(paths.anchor_file.as_ref());
 
     println!("Paths:");
     println!("  Input packed:    {}", packed_file_path);
     println!("  Output cuckoo:   {}", cuckoo_file);
-    if !paths.schema_v3 {
-        println!("  Output hashes:   {}", bin_hashes_file);
-    }
     println!("  CHUNK master_seed: 0x{:016x}", chunk_master_seed());
     println!();
 
@@ -391,7 +367,6 @@ fn main() {
     // written next to them by the same stage do, and are marked.
     build::schema_marker::require_or_exit(
         std::path::Path::new(&packed_file_path).with_file_name("onion_index.bin"),
-        paths.schema_v3,
     );
     println!("[1] Memory-mapping packed entries: {}", packed_file_path);
     let packed_file = File::open(&packed_file_path).expect("open packed entries file");
@@ -486,13 +461,12 @@ fn main() {
         let cuckoo_out = File::create(&cuckoo_file).expect("create cuckoo file");
         let mut writer = BufWriter::with_capacity(1024 * 1024, cuckoo_out);
 
-        // Header (Phase C2 v2): legacy magic XOR'd with snapshot/delta marker
-        // when a chain anchor is loaded, then anchor bytes (36 snapshot /
-        // 72 delta) appended after the 40-byte legacy header section.
-        // Without --anchor, emits byte-identical legacy format.
+        // Header: the magic XOR'd with the DB V3 snapshot/delta marker, a
+        // 40-byte section of parameters, then the anchor bytes (36 snapshot /
+        // 72 delta).
         const ONION_CHUNK_MAGIC: u64 = 0xBA7C_0010_0000_0001;
         let anchor = chunk_anchor();
-        let magic = onion_schema::anchored_magic(ONION_CHUNK_MAGIC, anchor, paths.schema_v3);
+        let magic = onion_schema::anchored_magic(ONION_CHUNK_MAGIC, anchor);
         writer.write_all(&magic.to_le_bytes()).unwrap();
         writer.write_all(&(K_CHUNK as u32).to_le_bytes()).unwrap();
         writer
@@ -509,12 +483,10 @@ fn main() {
             .unwrap();
         // Padding to 40 bytes for alignment
         writer.write_all(&[0u8; 4]).unwrap();
-        // v2 anchor extension (Phase C2): 36 or 72 trailing bytes.
-        if let Some(a) = anchor {
-            match a {
-                HeaderAnchor::Snapshot(c) => writer.write_all(&c.to_bytes()).unwrap(),
-                HeaderAnchor::Delta(d) => writer.write_all(&d.to_bytes()).unwrap(),
-            }
+        // The anchor: 36 or 72 trailing bytes.
+        match anchor {
+            HeaderAnchor::Snapshot(c) => writer.write_all(&c.to_bytes()).unwrap(),
+            HeaderAnchor::Delta(d) => writer.write_all(&d.to_bytes()).unwrap(),
         }
 
         // Body: K_CHUNK tables, each bins_per_table × u32
@@ -533,51 +505,6 @@ fn main() {
         K_CHUNK,
         bins_per_table
     );
-
-    // ── 7. Compute and write DATA bin hashes (for per-bin Merkle) ──────
-    if paths.schema_v3 {
-        println!("\n[7] DB V3: no DATA bin hashes (the Merkle tree is over the packed entries)");
-    } else {
-        println!("\n[7] Computing DATA bin hashes for per-bin Merkle...");
-        let t_hash = Instant::now();
-        // OnionPIRv2 port (commit 5b): zero_entry is `packed_entry_size`
-        // bytes (was a fixed `[u8; 3840]` array pre-port).
-        let zero_entry = vec![0u8; packed_entry_size];
-        let total_bins = K_CHUNK * bins_per_table;
-        let mut bin_hashes = Vec::with_capacity(total_bins * 32);
-
-        for (group_id, table) in all_cuckoo_tables.iter().enumerate().take(K_CHUNK) {
-            for &entry_id in table.iter().take(bins_per_table) {
-                let bin_bytes: &[u8] = if entry_id == EMPTY {
-                    &zero_entry
-                } else {
-                    let off = entry_id as usize * packed_entry_size;
-                    &packed_mmap[off..off + packed_entry_size]
-                };
-                let hash = pir_core::merkle::sha256(bin_bytes);
-                bin_hashes.extend_from_slice(&hash);
-            }
-            if group_id % 10 == 0 || group_id + 1 == K_CHUNK {
-                eprint!("\r  Hashing group {}/{}", group_id + 1, K_CHUNK);
-            }
-        }
-        eprintln!();
-
-        // Header: [4B K_CHUNK][4B bins_per_table]
-        let f = File::create(&bin_hashes_file).expect("create bin hashes file");
-        let mut w = BufWriter::new(f);
-        w.write_all(&(K_CHUNK as u32).to_le_bytes()).unwrap();
-        w.write_all(&(bins_per_table as u32).to_le_bytes()).unwrap();
-        w.write_all(&bin_hashes).unwrap();
-        w.flush().unwrap();
-        println!(
-            "  Wrote {} bin hashes ({} bytes) to {} in {:.2?}",
-            total_bins,
-            8 + total_bins * 32,
-            bin_hashes_file,
-            t_hash.elapsed()
-        );
-    }
 
     // ── Summary ─────────────────────────────────────────────────────────
     println!("\n=== Summary ===");

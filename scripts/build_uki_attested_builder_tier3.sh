@@ -81,11 +81,11 @@ CUSTOM_INITRD=${CUSTOM_INITRD:-/tmp/bpir-attested-builder-tier3-initrd.img}
 ATTESTED_BUILDER_REPO=${ATTESTED_BUILDER_REPO:-/home/pir/bitcoin-pir/attested-builder}
 ATTESTED_BUILDER_BIN=${ATTESTED_BUILDER_BIN:-$ATTESTED_BUILDER_REPO/target/release/pir-attested-builder}
 SKIP_BUILDER_CARGO_BUILD=${SKIP_BUILDER_CARGO_BUILD:-0}
-# Native snapshot/delta v2 producer that writes the raw OnionPIR tables with
+# Native snapshot/delta producer that writes the raw OnionPIR tables with
 # 7680-byte bins and leaves the NTT form to the serving host (`onion_prepare`).
 # 8611f3fd is the first attested-builder commit with DB_SCHEMA=3 (DB V3
-# snapshot and delta builds, BuildEvidence version 3); it builds DB V2 as
-# da75f161 did.
+# snapshot and delta builds, BuildEvidence version 3), which is what the
+# measured runner asks it for.
 ATTESTED_BUILDER_REQUIRED_GIT_COMMIT=${ATTESTED_BUILDER_REQUIRED_GIT_COMMIT:-8611f3fd774429b6fbe87073b46e365aea1d9152}
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -102,7 +102,7 @@ if [ ! -d "$ATTESTED_BUILDER_REPO" ]; then
 fi
 if [ ! -f "$ATTESTED_BUILDER_REPO/scripts/build-snapshot-database.sh" ] ||
     [ ! -f "$ATTESTED_BUILDER_REPO/scripts/build-delta-database.sh" ]; then
-    echo "error: missing native full-build-v2 attested-builder pipeline script" >&2
+    echo "error: missing attested-builder pipeline script (build-snapshot-database.sh, build-delta-database.sh)" >&2
     exit 1
 fi
 

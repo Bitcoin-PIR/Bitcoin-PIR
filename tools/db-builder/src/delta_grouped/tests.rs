@@ -15,7 +15,7 @@ fn delta(script_order: &[u8], reverse_outpoints: bool) -> HashMap<Vec<u8>, Scrip
             new.reverse();
         }
         deltas.insert(
-            vec![script; 20],
+            vec![script; 32],
             ScriptDelta {
                 spent: spent
                     .into_iter()
@@ -42,7 +42,7 @@ fn the_file_does_not_depend_on_collection_order() {
     let file = written(delta(&[0x40, 0x07, 0xf0], false));
     assert_eq!(file, written(delta(&[0xf0, 0x40, 0x07], true)));
 
-    let scripts = parse_grouped_delta(&file, 20).unwrap();
+    let scripts = parse_grouped_delta(&file).unwrap();
     let keys: Vec<u8> = scripts.iter().map(|s| file[s.key.start]).collect();
     assert_eq!(keys, [0x07, 0x40, 0xf0]);
 

@@ -2,14 +2,16 @@
 //!
 //! ```text
 //! [u32 LE num_scripts]
-//! per script: [script key]
+//! per script: [32B script key]
 //!             [varint num_spent] { [32B txid][varint vout] }
 //!             [varint num_new]   { [32B txid][varint vout][varint amount] }
 //! ```
 //!
-//! The file carries no key width: DB V2 keys are 20 bytes, DB V3 keys 32.
+//! A script key is the SHA-256 of the scriptPubKey. The file carries no key
+//! width.
 
 use pir_core::codec::{try_read_varint, write_varint};
+use pir_core::params::SCRIPT_HASH_V3_SIZE;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::ops::Range;
@@ -81,10 +83,10 @@ pub struct GroupedScript {
 
 /// Split a grouped delta file into its per-script records.
 ///
-/// The records must fill the file exactly. Read with the other schema's key
-/// width, the walk leaves the varint structure and ends before the file
+/// The records must fill the file exactly. Over a file whose keys are not
+/// 32 bytes, the walk leaves the varint structure and ends before the file
 /// does, runs past its end, or meets a malformed varint; each is an error.
-pub fn parse_grouped_delta(data: &[u8], key_len: usize) -> Result<Vec<GroupedScript>, String> {
+pub fn parse_grouped_delta(data: &[u8]) -> Result<Vec<GroupedScript>, String> {
     let header: [u8; 4] = data
         .get(..4)
         .and_then(|bytes| bytes.try_into().ok())
@@ -94,7 +96,7 @@ pub fn parse_grouped_delta(data: &[u8], key_len: usize) -> Result<Vec<GroupedScr
     let mut scripts = Vec::new();
     for index in 0..num_scripts {
         let broken = || format!("grouped delta is malformed in script {index} of {num_scripts}");
-        let key = pos..skip(data, pos, key_len).ok_or_else(broken)?;
+        let key = pos..skip(data, pos, SCRIPT_HASH_V3_SIZE).ok_or_else(broken)?;
         pos = key.end;
         // Spent outpoints carry one varint (vout), new UTXOs two (vout, amount).
         for varints_per_item in [1, 2] {

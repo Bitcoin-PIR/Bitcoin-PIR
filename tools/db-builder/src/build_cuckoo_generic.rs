@@ -5,12 +5,15 @@
 //! from the command line and uses pir-core's generic cuckoo building.
 //!
 //! For INDEX level:
-//!   build_cuckoo_generic index <index_file> <output_file>
-//!   Reads 25-byte index entries, builds K=75 cuckoo tables with tagged slots.
+//!   build_cuckoo_generic index <index_file> <output_file> --anchor <anchor.bin>
+//!   Reads 37-byte index entries, builds K=75 cuckoo tables with tagged slots.
 //!
 //! For CHUNK level:
-//!   build_cuckoo_generic chunk <chunks_file> <index_file> <output_file>
+//!   build_cuckoo_generic chunk <chunks_file> <index_file> <output_file> --anchor <anchor.bin>
 //!   Reads chunks data + index file, builds K=80 cuckoo tables with inlined data.
+//!
+//! The seeds are derived from the chain anchor (`chain_anchor.bin` of a
+//! snapshot, `delta_anchor.bin` of a delta), which the header embeds.
 
 use memmap2::Mmap;
 use pir_core::cuckoo::{self, HeaderAnchor};
@@ -27,105 +30,66 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-/// Legacy fallback seeds, used only when no --anchor is supplied.
-///
-/// These match the hardcoded values from pre-chain-derivation builds.
-/// New builds should always pass --anchor pointing at chain_anchor.bin
-/// (snapshot) or delta_anchor.bin (delta) so seeds are reproducible.
-mod legacy {
-    pub const INDEX_MASTER: u64 = 0x71a2ef38b4c90d15;
-    pub const CHUNK_MASTER: u64 = 0xa3f7c2d918e4b065;
-    pub const TAG_SEED: u64 = 0xd4e5f6a7b8c91023;
-}
-
 struct ResolvedAnchor {
-    schema_v3: bool,
-    /// Anchor to embed in the v2 cuckoo file header (Phase C). `None`
-    /// means the legacy MAGIC + hardcoded seeds path is used and the
-    /// output is byte-identical to a pre-Phase-C build.
-    anchor: Option<HeaderAnchor>,
+    /// Anchor the seeds are derived from, embedded in the cuckoo file header.
+    anchor: HeaderAnchor,
     index_master: u64,
     chunk_master: u64,
     index_tag: u64,
 }
 
-fn resolve_seeds(anchor_path: Option<&PathBuf>, schema_v3: bool) -> ResolvedAnchor {
-    match anchor_path {
-        Some(path) => {
-            let bytes = std::fs::read(path).unwrap_or_else(|e| {
-                eprintln!("error: failed to read anchor {}: {}", path.display(), e);
+fn resolve_seeds(path: &PathBuf) -> ResolvedAnchor {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| {
+        eprintln!("error: failed to read anchor {}: {}", path.display(), e);
+        std::process::exit(1);
+    });
+    match bytes.len() {
+        CHAIN_ANCHOR_BYTES => {
+            let a = ChainAnchor::from_bytes(&bytes).unwrap_or_else(|e| {
+                eprintln!("error: bad ChainAnchor {}: {}", path.display(), e);
                 std::process::exit(1);
             });
-            match bytes.len() {
-                CHAIN_ANCHOR_BYTES => {
-                    let a = ChainAnchor::from_bytes(&bytes).unwrap_or_else(|e| {
-                        eprintln!("error: bad ChainAnchor {}: {}", path.display(), e);
-                        std::process::exit(1);
-                    });
-                    let s = if schema_v3 {
-                        SnapshotSeeds::derive_v3(&a)
-                    } else {
-                        SnapshotSeeds::derive(&a)
-                    };
-                    println!(
-                        "Anchor: {} (snapshot, height={})",
-                        path.display(),
-                        a.block_height
-                    );
-                    ResolvedAnchor {
-                        schema_v3,
-                        anchor: Some(HeaderAnchor::Snapshot(a)),
-                        index_master: s.index_master,
-                        chunk_master: s.chunk_master,
-                        index_tag: s.index_tag,
-                    }
-                }
-                DELTA_ANCHOR_BYTES => {
-                    let a = DeltaAnchor::from_bytes(&bytes).unwrap_or_else(|e| {
-                        eprintln!("error: bad DeltaAnchor {}: {}", path.display(), e);
-                        std::process::exit(1);
-                    });
-                    let s = if schema_v3 {
-                        DeltaSeeds::derive_v3(&a)
-                    } else {
-                        DeltaSeeds::derive(&a)
-                    };
-                    println!(
-                        "Anchor: {} (delta, {}→{})",
-                        path.display(),
-                        a.from.block_height,
-                        a.to.block_height
-                    );
-                    ResolvedAnchor {
-                        schema_v3,
-                        anchor: Some(HeaderAnchor::Delta(a)),
-                        index_master: s.index_master,
-                        chunk_master: s.chunk_master,
-                        index_tag: s.index_tag,
-                    }
-                }
-                n => {
-                    eprintln!(
-                        "error: anchor {} has unknown size {} (expected {} or {})",
-                        path.display(),
-                        n,
-                        CHAIN_ANCHOR_BYTES,
-                        DELTA_ANCHOR_BYTES
-                    );
-                    std::process::exit(1);
-                }
+            let s = SnapshotSeeds::derive_v3(&a);
+            println!(
+                "Anchor: {} (snapshot, height={})",
+                path.display(),
+                a.block_height
+            );
+            ResolvedAnchor {
+                anchor: HeaderAnchor::Snapshot(a),
+                index_master: s.index_master,
+                chunk_master: s.chunk_master,
+                index_tag: s.index_tag,
             }
         }
-        None => {
-            eprintln!("WARNING: --anchor not supplied; using LEGACY hardcoded seeds.");
-            eprintln!("         Output is NOT reproducible against peers without coordination.");
+        DELTA_ANCHOR_BYTES => {
+            let a = DeltaAnchor::from_bytes(&bytes).unwrap_or_else(|e| {
+                eprintln!("error: bad DeltaAnchor {}: {}", path.display(), e);
+                std::process::exit(1);
+            });
+            let s = DeltaSeeds::derive_v3(&a);
+            println!(
+                "Anchor: {} (delta, {}→{})",
+                path.display(),
+                a.from.block_height,
+                a.to.block_height
+            );
             ResolvedAnchor {
-                schema_v3,
-                anchor: None,
-                index_master: legacy::INDEX_MASTER,
-                chunk_master: legacy::CHUNK_MASTER,
-                index_tag: legacy::TAG_SEED,
+                anchor: HeaderAnchor::Delta(a),
+                index_master: s.index_master,
+                chunk_master: s.chunk_master,
+                index_tag: s.index_tag,
             }
+        }
+        n => {
+            eprintln!(
+                "error: anchor {} has unknown size {} (expected {} or {})",
+                path.display(),
+                n,
+                CHAIN_ANCHOR_BYTES,
+                DELTA_ANCHOR_BYTES
+            );
+            std::process::exit(1);
         }
     }
 }
@@ -133,11 +97,11 @@ fn resolve_seeds(anchor_path: Option<&PathBuf>, schema_v3: bool) -> ResolvedAnch
 fn print_usage(prog: &str) {
     eprintln!("Usage:");
     eprintln!(
-        "  {} index <index_file> <output_file> [--anchor <anchor.bin>]",
+        "  {} index <index_file> <output_file> --anchor <anchor.bin>",
         prog
     );
     eprintln!(
-        "  {} chunk <chunks_file> <index_file> <output_file> [--anchor <anchor.bin>]",
+        "  {} chunk <chunks_file> <index_file> <output_file> --anchor <anchor.bin>",
         prog
     );
 }
@@ -152,11 +116,9 @@ fn main() {
     // Parse --anchor first, then collect positional args.
     let mut positional: Vec<String> = Vec::new();
     let mut anchor: Option<PathBuf> = None;
-    let mut schema_v3 = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--schema-v3" => schema_v3 = true,
             "--anchor" => {
                 i += 1;
                 if i >= args.len() {
@@ -164,6 +126,10 @@ fn main() {
                     std::process::exit(2);
                 }
                 anchor = Some(PathBuf::from(&args[i]));
+            }
+            other if other.starts_with("--") => {
+                eprintln!("error: unknown option: {}", other);
+                std::process::exit(2);
             }
             other => positional.push(other.to_string()),
         }
@@ -175,33 +141,33 @@ fn main() {
         std::process::exit(1);
     }
 
-    if schema_v3 && anchor.is_none() {
-        eprintln!("error: --schema-v3 requires --anchor to select V3 magic and seeds");
+    let Some(anchor) = anchor else {
+        eprintln!("error: --anchor is required: the seeds are derived from the chain anchor");
         std::process::exit(2);
-    }
-    let seeds = resolve_seeds(anchor.as_ref(), schema_v3);
+    };
+    let seeds = resolve_seeds(&anchor);
 
     match positional[0].as_str() {
         "index" => {
             if positional.len() != 3 {
                 eprintln!(
-                    "Usage: {} index <index_file> <output_file> [--anchor <path>]",
+                    "Usage: {} index <index_file> <output_file> --anchor <path>",
                     args[0]
                 );
                 std::process::exit(1);
             }
-            build::schema_marker::require_or_exit(&positional[1], schema_v3);
+            build::schema_marker::require_or_exit(&positional[1]);
             build_index_cuckoo(&positional[1], &positional[2], &seeds);
         }
         "chunk" => {
             if positional.len() != 4 {
                 eprintln!(
-                    "Usage: {} chunk <chunks_file> <index_file> <output_file> [--anchor <path>]",
+                    "Usage: {} chunk <chunks_file> <index_file> <output_file> --anchor <path>",
                     args[0]
                 );
                 std::process::exit(1);
             }
-            build::schema_marker::require_or_exit(&positional[2], schema_v3);
+            build::schema_marker::require_or_exit(&positional[2]);
             build_chunk_cuckoo(&positional[1], &positional[2], &positional[3], &seeds);
         }
         _ => {
@@ -214,20 +180,12 @@ fn main() {
 // ─── INDEX-level cuckoo builder ─────────────────────────────────────────────
 
 fn build_index_cuckoo(index_file: &str, output_file: &str, seeds: &ResolvedAnchor) {
-    let params = if seeds.schema_v3 {
-        INDEX_PARAMS_V3.with_master_seed(seeds.index_master)
-    } else {
-        INDEX_PARAMS.with_master_seed(seeds.index_master)
-    };
+    let params = INDEX_PARAMS_V3.with_master_seed(seeds.index_master);
     let params = &params;
     let tag_seed = seeds.index_tag;
-    let script_hash_size = if seeds.schema_v3 { 32 } else { 20 };
-    let index_record_size = script_hash_size + 5;
-    let index_slot_size = if seeds.schema_v3 {
-        INDEX_SLOT_V3_SIZE
-    } else {
-        INDEX_SLOT_SIZE
-    };
+    let script_hash_size = SCRIPT_HASH_V3_SIZE;
+    let index_record_size = INDEX_RECORD_V3_SIZE;
+    let index_slot_size = INDEX_SLOT_V3_SIZE;
 
     println!("=== Generic Index Cuckoo Builder ===");
     println!("Input:  {}", index_file);
@@ -261,11 +219,7 @@ fn build_index_cuckoo(index_file: &str, output_file: &str, seeds: &ResolvedAncho
     for i in 0..n {
         let offset = i * index_record_size;
         let script_hash = &mmap[offset..offset + script_hash_size];
-        let groups = if seeds.schema_v3 {
-            hash::derive_groups_3_v3(script_hash, params.k)
-        } else {
-            hash::derive_groups_3(script_hash, params.k)
-        };
+        let groups = hash::derive_groups_3_v3(script_hash, params.k);
         for &b in &groups {
             group_entries[b].push(i);
         }
@@ -296,22 +250,13 @@ fn build_index_cuckoo(index_file: &str, output_file: &str, seeds: &ResolvedAncho
             // A slot is identified by its tag alone.
             let mut tags: Vec<u64> = script_hashes
                 .iter()
-                .map(|script_hash| {
-                    if seeds.schema_v3 {
-                        u64::from_le_bytes(hash::compute_tag_v3(tag_seed, script_hash))
-                    } else {
-                        hash::compute_tag(tag_seed, script_hash)
-                    }
-                })
+                .map(|script_hash| u64::from_le_bytes(hash::compute_tag_v3(tag_seed, script_hash)))
                 .collect();
-            build::tag_check::check_group_tags("INDEX", group_id, &mut tags, seeds.schema_v3);
+            build::tag_check::check_group_tags("INDEX", group_id, &mut tags);
             drop(tags);
 
-            let table = if seeds.schema_v3 {
-                cuckoo::build_byte_keyed_table_v3(&script_hashes, group_id, params, bins_per_table)
-            } else {
-                cuckoo::build_byte_keyed_table(&script_hashes, group_id, params, bins_per_table)
-            };
+            let table =
+                cuckoo::build_byte_keyed_table_v3(&script_hashes, group_id, params, bins_per_table);
 
             let d = done_count.fetch_add(1, Ordering::Relaxed) + 1;
             if d.is_multiple_of(10) || d == params.k {
@@ -328,16 +273,8 @@ fn build_index_cuckoo(index_file: &str, output_file: &str, seeds: &ResolvedAncho
     println!("[4] Serializing to {}...", output_file);
     let t = Instant::now();
 
-    let header = if seeds.schema_v3 {
-        cuckoo::write_header_with_anchor_v3(
-            params,
-            bins_per_table,
-            tag_seed,
-            seeds.anchor.as_ref().expect("V3 requires an anchor"),
-        )
-    } else {
-        cuckoo::write_header_with_anchor(params, bins_per_table, tag_seed, seeds.anchor.as_ref())
-    };
+    let header =
+        cuckoo::write_header_with_anchor_v3(params, bins_per_table, tag_seed, &seeds.anchor);
     let f = File::create(output_file).expect("create output file");
     let mut w = BufWriter::with_capacity(16 * 1024 * 1024, f);
     w.write_all(&header).unwrap();
@@ -357,13 +294,8 @@ fn build_index_cuckoo(index_file: &str, output_file: &str, seeds: &ResolvedAncho
                 let script_hash = &mmap[offset..offset + script_hash_size];
 
                 // Write tagged entry: [8B tag][4B start_chunk_id][1B num_chunks]
-                if seeds.schema_v3 {
-                    let tag = hash::compute_tag_v3(tag_seed, script_hash);
-                    w.write_all(&tag).unwrap();
-                } else {
-                    let tag = hash::compute_tag(tag_seed, script_hash);
-                    w.write_all(&tag.to_le_bytes()).unwrap();
-                }
+                let tag = hash::compute_tag_v3(tag_seed, script_hash);
+                w.write_all(&tag).unwrap();
                 // start_chunk_id (4B) + num_chunks (1B)
                 w.write_all(&mmap[offset + script_hash_size..offset + index_record_size])
                     .unwrap();
@@ -464,16 +396,7 @@ fn build_chunk_cuckoo(
     println!("[4] Serializing to {}...", output_file);
     let t = Instant::now();
 
-    let header = if seeds.schema_v3 {
-        cuckoo::write_header_with_anchor_v3(
-            params,
-            bins_per_table,
-            0,
-            seeds.anchor.as_ref().expect("V3 requires an anchor"),
-        )
-    } else {
-        cuckoo::write_header_with_anchor(params, bins_per_table, 0, seeds.anchor.as_ref())
-    };
+    let header = cuckoo::write_header_with_anchor_v3(params, bins_per_table, 0, &seeds.anchor);
     let f = File::create(output_file).expect("create output file");
     let mut w = BufWriter::with_capacity(16 * 1024 * 1024, f);
     w.write_all(&header).unwrap();

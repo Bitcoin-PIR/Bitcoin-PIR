@@ -1,7 +1,7 @@
 //! Build UTXO chunks database, skipping dust UTXOs (amount ≤ 576 sats).
 //!
-//! Reads `/Volumes/Bitcoin/data/intermediate/utxo_set.bin` (68-byte entries),
-//! groups entries by HASH160 script hash (excluding dust), and writes:
+//! Reads `/Volumes/Bitcoin/data/intermediate/utxo_set.bin` (80-byte entries),
+//! groups entries by their 32-byte script key (excluding dust), and writes:
 //! - `/Volumes/Bitcoin/data/intermediate/utxo_chunks_nodust.bin`       — compact UTXO data in 80-byte blocks
 //! - `/Volumes/Bitcoin/data/intermediate/utxo_chunks_index_nodust.bin`  — index (script_hash → offset, num_chunks)
 //! - `/Volumes/Bitcoin/data/intermediate/top100_addresses.bin`          — top 100 largest groups
@@ -24,14 +24,18 @@ use std::time::Instant;
 /// live under this dir unless overridden by `--data-dir <D>`.
 const DEFAULT_DATA_DIR: &str = "/Volumes/Bitcoin/data/intermediate";
 
-// Input and INDEX widths are selected by --schema-v3 at runtime.
+/// Bytes of one `utxo_set.bin` entry: script key, txid, vout, amount, height.
+const ENTRY_SIZE: usize = 80;
+/// Bytes of a script key: SHA-256 of the scriptPubKey.
+const SCRIPT_HASH_SIZE: usize = pir_core::params::SCRIPT_HASH_V3_SIZE;
+/// Bytes of one index record: script key, start block, number of blocks.
+const INDEX_RECORD_SIZE: usize = pir_core::params::INDEX_RECORD_V3_SIZE;
 const TXID_SIZE: usize = 32;
 const BLOCK_SIZE: usize = 40;
 const DEFAULT_PARTITIONS: usize = 4;
 const DUST_THRESHOLD: u64 = 576; // sats
 const MAX_UTXOS_PER_SPK: usize = 100; // skip script pubkeys with more than this many UTXOs
 const TOP_N: usize = 100;
-// INDEX records are key_len + 4 + 1 bytes.
 
 /// Zero buffer for padding (max padding = BLOCK_SIZE - 1 = 79 bytes)
 const ZERO_PAD: [u8; BLOCK_SIZE] = [0u8; BLOCK_SIZE];
@@ -88,10 +92,9 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn parse_cli() -> (usize, String, bool) {
+fn parse_cli() -> (usize, String) {
     let args: Vec<String> = env::args().collect();
     let mut partitions = DEFAULT_PARTITIONS;
-    let mut schema_v3 = false;
     let mut data_dir = DEFAULT_DATA_DIR.to_string();
     let mut i = 1;
     while i < args.len() {
@@ -108,7 +111,6 @@ fn parse_cli() -> (usize, String, bool) {
                     data_dir = args[i].clone();
                 }
             }
-            "--schema-v3" => schema_v3 = true,
             "-h" | "--help" => {
                 println!("Usage: {} [--partitions N] [--data-dir <dir>]", args[0]);
                 println!();
@@ -119,21 +121,21 @@ fn parse_cli() -> (usize, String, bool) {
                 println!("Default dir: {}", DEFAULT_DATA_DIR);
                 std::process::exit(0);
             }
-            _ => {}
+            other => {
+                eprintln!("error: unexpected argument: {}", other);
+                std::process::exit(2);
+            }
         }
         i += 1;
     }
-    (partitions, data_dir, schema_v3)
+    (partitions, data_dir)
 }
 
 fn main() {
     println!("=== Build UTXO Chunks (No Dust, 80-byte blocks) ===");
     println!();
 
-    let (num_partitions, data_dir, schema_v3) = parse_cli();
-    let entry_size = if schema_v3 { 80 } else { 68 };
-    let script_hash_size = if schema_v3 { 32 } else { 20 };
-    let index_record_size = script_hash_size + 5;
+    let (num_partitions, data_dir) = parse_cli();
     std::fs::create_dir_all(&data_dir).expect("create data dir");
     let input_path = format!("{}/utxo_set.bin", data_dir);
     let chunks_path = format!("{}/utxo_chunks_nodust.bin", data_dir);
@@ -156,12 +158,12 @@ fn main() {
 
     // ── 1. mmap input ──────────────────────────────────────────────────
     println!("[1] Memory-mapping input...");
-    build::schema_marker::require_or_exit(&input_path, schema_v3);
-    build::schema_marker::record_or_exit(&index_path, schema_v3);
+    build::schema_marker::require_or_exit(&input_path);
+    build::schema_marker::record_or_exit(&index_path);
     let input_file = File::open(&input_path).expect("open input");
     let mmap = unsafe { Mmap::map(&input_file) }.expect("mmap");
-    let entry_count = mmap.len() / entry_size;
-    assert_eq!(mmap.len() % entry_size, 0);
+    let entry_count = mmap.len() / ENTRY_SIZE;
+    assert_eq!(mmap.len() % ENTRY_SIZE, 0);
     println!(
         "  {} entries ({})",
         entry_count,
@@ -212,14 +214,14 @@ fn main() {
         let mut partition_dust = 0u64;
 
         for i in 0..entry_count {
-            let base = i * entry_size;
-            let chunk = &mmap[base..base + entry_size];
+            let base = i * ENTRY_SIZE;
+            let chunk = &mmap[base..base + ENTRY_SIZE];
 
             if chunk[0] as usize % num_partitions != partition {
                 continue;
             }
 
-            let amount_at = script_hash_size + 36;
+            let amount_at = SCRIPT_HASH_SIZE + 36;
             let amount = u64::from_le_bytes(chunk[amount_at..amount_at + 8].try_into().unwrap());
 
             // Skip dust UTXOs
@@ -241,16 +243,16 @@ fn main() {
                 continue;
             }
 
-            let mut script_hash = vec![0u8; script_hash_size];
-            script_hash.copy_from_slice(&chunk[..script_hash_size]);
+            let mut script_hash = vec![0u8; SCRIPT_HASH_SIZE];
+            script_hash.copy_from_slice(&chunk[..SCRIPT_HASH_SIZE]);
 
-            let txid_at = script_hash_size;
+            let txid_at = SCRIPT_HASH_SIZE;
             let mut txid = [0u8; TXID_SIZE];
             txid.copy_from_slice(&chunk[txid_at..txid_at + TXID_SIZE]);
 
-            let vout_at = script_hash_size + 32;
+            let vout_at = SCRIPT_HASH_SIZE + 32;
             let vout = u32::from_le_bytes(chunk[vout_at..vout_at + 4].try_into().unwrap());
-            let height_at = script_hash_size + 44;
+            let height_at = SCRIPT_HASH_SIZE + 44;
             let height = u32::from_le_bytes(chunk[height_at..height_at + 4].try_into().unwrap());
 
             map.entry(script_hash).or_default().push(ShortenedEntry {
@@ -346,7 +348,7 @@ fn main() {
             let padded_len = num_chunks * BLOCK_SIZE;
             let padding = padded_len - data_len;
 
-            // Write index entry: [20B script_hash][4B start_chunk_id LE][1B num_chunks]
+            // Write index entry: [32B script_hash][4B start_chunk_id LE][1B num_chunks]
             let start_chunk_id = (current_offset / BLOCK_SIZE as u64) as u32;
             assert!(
                 num_chunks <= 255,
@@ -424,7 +426,7 @@ fn main() {
         let mut top_writer = BufWriter::new(top_file);
 
         for (data_len, script_hash, first_txid, first_vout) in &top_entries {
-            top_writer.write_all(script_hash).unwrap(); // 20 bytes
+            top_writer.write_all(script_hash).unwrap(); // 32 bytes
             top_writer.write_all(first_txid).unwrap(); // 32 bytes
             top_writer.write_all(&first_vout.to_le_bytes()).unwrap(); // 4 bytes
                                                                       // Also store data_len so the file is self-descriptive
@@ -438,7 +440,7 @@ fn main() {
     println!(
         "  Written {} entries ({} bytes each: key + 32B txid + 4B vout + 4B data_len)",
         top_entries.len(),
-        script_hash_size + 40
+        SCRIPT_HASH_SIZE + 40
     );
 
     // Print the top 10 for quick reference
@@ -524,12 +526,12 @@ fn main() {
         BLOCK_SIZE
     );
     let total_index_entries = total_groups_written + total_whale_skipped;
-    let index_size = total_index_entries * index_record_size as u64;
+    let index_size = total_index_entries * INDEX_RECORD_SIZE as u64;
     println!(
         "Index file size:      {} ({} entries x {} bytes, incl. {} whale sentinels)",
         format_bytes(index_size),
         total_index_entries,
-        index_record_size,
+        INDEX_RECORD_SIZE,
         total_whale_skipped
     );
     println!(
