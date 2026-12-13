@@ -7,7 +7,7 @@
  */
 
 import {
-  catalogSchemaVersion,
+  requireDbV3,
   type DatabaseCatalog,
   type DatabaseCatalogEntry,
 } from './server-info.js';
@@ -37,29 +37,6 @@ const MAX_DELTA_CHAIN_LENGTH = 5;
 // ─── Core ────────────────────────────────────────────────────────────────────
 
 /**
- * The schema a wallet sync runs in: DB V2 while the server lists a DB V2
- * snapshot, DB V3 once it holds DB V3 snapshots only.
- */
-export function syncSchemaVersion(catalog: DatabaseCatalog): 2 | 3 {
-  const hasV2Snapshot = catalog.databases.some(
-    db => db.dbType === 0 && catalogSchemaVersion(db) === 2,
-  );
-  return hasV2Snapshot ? 2 : 3;
-}
-
-/**
- * DB schema of a key batch: 20-byte HASH160 keys are DB V2, 32-byte SHA-256
- * keys DB V3. An empty batch plans as DB V2.
- */
-export function keySchemaVersion(keys: Uint8Array[]): 2 | 3 {
-  const length = keys[0]?.length ?? 20;
-  if ((length !== 20 && length !== 32) || keys.some(key => key.length !== length)) {
-    throw new Error('Script keys must all be 20 bytes (DB V2) or all 32 bytes (DB V3)');
-  }
-  return length === 32 ? 3 : 2;
-}
-
-/**
  * Compute the optimal sync plan from the catalog.
  *
  * Strategy:
@@ -68,26 +45,20 @@ export function keySchemaVersion(keys: Uint8Array[]): 2 | 3 {
  *   3. Try to find a chain of deltas from lastSyncedHeight to the latest tip.
  *   4. If no chain or chain too long → fall back to a fresh sync (step 1).
  *
- * Only the databases of `schemaVersion` take part. A chain never crosses
- * schemas: a script key is valid for one of them, and a snapshot result
- * cannot be merged with a delta of the other.
+ * Every database must be DB V3: a catalog that lists any other schema is
+ * rejected, so no step of a plan is a database the script keys do not fit.
  *
- * Same plans as `pir_sdk::compute_sync_plan_for_schema`.
+ * Same plans as `pir_sdk::compute_sync_plan_for_schema` for DB V3.
  */
 export function computeSyncPlan(
   catalog: DatabaseCatalog,
   lastSyncedHeight?: number,
-  schemaVersion: 2 | 3 = 2,
 ): SyncPlan {
   if (catalog.databases.length === 0) {
     throw new Error('Empty catalog: no databases available');
   }
-  const databases = catalog.databases.filter(
-    db => catalogSchemaVersion(db) === schemaVersion,
-  );
-  if (databases.length === 0) {
-    throw new Error(`Catalog has no DB V${schemaVersion} database`);
-  }
+  const databases = catalog.databases;
+  databases.forEach(requireDbV3);
 
   const fullDbs = databases.filter(db => db.dbType === 0);
   const deltaDbs = databases.filter(db => db.dbType === 1);

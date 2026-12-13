@@ -1,16 +1,14 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import {
-  DELTA_940611_948454_DB_PROOF_PIN,
-} from '../attest-pin.js';
-import { HISTORICAL_ORAM_DELTA_PIN } from './fixtures/oram-delta-pin.js';
+import { PRODUCTION_ONION_DB_PROOF_V2_PINS } from '../attest-pin.js';
 import {
   DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
   trustChainPinFromManifest,
   verifyProductionTrustChain,
 } from '../trust-chain-proof.js';
 
+const PIN = PRODUCTION_ONION_DB_PROOF_V2_PINS[0];
 const publicRoot = new URL('../../public/', import.meta.url);
 
 async function publicArtifactLoader(path: string): Promise<Uint8Array> {
@@ -18,90 +16,99 @@ async function publicArtifactLoader(path: string): Promise<Uint8Array> {
   return new Uint8Array(await readFile(new URL(clean, publicRoot)));
 }
 
+async function publishedManifest(): Promise<any> {
+  return JSON.parse(
+    new TextDecoder().decode(await publicArtifactLoader(DEFAULT_TRUST_CHAIN_MANIFEST_PATH)),
+  );
+}
+
+/** A loader that serves `manifest` in place of the published one. */
+function withManifest(manifest: unknown): (path: string) => Promise<Uint8Array> {
+  const bytes = new TextEncoder().encode(JSON.stringify(manifest));
+  return async (path) => (
+    path === DEFAULT_TRUST_CHAIN_MANIFEST_PATH ? bytes : publicArtifactLoader(path)
+  );
+}
+
+// The AMD signature of the published report is checked in
+// snapshot-trust-chain.test.ts; these cases cover the bindings around it.
 describe('database trust-chain proof', () => {
-  it('verifies the published delta_940611_948454 manifest and artifacts', async () => {
+  it('verifies the published snapshot manifest and artifacts by default', async () => {
     const status = await verifyProductionTrustChain({
       artifactLoader: publicArtifactLoader,
-      expectedDbPin: DELTA_940611_948454_DB_PROOF_PIN,
+      expectedDbPin: PIN,
       verifyAmdSignature: false,
     });
 
-    expect(status.state).toBe('verified');
+    expect(status.error).toBeUndefined();
     expect(status.mismatches).toEqual([]);
-    expect(status.verified?.fromLeaf?.height).toBe(940611);
-    expect(status.verified?.fromLeaf?.leafIndex).toBe(40611);
-    expect(status.verified?.fromLeaf?.blockHashDisplayHex).toBe(
-      DELTA_940611_948454_DB_PROOF_PIN.fromBlockHashHex,
-    );
-    expect(status.verified?.fromLeaf?.coreMuhashDisplayHex).toBe(
-      DELTA_940611_948454_DB_PROOF_PIN.fromMuhashHex,
-    );
-    expect(status.verified?.leaf.height).toBe(948454);
-    expect(status.verified?.leaf.coreMuhashDisplayHex).toBe(
-      DELTA_940611_948454_DB_PROOF_PIN.muhashHex,
-    );
+    expect(status.state).toBe('verified');
+    expect(status.manifestPath).toBe(DEFAULT_TRUST_CHAIN_MANIFEST_PATH);
+    expect(status.verified?.leaf.height).toBe(976083);
+    expect(status.verified?.leaf.leafIndex).toBe(21162);
+    expect(status.verified?.leaf.blockHashDisplayHex).toBe(PIN.blockHashHex);
+    expect(status.verified?.leaf.coreMuhashDisplayHex).toBe(PIN.muhashHex);
     expect(status.verified?.attestation.treeRootHex).toBe(
-      'babeea635812c3b1a2d5f352ab0a5d1ee8a4e9c668c43c05d6603ef3c3766ba6',
+      'e9850aaa9df7bfc31a85822fc359e73c75523143a391fe5f38e2d1c0e117bfe8',
     );
-    expect(status.verified?.fromLeaf?.treeRootHex).toBe(status.verified?.leaf.treeRootHex);
-    expect(status.checks).toContainEqual({
-      name: 'BHTM delta from leaf proof verified',
-      state: 'verified',
-    });
+    expect(status.checks).toContainEqual({ name: 'DB anchor matches BHTM leaf', state: 'verified' });
   });
 
   it('reports unverified when manifest and BHTM leaf disagree', async () => {
-    const original = JSON.parse(
-      new TextDecoder().decode(await publicArtifactLoader(DEFAULT_TRUST_CHAIN_MANIFEST_PATH)),
-    );
-    original.anchor.muhashHex =
-      '00' + original.anchor.muhashHex.slice(2);
-    const mutatedManifest = new TextEncoder().encode(JSON.stringify(original));
+    const manifest = await publishedManifest();
+    manifest.anchor.muhashHex = '00' + manifest.anchor.muhashHex.slice(2);
 
     const status = await verifyProductionTrustChain({
-      manifestPath: DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
-      expectedDbPin: DELTA_940611_948454_DB_PROOF_PIN,
+      expectedDbPin: PIN,
       verifyAmdSignature: false,
-      artifactLoader: async (path) => (
-        path === DEFAULT_TRUST_CHAIN_MANIFEST_PATH ? mutatedManifest : publicArtifactLoader(path)
-      ),
+      artifactLoader: withManifest(manifest),
     });
 
     expect(status.state).toBe('unverified');
+    expect(status.verified).toBeUndefined();
     expect(status.mismatches.some((m) => m.includes('BHTM leaf Core MuHash'))).toBe(true);
     expect(status.mismatches.some((m) => m.includes('manifest DB pin'))).toBe(true);
   });
 
-  it('directly verifies both live delta endpoints against the manifest', async () => {
-    const manifest = JSON.parse(
-      new TextDecoder().decode(await publicArtifactLoader(DEFAULT_TRUST_CHAIN_MANIFEST_PATH)),
-    );
-    const liveProof = trustChainPinFromManifest(manifest);
-    liveProof.fromBlockHashHex = `${liveProof.fromBlockHashHex.slice(0, -1)}0`;
+  it('reports unverified when the manifest block hash disagrees with its BHTM leaf', async () => {
+    const manifest = await publishedManifest();
+    manifest.anchor.blockHashHex = `${manifest.anchor.blockHashHex.slice(0, -1)}0`;
 
     const status = await verifyProductionTrustChain({
-      artifactLoader: publicArtifactLoader,
-      liveDatabaseProof: liveProof,
       verifyAmdSignature: false,
+      artifactLoader: withManifest(manifest),
     });
 
     expect(status.state).toBe('unverified');
-    expect(status.mismatches.some((m) => (
-      m.includes('live DB proof vs manifest: fromBlockHashHex')
-    ))).toBe(true);
-    expect(status.checks.some((check) => (
-      check.name === 'live DB proof matches manifest anchors and roots'
-      && check.state === 'unverified'
-    ))).toBe(true);
+    expect(status.verified).toBeUndefined();
+    expect(status.mismatches.some((m) => m.includes('BHTM leaf block hash'))).toBe(true);
   });
 
-  it('bridges the historical trust-chain manifest to a fully pinned v2 proof', async () => {
-    const v2Pin = HISTORICAL_ORAM_DELTA_PIN;
+  it('directly verifies the live proof against the manifest', async () => {
+    for (const field of ['blockHashHex', 'muhashHex', 'bucketSuperRootHex', 'onionSuperRootHex'] as const) {
+      const liveProof = trustChainPinFromManifest(await publishedManifest());
+      liveProof[field] = `${liveProof[field].slice(0, -1)}0`;
 
+      const status = await verifyProductionTrustChain({
+        artifactLoader: publicArtifactLoader,
+        liveDatabaseProof: liveProof,
+        verifyAmdSignature: false,
+      });
+
+      expect(status.state).toBe('unverified');
+      expect(status.mismatches.some((m) => m.includes(`live DB proof vs manifest: ${field}`))).toBe(true);
+      expect(status.checks.some((check) => (
+        check.name === 'live DB proof matches manifest anchors and roots'
+        && check.state === 'unverified'
+      ))).toBe(true);
+    }
+  });
+
+  it('binds a live proof that matches the pin to the manifest', async () => {
     const status = await verifyProductionTrustChain({
       artifactLoader: publicArtifactLoader,
-      expectedDbPin: v2Pin,
-      liveDatabaseProof: { ...v2Pin! },
+      expectedDbPin: PIN,
+      liveDatabaseProof: { ...PIN },
       verifyAmdSignature: false,
     });
 
@@ -117,118 +124,31 @@ describe('database trust-chain proof', () => {
     });
   });
 
-  it('reports unverified when the delta from block hash disagrees with its BHTM leaf', async () => {
-    const original = JSON.parse(
-      new TextDecoder().decode(await publicArtifactLoader(DEFAULT_TRUST_CHAIN_MANIFEST_PATH)),
-    );
-    original.anchor.fromBlockHashHex = `${original.anchor.fromBlockHashHex.slice(0, -1)}0`;
-    const mutatedManifest = new TextEncoder().encode(JSON.stringify(original));
-
-    const status = await verifyProductionTrustChain({
-      manifestPath: DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
-      artifactLoader: async (path) => (
-        path === DEFAULT_TRUST_CHAIN_MANIFEST_PATH ? mutatedManifest : publicArtifactLoader(path)
-      ),
-      verifyAmdSignature: false,
-    });
-
-    expect(status.state).toBe('unverified');
-    expect(status.verified).toBeUndefined();
-    expect(status.mismatches.some((m) => m.includes('BHTM from leaf block hash'))).toBe(true);
-  });
-
-  it('reports unverified when the delta from MuHash disagrees with its BHTM leaf and production pin', async () => {
-    const original = JSON.parse(
-      new TextDecoder().decode(await publicArtifactLoader(DEFAULT_TRUST_CHAIN_MANIFEST_PATH)),
-    );
-    original.anchor.fromMuhashHex = `00${original.anchor.fromMuhashHex.slice(2)}`;
-    const mutatedManifest = new TextEncoder().encode(JSON.stringify(original));
-
-    const status = await verifyProductionTrustChain({
-      manifestPath: DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
-      expectedDbPin: DELTA_940611_948454_DB_PROOF_PIN,
-      artifactLoader: async (path) => (
-        path === DEFAULT_TRUST_CHAIN_MANIFEST_PATH ? mutatedManifest : publicArtifactLoader(path)
-      ),
-      verifyAmdSignature: false,
-    });
-
-    expect(status.state).toBe('unverified');
-    expect(status.mismatches.some((m) => m.includes('BHTM from leaf Core MuHash'))).toBe(true);
-    expect(status.mismatches.some((m) => m.includes('manifest delta from MuHash pin'))).toBe(true);
-  });
-
-  it('fails closed when the production delta pin omits fromMuhashHex', async () => {
-    const pin = { ...DELTA_940611_948454_DB_PROOF_PIN };
-    delete pin.fromMuhashHex;
-
+  it('reports unverified when the live proof matches the manifest but not the pin', async () => {
     const status = await verifyProductionTrustChain({
       artifactLoader: publicArtifactLoader,
-      expectedDbPin: pin,
+      expectedDbPin: PIN,
+      // The Bitcoin endpoints and roots of the manifest, built by another builder.
+      liveDatabaseProof: { ...PIN, builderGitCommit: '00'.repeat(20) },
       verifyAmdSignature: false,
     });
 
     expect(status.state).toBe('unverified');
-    expect(status.mismatches).toContain('production DB pin is missing delta fromMuhashHex');
-  });
-
-  it('fails closed when a delta manifest omits the from leaf proof', async () => {
-    const original = JSON.parse(
-      new TextDecoder().decode(await publicArtifactLoader(DEFAULT_TRUST_CHAIN_MANIFEST_PATH)),
-    );
-    delete original.bhtmProof.artifacts.fromLeafProof;
-    const mutatedManifest = new TextEncoder().encode(JSON.stringify(original));
-
-    const status = await verifyProductionTrustChain({
-      manifestPath: DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
-      artifactLoader: async (path) => (
-        path === DEFAULT_TRUST_CHAIN_MANIFEST_PATH ? mutatedManifest : publicArtifactLoader(path)
-      ),
-      verifyAmdSignature: false,
-    });
-
-    expect(status.state).toBe('unverified');
-    expect(status.error).toContain('missing BHTM fromLeafProof artifact');
-  });
-
-  it('rejects substituting the latest leaf proof for the delta from leaf proof', async () => {
-    const original = JSON.parse(
-      new TextDecoder().decode(await publicArtifactLoader(DEFAULT_TRUST_CHAIN_MANIFEST_PATH)),
-    );
-    original.bhtmProof.artifacts.fromLeafProof = original.bhtmProof.artifacts.leafProof;
-    const mutatedManifest = new TextEncoder().encode(JSON.stringify(original));
-
-    const status = await verifyProductionTrustChain({
-      manifestPath: DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
-      artifactLoader: async (path) => (
-        path === DEFAULT_TRUST_CHAIN_MANIFEST_PATH ? mutatedManifest : publicArtifactLoader(path)
-      ),
-      verifyAmdSignature: false,
-    });
-
-    expect(status.state).toBe('unverified');
-    expect(status.mismatches.some((m) => m.includes('BHTM from leaf height'))).toBe(true);
+    expect(status.mismatches.some((m) => m.includes('live DB proof: builderGitCommit'))).toBe(true);
   });
 
   it('binds the published job bytes to the attested job hash', async () => {
-    const original = JSON.parse(
-      new TextDecoder().decode(await publicArtifactLoader(DEFAULT_TRUST_CHAIN_MANIFEST_PATH)),
-    );
-    const jobRef = original.bhtmProof.artifacts.job;
+    const manifest = await publishedManifest();
+    const jobRef = manifest.bhtmProof.artifacts.job;
     const job = JSON.parse(new TextDecoder().decode(await publicArtifactLoader(jobRef.path)));
     job.chain = 'testnet';
     const mutatedJob = new TextEncoder().encode(JSON.stringify(job));
     jobRef.size = mutatedJob.length;
     jobRef.sha256 = createHash('sha256').update(mutatedJob).digest('hex');
-    const mutatedManifest = new TextEncoder().encode(JSON.stringify(original));
+    const loadManifest = withManifest(manifest);
 
     const status = await verifyProductionTrustChain({
-      manifestPath: DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
-      artifactLoader: async (path) => {
-        if (path === DEFAULT_TRUST_CHAIN_MANIFEST_PATH) return mutatedManifest;
-        if (path === jobRef.path) return mutatedJob;
-        return publicArtifactLoader(path);
-      },
+      artifactLoader: async (path) => (path === jobRef.path ? mutatedJob : loadManifest(path)),
       verifyAmdSignature: false,
     });
 
@@ -237,22 +157,36 @@ describe('database trust-chain proof', () => {
     expect(status.mismatches.some((m) => m.includes('BHTM job chain'))).toBe(true);
   });
 
-  it('rejects an unknown build kind instead of bypassing delta checks', async () => {
-    const original = JSON.parse(
-      new TextDecoder().decode(await publicArtifactLoader(DEFAULT_TRUST_CHAIN_MANIFEST_PATH)),
-    );
-    original.anchor.buildKind = 'unknown';
-    const mutatedManifest = new TextEncoder().encode(JSON.stringify(original));
+  it('rejects a tampered artifact before reading it', async () => {
+    const manifest = await publishedManifest();
+    const leafRef = manifest.bhtmProof.artifacts.leafProof;
+    const tampered = (await publicArtifactLoader(leafRef.path)).slice();
+    tampered[tampered.length - 2] ^= 1;
 
     const status = await verifyProductionTrustChain({
-      manifestPath: DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
-      artifactLoader: async (path) => (
-        path === DEFAULT_TRUST_CHAIN_MANIFEST_PATH ? mutatedManifest : publicArtifactLoader(path)
-      ),
+      artifactLoader: async (path) => (path === leafRef.path ? tampered : publicArtifactLoader(path)),
       verifyAmdSignature: false,
     });
 
     expect(status.state).toBe('unverified');
-    expect(status.error).toContain('unsupported trust-chain buildKind unknown');
+    expect(status.error).toContain('leafProof: artifact sha256 mismatch');
+  });
+
+  it('rejects every build kind but snapshot', async () => {
+    // A delta manifest would need its starting state proved too; nothing
+    // here does that, so it must not pass on its tip alone.
+    for (const buildKind of ['delta', 'unknown']) {
+      const manifest = await publishedManifest();
+      manifest.anchor.buildKind = buildKind;
+
+      const status = await verifyProductionTrustChain({
+        artifactLoader: withManifest(manifest),
+        verifyAmdSignature: false,
+      });
+
+      expect(status.state).toBe('unverified');
+      expect(status.verified).toBeUndefined();
+      expect(status.error).toContain(`unsupported trust-chain buildKind ${buildKind}`);
+    }
   });
 });

@@ -11,10 +11,11 @@
 
 import type { ServerAttestPin } from './attest-pin.js';
 import type { DatabaseProofPin, DatabaseProofStatus } from './db-proof.js';
+import { DB_SCHEMA_VERSION, SCRIPT_KEY_LENGTH } from './constants.js';
 import { hexToBytes } from './hash.js';
 import { attestedRootBindsManifest } from './oram-source-proof.js';
 import {
-  catalogSchemaVersion,
+  requireDbV3Entry,
   databaseCatalogFromWasmJson,
   type DatabaseCatalog,
   type DatabaseCatalogEntry,
@@ -203,20 +204,15 @@ export class OramPirClientAdapter {
       : null;
     const perRequest = plan?.maxScriptHashesPerRequest
       ?? resolveMaxScriptHashesPerRequest(this.config.maxScriptHashesPerRequest);
-    const db = this.getCatalogEntry(dbId);
-    const schemaVersion = db ? catalogSchemaVersion(db) : 2;
+    requireDbV3Entry(this.catalog, dbId);
     const batches = splitOramScriptHashBatches(scriptHashes, perRequest);
     const results: (QueryResult | null)[] = [];
     for (const [i, batch] of batches.entries()) {
       onProgress?.('ORAM', `lookup ${i + 1}/${batches.length} (${batch.length} script hash${batch.length === 1 ? '' : 'es'})`);
-      const packed = packScriptHashes(batch, schemaVersion);
+      const packed = packScriptHashes(batch);
       const raw = plan
-        ? db
-          ? await client.queryBatchPadded(packed, dbId, plan.paddedSlotCount, schemaVersion)
-          : await client.queryBatchPadded(packed, dbId, plan.paddedSlotCount)
-        : db
-          ? await client.queryBatch(packed, dbId, schemaVersion)
-          : await client.queryBatch(packed, dbId);
+        ? await client.queryBatchPadded(packed, dbId, plan.paddedSlotCount, DB_SCHEMA_VERSION)
+        : await client.queryBatch(packed, dbId, DB_SCHEMA_VERSION);
       raw.forEach((value, j) => {
         const result = oramJsonResultToQueryResult(value);
         if (result) result.scriptHash = batch[j];
@@ -478,14 +474,14 @@ export function oramJsonResultToQueryResult(value: any): QueryResult | null {
   };
 }
 
-function packScriptHashes(hashes: Uint8Array[], schemaVersion: 2 | 3 = 2): Uint8Array {
-  const keyLength = schemaVersion === 3 ? 32 : 20;
-  const out = new Uint8Array(hashes.length * keyLength);
+/** Pack 32-byte script keys into one contiguous array. */
+function packScriptHashes(hashes: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(hashes.length * SCRIPT_KEY_LENGTH);
   for (let i = 0; i < hashes.length; i++) {
-    if (hashes[i].length !== keyLength) {
-      throw new Error(`scriptKey[${i}] must be ${keyLength} bytes for schema ${schemaVersion}, got ${hashes[i].length}`);
+    if (hashes[i].length !== SCRIPT_KEY_LENGTH) {
+      throw new Error(`scriptKey[${i}] must be ${SCRIPT_KEY_LENGTH} bytes, got ${hashes[i].length}`);
     }
-    out.set(hashes[i], i * keyLength);
+    out.set(hashes[i], i * SCRIPT_KEY_LENGTH);
   }
   return out;
 }

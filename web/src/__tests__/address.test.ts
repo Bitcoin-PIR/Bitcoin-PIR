@@ -2,8 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   addressToScriptPubKey,
   scriptPubKeyToAddress,
-  scriptHash,
-  sha256,
+  scriptHashV3,
   hexToBytes,
   bytesToHex,
 } from '../hash.js';
@@ -169,7 +168,6 @@ describe('addressToScriptPubKey and scriptPubKeyToAddress', () => {
         name: 'zero',
         address: 'bc1zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfaekas',
         spk: '52200000000000000000000000000000000000000000000000000000000000000000',
-        hash160: '061b858da678d6e82ccfdf2a7368d143c6a92c24',
         sha256: '379bfa9706fc3e3b0dbe80ff6615a46c781ca7124daf93e513c0f77f5bb12257',
         badBech32V1: 'bc1zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqupf6cj',
         testnetAddr: 'tb1zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq740e8l',
@@ -178,7 +176,6 @@ describe('addressToScriptPubKey and scriptPubKeyToAddress', () => {
         name: 'seq',
         address: 'bc1zqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sqfj5af',
         spk: '5220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f',
-        hash160: '5fd52de14e9db51b41aae7cf92dc219f09652bb8',
         sha256: '63b4a8e982c9719835da6096d4cf74ff5baae4fddbc3a44137b6453f8480aa43',
         badBech32V1: 'bc1zqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0s44zcct',
         testnetAddr: 'tb1zqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0shpym8x',
@@ -187,7 +184,6 @@ describe('addressToScriptPubKey and scriptPubKeyToAddress', () => {
         name: 'ab',
         address: 'bc1z4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4sn5lxde',
         spk: '5220abababababababababababababababababababababababababababababababab',
-        hash160: 'f8ae11d4eec418333f8d2999bbf9988b617ee62c',
         sha256: 'f1dd72fd4e0a20fae50f4af0dfe1e1de2df8de9d21fdfe79745c415bc9ebd79c',
         badBech32V1: 'bc1z4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4sxg02gm',
         testnetAddr: 'tb1z4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4syuffhk',
@@ -195,13 +191,12 @@ describe('addressToScriptPubKey and scriptPubKeyToAddress', () => {
     ];
 
     it.each(p2mrVectors)(
-      'matches Rust bitcoin crate P2MR address, spk, HASH160 and SHA256 ($name)',
-      ({ address, spk, hash160: expectedH160, sha256: expectedS256 }) => {
+      'matches Rust bitcoin crate P2MR address, spk and SHA256 script key ($name)',
+      ({ address, spk, sha256: expectedS256 }) => {
         expect(addressToScriptPubKey(address)).toBe(spk);
         expect(scriptPubKeyToAddress(spk)).toBe(address);
         const spkBytes = hexToBytes(spk);
-        expect(bytesToHex(scriptHash(spkBytes))).toBe(expectedH160);
-        expect(bytesToHex(sha256(spkBytes))).toBe(expectedS256);
+        expect(bytesToHex(scriptHashV3(spkBytes))).toBe(expectedS256);
       },
     );
 

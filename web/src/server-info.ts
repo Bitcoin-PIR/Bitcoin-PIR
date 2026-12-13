@@ -5,7 +5,9 @@
  * All backends extract their parameters from the same JSON structure.
  */
 
-import { REQ_GET_INFO_JSON, REQ_GET_DB_CATALOG, REQ_GET_DB_CATALOG_V2 } from './constants.js';
+import {
+  DB_SCHEMA_VERSION, REQ_GET_INFO_JSON, REQ_GET_DB_CATALOG_V2, SCRIPT_KEY_LENGTH, TAG_SIZE,
+} from './constants.js';
 import type { ManagedWebSocket } from './ws.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -16,9 +18,8 @@ export interface OnionPirInfoJson {
   chunk_bins_per_table: number;
   tag_seed: bigint;
   /**
-   * INDEX/CHUNK cuckoo master seeds (chain-derived for v2 DBs). `0n`
-   * when the server doesn't emit them (pre-ext server) — the client
-   * then keeps its legacy-constant default.
+   * INDEX/CHUNK cuckoo master seeds, derived from the chain anchor. `0n`
+   * when the server info omits them: the catalog entry carries them.
    */
   index_master_seed: bigint;
   chunk_master_seed: bigint;
@@ -97,45 +98,39 @@ export interface BucketMerkleInfoJson {
 }
 
 /**
- * Per-kind sibling-DB parameters for the per-group OnionPIR Merkle
- * (Phase 3 per-group redesign). One independent arity-`arity` Merkle
- * tree per PBC group; `k` = number of PBC groups = number of per-group
- * trees = FHE queries in one sibling pass; `num_pt` = plaintexts in
- * each per-group sibling DB. Mirrors the Rust `OnionMerkleKindInfo`.
+ * The OnionPIR Merkle trees of one kind (INDEX or DATA). Mirrors the Rust
+ * `OnionMerkleKindInfo`.
  */
 export interface OnionPirMerkleKindInfo {
-  /** Number of trees: the PBC groups in DB V2; in DB V3, 75 for INDEX and
-   * 1 for DATA. */
+  /** Number of trees: 75 for INDEX (one per PBC group), 1 for DATA (one
+   * tree over the packed entries). */
   k: number;
-  /** Plaintexts of each per-group sibling DB. 0 in DB V3, which has no
-   * sibling DB. */
+  /** Plaintexts of a sibling database. 0: the bins carry their siblings. */
   num_pt: number;
 }
 
 /**
- * Per-group OnionPIR Merkle metadata for one DB (Phase 3 redesign).
- *
- * Replaces the old flat per-table trees: there is now one independent
- * Merkle tree per PBC group (75 INDEX + 80 DATA), anchored by a single
- * `super_root` = SHA256 of the 155 concatenated per-group roots. Mirrors
- * the server's `append_onionpir_merkle_json` output and the Rust
+ * OnionPIR Merkle metadata for one DB: binary trees whose leaves are the
+ * bins, each bin ending in the sibling hashes of its lowest
+ * `in_bin_levels` levels. One tree per INDEX PBC group and one over the
+ * packed DATA entries, anchored by a single `super_root` over their roots.
+ * Mirrors the server's `append_onionpir_merkle_json` output and the Rust
  * `OnionMerkleInfo`.
  */
 export interface OnionPirMerkleInfoJson {
-  /** Merkle arity (children per internal node) — same for every tree. */
+  /** Merkle arity (children per internal node): 2. */
   arity: number;
-  /** Sibling levels stored at the end of every bin: 8 for a DB V3 database
-   * (binary trees, no sibling DB), absent for DB V2. */
+  /** Sibling levels stored at the end of every bin: 8. */
   in_bin_levels?: number;
-  /** SHA256 of the 155 concatenated per-group roots — the pinned anchor. */
+  /** Hash over the roots of every tree — the pinned anchor. */
   super_root: string;
-  /** SHA256 of the whole 155-tree tree-top blob (belt-and-suspenders). */
+  /** SHA256 of the whole tree-top blob (belt-and-suspenders). */
   tree_tops_hash: string;
   /** Byte length of the tree-top blob, as declared in the JSON. */
   tree_tops_size: number;
-  /** INDEX per-group sibling-DB parameters. */
+  /** INDEX trees. */
   index: OnionPirMerkleKindInfo;
-  /** DATA per-group sibling-DB parameters. */
+  /** DATA trees. */
   data: OnionPirMerkleKindInfo;
 }
 
@@ -321,36 +316,74 @@ export interface DatabaseCatalogEntry {
   dpfNChunk: number;
   /** Whether this database has per-bucket bin Merkle verification data. */
   hasBucketMerkle: boolean;
-  /**
-   * INDEX/CHUNK cuckoo master seeds delivered by the server (chain-derived
-   * for v2 DBs). 0n for a legacy server that doesn't emit the ext section.
-   */
+  /** INDEX/CHUNK cuckoo master seeds, derived from the chain anchor. */
   indexMasterSeed: bigint;
   chunkMasterSeed: bigint;
-  /** Chain-anchor kind: 0 = none (legacy), 1 = snapshot, 2 = delta. */
+  /** Chain-anchor kind: 0 = none, 1 = snapshot, 2 = delta. */
   anchorKind: number;
-  /** Hex of the raw anchor bytes (36/72), or "" for legacy DBs. */
+  /** Hex of the raw anchor bytes (36/72), or "" without an anchor. */
   anchorHex: string;
-  /** Defaults to V2 when an old server omits schema metadata. */
-  schemaVersion?: 2 | 3;
-  scriptHashLength?: 20 | 32;
-  tagSize?: 8;
-  indexSlotSize?: 13;
+  /**
+   * DB schema the server reports. This client queries DB V3 only (32-byte
+   * SHA-256 script keys, 8-byte tags): the catalog decoders reject a catalog
+   * that lists any other schema, and `requireDbV3` guards every query.
+   */
+  schemaVersion: number;
 }
 
-export function catalogSchemaVersion(db: DatabaseCatalogEntry): 2 | 3 {
-  const schemaVersion = db.schemaVersion ?? 2;
-  const scriptHashLength = db.scriptHashLength ?? (schemaVersion === 3 ? 32 : 20);
-  const tagSize = db.tagSize ?? 8;
-  const indexSlotSize = db.indexSlotSize ?? tagSize + 5;
-  if (
-    (schemaVersion !== 2 && schemaVersion !== 3) ||
-    (schemaVersion === 2 && (scriptHashLength !== 20 || tagSize !== 8 || indexSlotSize !== 13)) ||
-    (schemaVersion === 3 && (scriptHashLength !== 32 || tagSize !== 8 || indexSlotSize !== 13))
-  ) {
-    throw new Error(`Invalid DB schema tuple for db_id ${db.dbId}`);
+/** INDEX slot bytes of the DPF/HarmonyPIR tables: the tag and 5 bytes that
+ * locate the chunks. */
+const INDEX_SLOT_SIZE = TAG_SIZE + 5;
+
+/** Whether `db` is a DB V3 database. */
+export function isDbV3(db: Pick<DatabaseCatalogEntry, 'schemaVersion'>): boolean {
+  return db.schemaVersion === DB_SCHEMA_VERSION;
+}
+
+/**
+ * Throw unless `db` is a DB V3 database. A script key is SHA-256(scriptPubKey)
+ * and is meaningful to no other schema, so nothing else is queried or
+ * verified.
+ */
+export function requireDbV3(db: Pick<DatabaseCatalogEntry, 'dbId' | 'schemaVersion'>): void {
+  if (!isDbV3(db)) {
+    throw new Error(
+      `db_id ${db.dbId} is not a DB V3 database (schema ${db.schemaVersion ?? 'unspecified'}): ` +
+      'this client queries DB V3 only',
+    );
   }
-  return schemaVersion;
+}
+
+/** The DB V3 database `dbId` of `catalog`. Throws when the catalog is
+ * missing, does not list `dbId`, or lists it in another schema. */
+export function requireDbV3Entry(
+  catalog: DatabaseCatalog | null | undefined,
+  dbId: number,
+): DatabaseCatalogEntry {
+  if (!catalog) {
+    throw new Error(`No DB V3 database catalog from the server: db_id ${dbId} cannot be queried`);
+  }
+  const db = catalog.databases.find(entry => entry.dbId === dbId);
+  if (!db) throw new Error(`db_id ${dbId} is not in the server's database catalog`);
+  requireDbV3(db);
+  return db;
+}
+
+/** The schema fields of a DB V3 entry in the WASM catalog JSON. */
+const DB_V3_CATALOG_SCHEMA = {
+  schemaVersion: DB_SCHEMA_VERSION,
+  scriptHashLength: SCRIPT_KEY_LENGTH,
+  tagSize: TAG_SIZE,
+  indexSlotSize: INDEX_SLOT_SIZE,
+} as const;
+
+/** The schema fields of `db` for `WasmDatabaseCatalog.fromJson`. Throws
+ * unless `db` is a DB V3 database. */
+export function dbV3CatalogSchema(
+  db: Pick<DatabaseCatalogEntry, 'dbId' | 'schemaVersion'>,
+): typeof DB_V3_CATALOG_SCHEMA {
+  requireDbV3(db);
+  return DB_V3_CATALOG_SCHEMA;
 }
 
 export interface DatabaseCatalog {
@@ -416,25 +449,27 @@ export function databaseCatalogFromWasmJson(raw: any): DatabaseCatalog {
         ),
         anchorKind: asNumber(db.anchorKind ?? 0, `databases[${index}].anchorKind`),
         anchorHex: typeof db.anchorHex === 'string' ? db.anchorHex : '',
-        schemaVersion: asNumber(db.schemaVersion ?? 2, `databases[${index}].schemaVersion`) as 2 | 3,
-        scriptHashLength: asNumber(
-          db.scriptHashLength ?? 20,
-          `databases[${index}].scriptHashLength`,
-        ) as 20 | 32,
-        tagSize: asNumber(db.tagSize ?? 8, `databases[${index}].tagSize`) as 8,
-        indexSlotSize: asNumber(
-          db.indexSlotSize ?? 13,
-          `databases[${index}].indexSlotSize`,
-        ) as 13,
+        schemaVersion: dbV3SchemaFromWasmJson(db, index),
       };
     }),
   };
-  catalog.databases.forEach(catalogSchemaVersion);
   return catalog;
 }
 
-/** Pre-built requests: [4B len=1 LE][1B variant] */
-const CATALOG_REQUEST = new Uint8Array([1, 0, 0, 0, REQ_GET_DB_CATALOG]);
+/** The schema of one WASM catalog entry, which must be the DB V3 tuple. */
+function dbV3SchemaFromWasmJson(db: any, index: number): number {
+  for (const [field, expected] of Object.entries(DB_V3_CATALOG_SCHEMA)) {
+    if (db[field] !== expected) {
+      throw new Error(
+        `WASM database catalog entry ${index} (db_id ${db.dbId}) is not a DB V3 database: ` +
+        `${field} is ${db[field] ?? 'absent'}, expected ${expected}`,
+      );
+    }
+  }
+  return DB_SCHEMA_VERSION;
+}
+
+/** Pre-built request: [4B len=1 LE][1B variant] */
 const CATALOG_V2_REQUEST = new Uint8Array([1, 0, 0, 0, REQ_GET_DB_CATALOG_V2]);
 
 /**
@@ -447,7 +482,13 @@ const CATALOG_V2_REQUEST = new Uint8Array([1, 0, 0, 0, REQ_GET_DB_CATALOG_V2]);
  *     [4B base_height LE][4B height LE]
  *     [4B index_bins LE][4B chunk_bins LE]
  *     [1B index_k][1B chunk_k][8B tag_seed LE]
- *     [1B dpf_n_index][1B dpf_n_chunk]
+ *     [1B dpf_n_index][1B dpf_n_chunk][1B has_bucket_merkle]
+ *   [1B 0x01] per database: [8B index_master_seed LE][8B chunk_master_seed LE]
+ *     [1B anchor_kind][36B snapshot anchor | 72B delta anchor | nothing]
+ *   [1B 0x02] per database: [1B schema_version][1B script_hash_len][1B tag_size]
+ *
+ * Every database must be DB V3 (schema tuple 3, 32, 8): a catalog without
+ * the schema block, or with any other tuple, is rejected.
  */
 export function decodeDatabaseCatalog(data: Uint8Array): DatabaseCatalog {
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -478,21 +519,19 @@ export function decodeDatabaseCatalog(data: Uint8Array): DatabaseCatalog {
       indexBinsPerTable, chunkBinsPerTable,
       indexK, chunkK, tagSeed,
       dpfNIndex, dpfNChunk, hasBucketMerkle,
-      // Patched from the trailing ext section below; defaults for a
-      // legacy server that doesn't emit it.
+      // Set from the trailing sections below.
       indexMasterSeed: 0n, chunkMasterSeed: 0n, anchorKind: 0, anchorHex: "",
-      schemaVersion: 2, scriptHashLength: 20, tagSize: 8, indexSlotSize: 13,
+      schemaVersion: 0,
     });
   }
 
-  // Trailing ext section (CATALOG_EXT_V1 = 0x01): per-entry master seeds
-  // + chain anchor. Mirrors runtime::protocol::encode_db_catalog. A
-  // pre-ext server stops after the entries above, leaving the defaults.
+  // Trailing section CATALOG_EXT_V1 (0x01): per-entry master seeds + chain
+  // anchor. Mirrors runtime::protocol::encode_db_catalog.
   const CATALOG_EXT_V1 = 0x01;
   if (pos < data.length && data[pos] === CATALOG_EXT_V1) {
     pos++;
     for (const db of databases) {
-      if (pos + 17 > data.length) break; // truncated ext — keep defaults
+      if (pos + 17 > data.length) throw new Error('Truncated catalog seed extension');
       db.indexMasterSeed = dv.getBigUint64(pos, true); pos += 8;
       db.chunkMasterSeed = dv.getBigUint64(pos, true); pos += 8;
       const kind = data[pos++];
@@ -506,56 +545,62 @@ export function decodeDatabaseCatalog(data: Uint8Array): DatabaseCatalog {
     }
   }
 
+  // Trailing section CATALOG_EXT_V2 (0x02): per-entry schema tuple. A server
+  // emits it when it holds a DB V3 database.
   const CATALOG_EXT_V2 = 0x02;
   if (pos < data.length && data[pos] === CATALOG_EXT_V2) {
     pos++;
     for (const db of databases) {
       if (pos + 3 > data.length) throw new Error('Truncated catalog schema extension');
-      const tuple = [data[pos], data[pos + 1], data[pos + 2]];
+      const [schemaVersion, scriptHashLength, tagSize] = data.subarray(pos, pos + 3);
       pos += 3;
-      if (tuple[0] === 2 && tuple[1] === 20 && tuple[2] === 8) {
-        Object.assign(db, { schemaVersion: 2, scriptHashLength: 20, tagSize: 8, indexSlotSize: 13 });
-      } else if (tuple[0] === 3 && tuple[1] === 32 && tuple[2] === 8) {
-        Object.assign(db, { schemaVersion: 3, scriptHashLength: 32, tagSize: 8, indexSlotSize: 13 });
-      } else {
-        throw new Error(`Invalid catalog schema tuple for db_id ${db.dbId}: ${tuple.join(',')}`);
+      if (
+        schemaVersion !== DB_SCHEMA_VERSION ||
+        scriptHashLength !== SCRIPT_KEY_LENGTH ||
+        tagSize !== TAG_SIZE
+      ) {
+        throw new Error(
+          `db_id ${db.dbId} is not a DB V3 database (schema tuple ` +
+          `${schemaVersion},${scriptHashLength},${tagSize}): this client queries DB V3 only`,
+        );
       }
+      db.schemaVersion = schemaVersion;
     }
+  } else if (databases.length > 0) {
+    throw new Error(
+      'Database catalog has no schema section: the server lists no DB V3 database, ' +
+      'and this client queries DB V3 only',
+    );
   }
-  databases.forEach(catalogSchemaVersion);
   return { databases };
 }
 
 /**
- * Fetch the database catalog from a connected server.
- *
- * Asks for the schema-aware catalog (0x16) first. A server that predates it
- * answers RESP_ERROR and keeps the connection; the legacy catalog (0x02) is
- * then all such a server can hold, DB V2 entries.
+ * Fetch the database catalog from a connected server with
+ * `REQ_GET_DB_CATALOG_V2` (0x16), the request a server that holds DB V3
+ * databases answers. There is no other catalog request: a server that
+ * rejects it cannot be queried.
  *
  * Wire format:
- *   Request:  [4B len=1 LE][1B variant]
- *   Response: [4B len LE][1B variant][catalog bytes...]
+ *   Request:  [4B len=1 LE][1B 0x16]
+ *   Response: [4B len LE][1B 0x16][catalog bytes...]
  */
 export async function fetchDatabaseCatalog(
   ws: Pick<ManagedWebSocket, 'sendRaw'>,
   onRoundtrip?: (requestBytes: number, responseBytes: number) => void,
 ): Promise<DatabaseCatalog> {
-  let request = CATALOG_V2_REQUEST;
-  let raw = await ws.sendRaw(request);
+  const request = CATALOG_V2_REQUEST;
+  const raw = await ws.sendRaw(request);
   onRoundtrip?.(request.length, raw.length);
   if (raw.length >= 5 && raw[4] === 0xFF) {
-    request = CATALOG_REQUEST;
-    raw = await ws.sendRaw(request);
-    onRoundtrip?.(request.length, raw.length);
+    throw new Error(
+      'Server rejected the database catalog request (0x16): it does not serve DB V3 databases',
+    );
   }
   if (raw.length < 6) {
     throw new Error('Database catalog response too short');
   }
   const variant = raw[4];
-  if (variant === 0xFF) {
-    throw new Error('Server returned error for database catalog request');
-  }
   if (variant !== request[4]) {
     throw new Error(`Unexpected database catalog response 0x${variant.toString(16)}`);
   }

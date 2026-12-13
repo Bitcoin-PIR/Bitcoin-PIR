@@ -4,6 +4,17 @@
  * Must match tools/db-builder/src/common.rs exactly.
  */
 
+// ─── Database schema ──────────────────────────────────────────────────────────
+
+/** The database schema this client queries: DB V3. */
+export const DB_SCHEMA_VERSION = 3;
+
+/** Bytes of a script key: SHA-256(scriptPubKey). */
+export const SCRIPT_KEY_LENGTH = 32;
+
+/** Bytes of the keyed fingerprint tag in an INDEX slot. */
+export const TAG_SIZE = 8;
+
 // ─── Index-level constants ────────────────────────────────────────────────────
 
 /** Number of Batch PIR groups (index level) */
@@ -29,18 +40,13 @@ export const CHUNK_MASTER_SEED = 0xa3f7c2d918e4b065n;
 // ─── Protocol constants ────────────────────────────────────────────────────
 
 export const REQ_GET_INFO_JSON = 0x03;
-export const REQ_GET_DB_CATALOG = 0x02;
-/** Schema-aware catalog: every database. The legacy answer is DB V2 only. */
+/** The database catalog, with each database's schema. */
 export const REQ_GET_DB_CATALOG_V2 = 0x16;
 
-// ─── OnionPIR per-bin Merkle constants (arity=120, two trees) ───────────────
+// ─── OnionPIR Merkle tree-tops ──────────────────────────────────────────────
 
-export const REQ_ONIONPIR_MERKLE_INDEX_SIBLING = 0x53;
-export const RESP_ONIONPIR_MERKLE_INDEX_SIBLING = 0x53;
 export const REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP = 0x54;
 export const RESP_ONIONPIR_MERKLE_INDEX_TREE_TOP = 0x54;
-export const REQ_ONIONPIR_MERKLE_DATA_SIBLING = 0x55;
-export const RESP_ONIONPIR_MERKLE_DATA_SIBLING = 0x55;
 export const REQ_ONIONPIR_MERKLE_DATA_TREE_TOP = 0x56;
 export const RESP_ONIONPIR_MERKLE_DATA_TREE_TOP = 0x56;
 

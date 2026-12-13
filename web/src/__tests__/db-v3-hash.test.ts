@@ -24,7 +24,7 @@ describe('DB V3 hash parity', () => {
     );
   });
 
-  it('rejects V2-sized keys', () => {
+  it('rejects keys that are not 32 bytes', () => {
     expect(() => deriveGroupsV3(new Uint8Array(20))).toThrow();
     expect(() => cuckooHashV3(new Uint8Array(20), 1n, 10)).toThrow();
     expect(() => computeTagV3(1n, new Uint8Array(20))).toThrow();

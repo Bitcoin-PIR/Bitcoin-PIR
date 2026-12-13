@@ -21,43 +21,31 @@ export function splitmix64(x: bigint): bigint {
   return x;
 }
 
-/** Read first 8 bytes of a script_hash as u64 LE */
+/** Read bytes 0..8 of a 32-byte script key as u64 LE */
 function shA(data: Uint8Array): bigint {
   const dv = new DataView(data.buffer, data.byteOffset, 8);
   return dv.getBigUint64(0, true);
 }
 
-/** Read bytes 8..16 of a script_hash as u64 LE */
+/** Read bytes 8..16 of a 32-byte script key as u64 LE */
 function shB(data: Uint8Array): bigint {
   const dv = new DataView(data.buffer, data.byteOffset + 8, 8);
   return dv.getBigUint64(0, true);
 }
 
-/** Read bytes 16..20 of a script_hash as u32 LE, zero-extended to u64 */
-function shC(data: Uint8Array): bigint {
-  const dv = new DataView(data.buffer, data.byteOffset + 16, 4);
-  return BigInt(dv.getUint32(0, true));
-}
-
+/** Read bytes 16..24 of a 32-byte script key as u64 LE */
 function shC64(data: Uint8Array): bigint {
   return new DataView(data.buffer, data.byteOffset + 16, 8).getBigUint64(0, true);
 }
 
+/** Read bytes 24..32 of a 32-byte script key as u64 LE */
 function shD(data: Uint8Array): bigint {
   return new DataView(data.buffer, data.byteOffset + 24, 8).getBigUint64(0, true);
 }
 
 // ─── Fingerprint tag computation ────────────────────────────────────────────
 
-/** Compute an 8-byte fingerprint tag for a script_hash using a keyed hash */
-export function computeTag(tagSeed: bigint, scriptHash: Uint8Array): bigint {
-  let h = (shA(scriptHash) ^ tagSeed) & MASK64;
-  h = (h ^ shB(scriptHash)) & MASK64;
-  h = splitmix64((h ^ shC(scriptHash)) & MASK64);
-  return h;
-}
-
-/** DB V3: 8-byte domain-separated keyed SHA-256 fingerprint. The seed is
+/** 8-byte domain-separated keyed SHA-256 fingerprint. The seed is
  * inside the hash, so which script keys share a tag depends on the seed. */
 export function computeTagV3(tagSeed: bigint, scriptHash: Uint8Array): Uint8Array {
   if (scriptHash.length !== 32) {
@@ -73,38 +61,14 @@ export function computeTagV3(tagSeed: bigint, scriptHash: Uint8Array): Uint8Arra
 
 // ─── Index-level group assignment ──────────────────────────────────────────
 
-/** Hash script_hash with a nonce for group assignment */
-function hashForGroup(scriptHash: Uint8Array, nonce: bigint): bigint {
-  let h = (shA(scriptHash) + ((nonce * 0x9e3779b97f4a7c15n) & MASK64)) & MASK64;
-  h = (h ^ shB(scriptHash)) & MASK64;
-  h = splitmix64((h ^ shC(scriptHash)) & MASK64);
-  return h;
-}
-
+/** Hash a script key with a nonce for group assignment */
 function hashForGroupV3(scriptHash: Uint8Array, nonce: bigint): bigint {
   const h = (shA(scriptHash) + ((nonce * 0x9e3779b97f4a7c15n) & MASK64)) & MASK64;
   const mixed = splitmix64((h ^ shB(scriptHash)) & MASK64);
   return splitmix64(((mixed ^ shC64(scriptHash)) ^ shD(scriptHash)) & MASK64);
 }
 
-/** Derive NUM_HASHES (3) distinct group indices for a script_hash */
-export function deriveGroups(scriptHash: Uint8Array): number[] {
-  const groups: number[] = [];
-  let nonce = 0n;
-
-  while (groups.length < NUM_HASHES) {
-    const h = hashForGroup(scriptHash, nonce);
-    const group = Number(h % BigInt(K));
-    nonce += 1n;
-
-    if (!groups.includes(group)) {
-      groups.push(group);
-    }
-  }
-
-  return groups;
-}
-
+/** Derive NUM_HASHES (3) distinct group indices for a script key */
 export function deriveGroupsV3(scriptHash: Uint8Array): number[] {
   if (scriptHash.length !== 32) throw new Error('DB V3 script hash must be 32 bytes');
   const groups: number[] = [];
@@ -119,14 +83,7 @@ export function deriveGroupsV3(scriptHash: Uint8Array): number[] {
 
 // ─── Index-level cuckoo hashing ────────────────────────────────────────────
 
-/** Cuckoo hash: hash a script_hash with a derived key, return a bin index */
-export function cuckooHash(scriptHash: Uint8Array, key: bigint, numBins: number): number {
-  let h = (shA(scriptHash) ^ key) & MASK64;
-  h = (h ^ shB(scriptHash)) & MASK64;
-  h = splitmix64((h ^ shC(scriptHash)) & MASK64);
-  return Number(h % BigInt(numBins));
-}
-
+/** Cuckoo hash: hash a script key with a derived key, return a bin index */
 export function cuckooHashV3(scriptHash: Uint8Array, key: bigint, numBins: number): number {
   if (scriptHash.length !== 32) throw new Error('DB V3 script hash must be 32 bytes');
   const h = (shA(scriptHash) ^ key) & MASK64;
@@ -168,7 +125,7 @@ export function cuckooHashInt(chunkId: number, key: bigint, numBins: number): nu
   return Number(splitmix64((BigInt(chunkId) ^ key) & MASK64) % BigInt(numBins));
 }
 
-// ─── Merkle sibling integer-keyed hashing ─────────────────────────────────
+// ─── Cuckoo key derivation ────────────────────────────────────────────────
 
 /** Derive a cuckoo hash function key for a given (masterSeed, groupId, hashFn). */
 export function deriveCuckooKeyGeneric(masterSeed: bigint, groupId: number, hashFn: number): bigint {
@@ -197,29 +154,14 @@ export function sha512(data: Uint8Array): Uint8Array {
   return new Uint8Array(lib.sha512().update(data).digest());
 }
 
-/** Compute RIPEMD160 hash */
-export function ripemd160(data: Uint8Array): Uint8Array {
-  const lib = (hashJs as any).default || hashJs;
-  return new Uint8Array(lib.ripemd160().update(data).digest());
-}
-
-/** Compute HASH160 = RIPEMD160(SHA256(script)) */
-export function scriptHash(scriptPubkey: Uint8Array): Uint8Array {
-  return ripemd160(sha256(scriptPubkey));
-}
-
-/** DB V3 key = SHA-256(scriptPubKey). */
+/** Script key of a database entry: SHA-256(scriptPubKey), 32 bytes. */
 export function scriptHashV3(scriptPubkey: Uint8Array): Uint8Array {
   return sha256(scriptPubkey);
 }
 
-/**
- * Query keys for scriptPubKeys (hex) in one DB schema: HASH160 for DB V2,
- * SHA-256 for DB V3. A key is only valid for a database of its schema.
- */
-export function scriptKeysForSchema(spkHexes: string[], schemaVersion: 2 | 3): Uint8Array[] {
-  const derive = schemaVersion === 3 ? scriptHashV3 : scriptHash;
-  return spkHexes.map(spkHex => derive(hexToBytes(spkHex)));
+/** Query keys for scriptPubKeys (hex), one 32-byte script key each. */
+export function scriptKeys(spkHexes: string[]): Uint8Array[] {
+  return spkHexes.map(spkHex => scriptHashV3(hexToBytes(spkHex)));
 }
 
 // ─── Bitcoin address encoding ─────────────────────────────────────────────

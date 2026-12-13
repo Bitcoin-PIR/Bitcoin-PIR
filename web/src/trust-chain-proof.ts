@@ -14,8 +14,12 @@ import { verifyDatabaseProofAgainstPin } from './db-proof.js';
 import { bytesToHex, sha256 } from './hash.js';
 import { fetchProofArtifactBytesV1 } from './proof-artifact-fetch.js';
 
-export const DEFAULT_TRUST_CHAIN_MANIFEST_PATH = '/proofs/trust-chain/delta_940611_948454.json';
+/** The trust-chain manifest of the production database: the DB V3 snapshot
+ * of mainnet 976,083, db 0. */
+export const DEFAULT_TRUST_CHAIN_MANIFEST_PATH = '/proofs/trust-chain/snapshot_976083_v3_db0.json';
 
+/** The published trust-chain manifest for a verified database proof, if
+ * there is one. */
 export function trustChainManifestPathForDatabase(
   proof: Pick<
     VerifiedDatabaseProof,
@@ -26,9 +30,6 @@ export function trustChainManifestPathForDatabase(
     proof.dbId === 0 && proof.buildKind === 'snapshot' && proof.fromHeight === 0 && proof.height === 976083 &&
     proof.proofVersion === 3
   ) {
-    return '/proofs/trust-chain/snapshot_976083_v3_db0.json';
-  }
-  if (proof.dbId === 1 && proof.buildKind === 'delta' && proof.fromHeight === 940611 && proof.height === 948454) {
     return DEFAULT_TRUST_CHAIN_MANIFEST_PATH;
   }
   return undefined;
@@ -48,10 +49,10 @@ export interface TrustChainManifest {
   anchor: {
     network: string;
     dbId: number;
-    buildKind: 'snapshot' | 'delta' | string;
+    /** Only `'snapshot'` verifies. */
+    buildKind: string;
     fromHeight: number;
     fromBlockHashHex: string;
-    fromMuhashHex?: string;
     height: number;
     blockHashHex: string;
     muhashHex: string;
@@ -69,8 +70,6 @@ export interface TrustChainManifest {
     /** Omitted by historical Turin proofs. */
     amdProduct?: 'Turin' | 'Milan';
     chunk: string;
-    fromLeafIndex?: number;
-    fromLeafHashHex?: string;
     leafIndex: number;
     treeSize: number;
     leafHashHex: string;
@@ -93,7 +92,6 @@ export interface TrustChainCheck {
 
 export interface VerifiedTrustChain {
   manifest: TrustChainManifest;
-  fromLeaf?: VerifiedBhtmLeafProof;
   leaf: VerifiedBhtmLeafProof;
   attestation: BhtmAttestationV2;
 }
@@ -166,14 +164,6 @@ export async function verifyProductionTrustChain(
       }
     }
 
-    let fromLeaf: VerifiedBhtmLeafProof | undefined;
-    if (manifest.anchor.buildKind === 'delta') {
-      fromLeaf = verifyBhtmLeafProofJson(
-        JSON.parse(decodeUtf8(requiredArtifact(bhtmArtifactBytes, 'fromLeafProof'))),
-      );
-      checks.push({ name: 'BHTM delta from leaf proof verified', state: 'verified' });
-    }
-
     const leaf = verifyBhtmLeafProofJson(
       JSON.parse(decodeUtf8(requiredArtifact(bhtmArtifactBytes, 'leafProof'))),
     );
@@ -204,21 +194,9 @@ export async function verifyProductionTrustChain(
     checks.push(checkFromMismatches('BHTM report-data and measurement matched', mismatches, reportBefore));
 
     const leafBefore = mismatches.length;
-    if (fromLeaf) {
-      compareFromLeafToManifestAndDbAnchor(fromLeaf, manifest, mismatches);
-      compareLeafPositionToAttestation('BHTM from leaf', fromLeaf, attestation, mismatches);
-      compareHex('BHTM endpoint shared tree_root', fromLeaf.treeRootHex, leaf.treeRootHex, mismatches);
-      if (fromLeaf.treeSize !== leaf.treeSize) {
-        mismatches.push(`BHTM endpoint shared tree_size: expected ${leaf.treeSize}, got ${fromLeaf.treeSize}`);
-      }
-    }
     compareLeafToManifestAndDbAnchor(leaf, manifest, mismatches);
     compareLeafPositionToAttestation('BHTM latest leaf', leaf, attestation, mismatches);
-    checks.push(checkFromMismatches(
-      fromLeaf ? 'DB delta endpoints match BHTM leaves and shared root' : 'DB anchor matches BHTM leaf',
-      mismatches,
-      leafBefore,
-    ));
+    checks.push(checkFromMismatches('DB anchor matches BHTM leaf', mismatches, leafBefore));
 
     const statsBefore = mismatches.length;
     compareStatsAndJobToManifest(bhtmArtifactBytes, manifest, mismatches);
@@ -238,7 +216,7 @@ export async function verifyProductionTrustChain(
       state,
       manifestPath,
       manifest,
-      verified: state === 'verified' ? { manifest, fromLeaf, leaf, attestation } : undefined,
+      verified: state === 'verified' ? { manifest, leaf, attestation } : undefined,
       checks,
       mismatches,
     };
@@ -263,11 +241,10 @@ export async function verifyProductionTrustChain(
 export function trustChainPinFromManifest(manifest: TrustChainManifest): DatabaseProofPin {
   return {
     dbId: manifest.anchor.dbId,
-    buildKind: manifest.anchor.buildKind as 'snapshot' | 'delta',
+    buildKind: manifest.anchor.buildKind as 'snapshot',
     fromHeight: manifest.anchor.fromHeight,
     height: manifest.anchor.height,
     fromBlockHashHex: manifest.anchor.fromBlockHashHex,
-    fromMuhashHex: manifest.anchor.fromMuhashHex,
     blockHashHex: manifest.anchor.blockHashHex,
     muhashHex: manifest.anchor.muhashHex,
     bucketSuperRootHex: manifest.anchor.bucketSuperRootHex,
@@ -331,29 +308,12 @@ function compareManifestToDbPin(
 ): void {
   const pinFromManifest = trustChainPinFromManifest(manifest);
   compareTrustChainBinding(pinFromManifest, pin, 'manifest DB pin', mismatches);
-  if (manifest.anchor.buildKind === 'delta') {
-    if (!pin.fromMuhashHex) {
-      mismatches.push('production DB pin is missing delta fromMuhashHex');
-    } else {
-      compareHex(
-        'manifest delta from MuHash pin',
-        manifest.anchor.fromMuhashHex ?? '',
-        pin.fromMuhashHex,
-        mismatches,
-      );
-    }
-  }
 }
 
 /**
- * Bind a current database proof to the historical Bitcoin/MuHash manifest.
- *
- * The trust-chain manifest embeds a v1 database proof. A v2 re-attestation of
- * the same serving images intentionally has a different params hash and
- * builder identity, because v2 commits the typed Onion layout and image
- * digests and was produced by a newer builder. Those version-specific fields
- * are authenticated by `expectedDbPin` below; the cross-version bridge only
- * compares the Bitcoin endpoints and resulting database roots.
+ * Bind a database proof to the Bitcoin/MuHash manifest: the Bitcoin
+ * endpoints and the resulting database roots. The builder identity, params
+ * hash and typed Onion layout are authenticated by `expectedDbPin`.
  */
 function compareTrustChainBinding(
   actual: DatabaseProofPin | VerifiedDatabaseProof,
@@ -428,26 +388,6 @@ function compareLeafToManifestAndDbAnchor(
   compareHex('BHTM leaf Core MuHash', leaf.coreMuhashDisplayHex, manifest.anchor.muhashHex, mismatches);
   compareHex('BHTM leaf hash', leaf.leafHashHex, manifest.bhtmProof.leafHashHex, mismatches);
   compareHex('BHTM leaf tree_root', leaf.treeRootHex, manifest.bhtmProof.treeRootHex, mismatches);
-}
-
-function compareFromLeafToManifestAndDbAnchor(
-  leaf: VerifiedBhtmLeafProof,
-  manifest: TrustChainManifest,
-  mismatches: string[],
-): void {
-  if (leaf.height !== manifest.anchor.fromHeight) {
-    mismatches.push(`BHTM from leaf height: expected ${manifest.anchor.fromHeight}, got ${leaf.height}`);
-  }
-  if (leaf.leafIndex !== manifest.bhtmProof.fromLeafIndex) {
-    mismatches.push(`BHTM from leaf index: expected ${manifest.bhtmProof.fromLeafIndex}, got ${leaf.leafIndex}`);
-  }
-  if (leaf.treeSize !== manifest.bhtmProof.treeSize) {
-    mismatches.push(`BHTM from leaf tree size: expected ${manifest.bhtmProof.treeSize}, got ${leaf.treeSize}`);
-  }
-  compareHex('BHTM from leaf block hash', leaf.blockHashDisplayHex, manifest.anchor.fromBlockHashHex, mismatches);
-  compareHex('BHTM from leaf Core MuHash', leaf.coreMuhashDisplayHex, manifest.anchor.fromMuhashHex ?? '', mismatches);
-  compareHex('BHTM from leaf hash', leaf.leafHashHex, manifest.bhtmProof.fromLeafHashHex ?? '', mismatches);
-  compareHex('BHTM from leaf tree_root', leaf.treeRootHex, manifest.bhtmProof.treeRootHex, mismatches);
 }
 
 function compareLeafPositionToAttestation(
@@ -528,28 +468,13 @@ function validateManifestShape(manifest: TrustChainManifest): void {
   if (!manifest.anchor || !manifest.databaseProof || !manifest.bhtmProof) {
     throw new Error('trust-chain manifest missing anchor/databaseProof/bhtmProof');
   }
-  if (manifest.anchor.buildKind !== 'snapshot' && manifest.anchor.buildKind !== 'delta') {
-    throw new Error(`unsupported trust-chain buildKind ${manifest.anchor.buildKind}`);
+  // A snapshot has one Bitcoin endpoint, the leaf of its tip. A delta would
+  // need its starting state proved as well, which this verifier does not do.
+  if (manifest.anchor.buildKind !== 'snapshot') {
+    throw new Error(
+      `unsupported trust-chain buildKind ${manifest.anchor.buildKind}: only snapshot manifests verify`,
+    );
   }
-  if (manifest.anchor.buildKind === 'delta') {
-    if (!isHexBytes(manifest.anchor.fromMuhashHex, 32)) {
-      throw new Error('delta trust-chain manifest missing or invalid anchor.fromMuhashHex');
-    }
-    if (!manifest.bhtmProof.artifacts?.fromLeafProof) {
-      throw new Error('delta trust-chain manifest missing BHTM fromLeafProof artifact');
-    }
-    if (!Number.isInteger(manifest.bhtmProof.fromLeafIndex)) {
-      throw new Error('delta trust-chain manifest missing BHTM fromLeafIndex');
-    }
-    if (!isHexBytes(manifest.bhtmProof.fromLeafHashHex, 32)) {
-      throw new Error('delta trust-chain manifest missing or invalid BHTM fromLeafHashHex');
-    }
-  }
-}
-
-function isHexBytes(value: unknown, byteLength: number): value is string {
-  return typeof value === 'string'
-    && new RegExp(`^(?:0x)?[0-9a-fA-F]{${byteLength * 2}}$`).test(value.trim());
 }
 
 function decodeUtf8(bytes: Uint8Array): string {

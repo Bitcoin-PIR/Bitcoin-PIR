@@ -1,7 +1,9 @@
 /**
- * A DB V3 OnionPIR database end to end against a scripted server: the bins
- * carry their Merkle paths, the client verifies them against the tree-tops
- * it fetched once, and no sibling round (0x53 / 0x55) is ever sent.
+ * An OnionPIR database end to end against a scripted server: the bins carry
+ * their Merkle paths, the client verifies them against the tree-tops it
+ * fetched once, and it never sends a Merkle sibling query (0x53 / 0x55).
+ * The wire shape is the same whatever a query finds, and a database the
+ * catalog does not list as DB V3 is never queried.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BufferingLeakageRecorder } from '../leakage.js';
@@ -92,8 +94,9 @@ function tree(leaves: Uint8Array[]) {
   return { top: levels[IN_BIN_LEVELS], root: levels[levels.length - 1][0], path };
 }
 
-/** The one-database DB V3 catalog a server answers 0x16 with. */
-function catalogBody(): Uint8Array {
+/** The one-database catalog a server answers 0x16 with: DB V3 unless
+ * another schema tuple is given. */
+function catalogBody(schema: number[] = [3, 32, 8]): Uint8Array {
   const name = new TextEncoder().encode('main');
   const out = new Uint8Array(1 + 3 + name.length + 4 * 4 + 2 + 8 + 2 + 1 + 1 + 17 + 1 + 3);
   const dv = new DataView(out.buffer);
@@ -118,18 +121,22 @@ function catalogBody(): Uint8Array {
   dv.setBigUint64(pos, CHUNK_SEED, true); pos += 8;
   out[pos++] = 0; // no anchor
   out[pos++] = 0x02; // schema extension
-  out.set([3, 32, 8], pos); pos += 3;
+  out.set(schema, pos); pos += 3;
   expect(pos).toBe(out.length);
   return out;
 }
 
-type Mode = 'found' | 'not-found' | 'whale' | 'ambiguous';
-type Tamper = 'none' | 'index-slot' | 'index-path' | 'index-other-bin' | 'chunk-data' | 'chunk-path' | 'v2-anchor';
+type Mode = 'found' | 'found-h1' | 'not-found' | 'whale' | 'ambiguous';
+type Tamper = 'none' | 'index-slot' | 'index-path' | 'index-other-bin' | 'chunk-data' | 'chunk-path' | 'plain-anchor';
 
 function buildScenario(target: Uint8Array, mode: Mode, tamper: Tamper) {
   const tag = computeTagV3(TAG_SEED, target);
   const group = deriveGroupsV3(target)[0];
-  const targetBin = cuckooHashV3(target, deriveCuckooKeyGeneric(INDEX_SEED, group, 0), BINS);
+  const cuckooBin = (h: number) =>
+    cuckooHashV3(target, deriveCuckooKeyGeneric(INDEX_SEED, group, h), BINS);
+  // The script's entry sits in its first cuckoo bin, or its second.
+  const targetBin = cuckooBin(mode === 'found-h1' ? 1 : 0);
+  if (cuckooBin(0) === cuckooBin(1)) throw new Error('fixture: the two cuckoo bins must differ');
 
   // INDEX: every bin of every group, a few filler slots so that bins differ.
   const indexBins = Array.from({ length: K }, (_, g) =>
@@ -148,8 +155,7 @@ function buildScenario(target: Uint8Array, mode: Mode, tamper: Tamper) {
   }
   if (mode === 'ambiguous') {
     // The script's other cuckoo bin holds its tag with another entry.
-    const otherBin = cuckooHashV3(target, deriveCuckooKeyGeneric(INDEX_SEED, group, 1), BINS);
-    if (otherBin === targetBin) throw new Error('fixture: the two cuckoo bins must differ');
+    const otherBin = cuckooBin(1);
     const bin = indexBins[group][otherBin];
     bin.set(tag, 2 * SLOT);
     new DataView(bin.buffer).setUint16(2 * SLOT + 12, 5, true); // byte_offset
@@ -189,9 +195,9 @@ function buildScenario(target: Uint8Array, mode: Mode, tamper: Tamper) {
   for (const p of parts) { treeTopsBlob.set(p, off); off += p.length; }
 
   const roots = indexTrees.map((t) => t.root);
-  // The DB V2 anchor over the same roots: plain concatenation, no domain.
-  const v2Anchor = sha256(Uint8Array.from([...roots, chunkTree.root].flatMap((r) => [...r])));
-  const anchor = tamper === 'v2-anchor' ? v2Anchor : superRoot(roots, chunkTree.root);
+  // An anchor over the same roots without the DB V3 domain: plain concatenation.
+  const plainAnchor = sha256(Uint8Array.from([...roots, chunkTree.root].flatMap((r) => [...r])));
+  const anchor = tamper === 'plain-anchor' ? plainAnchor : superRoot(roots, chunkTree.root);
 
   // What a cheating server returns instead of the committed bytes.
   if (tamper === 'index-slot') indexBins[group][targetBin][SLOT + 5] ^= 1; // another script's slot
@@ -244,7 +250,13 @@ function buildScenario(target: Uint8Array, mode: Mode, tamper: Tamper) {
   return { indexBins, entry, treeTopsBlob, infoJson };
 }
 
-async function run(mode: Mode, tamper: Tamper = 'none') {
+/** `catalogReply` is the body the server answers 0x16 with, or `'error'`
+ * for a server that rejects that request. */
+async function run(
+  mode: Mode,
+  tamper: Tamper = 'none',
+  catalogReply: Uint8Array | 'error' = catalogBody(),
+) {
   const target = Uint8Array.from({ length: 32 }, (_, i) => (i * 37 + 11) & 0xff);
   const scenario = buildScenario(target, mode, tamper);
   const sentOpcodes: number[] = [];
@@ -307,8 +319,8 @@ async function run(mode: Mode, tamper: Tamper = 'none') {
       sentOpcodes.push(op);
       if (op === 0x03) {
         this.reply(encodeFrame(0x03, new TextEncoder().encode(scenario.infoJson)));
-      } else if (op === 0x16) {
-        this.reply(encodeFrame(0x16, catalogBody()));
+      } else if (op === 0x16 && catalogReply !== 'error') {
+        this.reply(encodeFrame(0x16, catalogReply));
       } else if (op === 0x50) {
         this.reply(encodeFrame(0x50, new Uint8Array(0)));
       } else if (op === 0x51) {
@@ -321,8 +333,10 @@ async function run(mode: Mode, tamper: Tamper = 'none') {
       } else if (op === 0x54 || op === 0x56) {
         this.reply(encodeFrame(op, scenario.treeTopsBlob));
       } else {
-        // A DB V3 database has no sibling tables.
-        this.reply(encodeFrame(0xff, new TextEncoder().encode('unsupported')));
+        // Anything else, the Merkle sibling queries included, is an error:
+        // `[0xff][u32 length][message]`.
+        const message = new TextEncoder().encode('unsupported');
+        this.reply(encodeFrame(0xff, Uint8Array.from([message.length, 0, 0, 0, ...message])));
       }
     }
 
@@ -342,12 +356,18 @@ async function run(mode: Mode, tamper: Tamper = 'none') {
   client.setLeakageRecorder(recorder);
   await client.connect();
   recorder.clear();
-  const results = await client.queryBatch([target]);
-  const profile = recorder.takeProfile('onion');
-  const laterResults = await client.queryBatch([target]);
-  const laterProfile = recorder.takeProfile('onion');
-  client.disconnect();
-  return { results, profile, laterResults, laterProfile, sentOpcodes };
+  try {
+    const results = await client.queryBatch([target]);
+    const profile = recorder.takeProfile('onion');
+    const laterResults = await client.queryBatch([target]);
+    const laterProfile = recorder.takeProfile('onion');
+    return { results, profile, laterResults, laterProfile, sentOpcodes, catalog: client.getCatalog() };
+  } catch (error) {
+    // The frames sent up to the failure are part of what a caller checks.
+    throw Object.assign(error as Error, { sentOpcodes, catalog: client.getCatalog() });
+  } finally {
+    client.disconnect();
+  }
 }
 
 afterEach(() => {
@@ -358,8 +378,13 @@ afterEach(() => {
 describe('OnionPirWebClient on a DB V3 database (in-bin Merkle)', () => {
   it('verifies found, not-found and whale results without any sibling round', async () => {
     const found = await run('found');
+    const foundSecondBin = await run('found-h1');
     const notFound = await run('not-found');
     const whale = await run('whale');
+
+    expect(foundSecondBin.results[0]?.merkleVerified).toBe(true);
+    expect(foundSecondBin.results[0]?.entries.length).toBe(1);
+    expect(foundSecondBin.results[0]?.entries[0].amount).toBe(50n);
 
     expect(found.results[0]?.merkleVerified).toBe(true);
     expect(found.results[0]?.entries.length).toBe(1);
@@ -370,7 +395,7 @@ describe('OnionPirWebClient on a DB V3 database (in-bin Merkle)', () => {
     expect(notFound.results[0]?.dataBinLeaves?.length).toBe(0);
     expect(whale.results[0]?.merkleVerified).toBe(true);
     expect(whale.results[0]?.isWhale).toBe(true);
-    for (const run of [found, notFound, whale]) {
+    for (const run of [found, foundSecondBin, notFound, whale]) {
       // Both probed INDEX bins are leaves, whatever the outcome.
       expect(run.results[0]?.indexBinLeaves?.length).toBe(2);
       expect(run.results[0]?.indexBinLeaves?.every((leaf) => leaf.path?.length === PATH_BYTES)).toBe(true);
@@ -380,14 +405,18 @@ describe('OnionPirWebClient on a DB V3 database (in-bin Merkle)', () => {
       expect(run.sentOpcodes.filter((op) => op === 0x54 || op === 0x56).length).toBe(1);
     }
 
-    // Constant shape: the three outcomes send the same rounds.
+    // Constant shape: the outcomes send the same rounds, with the same
+    // number of items and bytes, and the same frames in the same order.
     const shape = (rounds: typeof found.profile.rounds) =>
       rounds.map((r) => ({ kind: r.kind, items: r.items, request: r.request_bytes, response: r.response_bytes }));
     expect(shape(found.profile.rounds).map((r) => r.kind)).toEqual(
       ['onion_key_register', 'index', 'chunk', 'merkle_tree_tops'],
     );
-    expect(shape(notFound.profile.rounds)).toEqual(shape(found.profile.rounds));
-    expect(shape(whale.profile.rounds)).toEqual(shape(found.profile.rounds));
+    for (const other of [foundSecondBin, notFound, whale]) {
+      expect(shape(other.profile.rounds)).toEqual(shape(found.profile.rounds));
+      expect(shape(other.laterProfile.rounds)).toEqual(shape(found.laterProfile.rounds));
+      expect(other.sentOpcodes).toEqual(found.sentOpcodes);
+    }
     expect(found.profile.rounds[1].items).toEqual(new Array(K).fill(2));
     expect(found.profile.rounds[2].items).toEqual(new Array(K_CHUNK).fill(1));
 
@@ -412,7 +441,7 @@ describe('OnionPirWebClient on a DB V3 database (in-bin Merkle)', () => {
   });
 
   it('does not verify a result whose bins, paths or anchor were forged', async () => {
-    for (const tamper of ['index-slot', 'index-path', 'index-other-bin', 'chunk-data', 'chunk-path', 'v2-anchor'] as const) {
+    for (const tamper of ['index-slot', 'index-path', 'index-other-bin', 'chunk-data', 'chunk-path', 'plain-anchor'] as const) {
       const forged = await run('found', tamper);
       expect(forged.results[0]?.merkleVerified, tamper).toBe(false);
       expect(forged.sentOpcodes.filter((op) => op === 0x53 || op === 0x55), tamper).toEqual([]);
@@ -422,6 +451,37 @@ describe('OnionPirWebClient on a DB V3 database (in-bin Merkle)', () => {
       const forged = await run('not-found', tamper);
       expect(forged.results[0]?.merkleVerified, tamper).toBe(false);
     }
+  });
+});
+
+describe('OnionPirWebClient and a database that is not DB V3', () => {
+  // Frames that carry a query: key registration, INDEX, CHUNK, tree-tops.
+  const QUERY_OPCODES = [0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56];
+
+  it('never queries a database the catalog lists in another schema', async () => {
+    // A DB V2 catalog entry, a DB V3 version with 20-byte keys, an unknown schema.
+    for (const schema of [[2, 20, 8], [3, 20, 8], [4, 32, 8]]) {
+      const failure = await run('found', 'none', catalogBody(schema)).then(
+        () => { throw new Error('the query must fail'); },
+        (error: Error & { sentOpcodes: number[]; catalog: unknown }) => error,
+      );
+      expect(failure.message).toContain('No DB V3 database catalog from the server');
+      // The catalog was rejected whole, and no script key left the client.
+      expect(failure.catalog).toBeNull();
+      expect(failure.sentOpcodes.filter((op) => QUERY_OPCODES.includes(op))).toEqual([]);
+    }
+  });
+
+  it('never queries a server that has no schema-aware catalog', async () => {
+    const failure = await run('found', 'none', 'error').then(
+      () => { throw new Error('the query must fail'); },
+      (error: Error & { sentOpcodes: number[]; catalog: unknown }) => error,
+    );
+    expect(failure.message).toContain('No DB V3 database catalog from the server');
+    expect(failure.catalog).toBeNull();
+    // One catalog request, 0x16; the server's refusal is not followed by 0x02.
+    expect(failure.sentOpcodes.filter((op) => op === 0x16 || op === 0x02)).toEqual([0x16]);
+    expect(failure.sentOpcodes.filter((op) => QUERY_OPCODES.includes(op))).toEqual([]);
   });
 });
 

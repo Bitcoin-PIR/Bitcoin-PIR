@@ -11,7 +11,6 @@ import {
   PIR1_PIN,
   PIR2_MACBOOK_PIN,
   PIR2_TIER3_PIN,
-  PRODUCTION_DB_PROOF_PINS,
   PRODUCTION_ONION_DB_PROOF_V2_PINS,
   PRODUCTION_ONIONPIR_DB_PROOF_PINS,
   PRODUCTION_ORAM_DB_PROOF_V2_PINS,
@@ -109,13 +108,11 @@ describe('pin prose hygiene', () => {
       addHex(pin.transitionBinarySha256Hex);
     }
     for (const pin of [
-      ...PRODUCTION_DB_PROOF_PINS,
       ...PRODUCTION_ONION_DB_PROOF_V2_PINS,
       ...PRODUCTION_ONIONPIR_DB_PROOF_PINS,
       ...PRODUCTION_ORAM_DB_PROOF_V2_PINS,
     ]) {
       addHex(pin.fromBlockHashHex);
-      addHex(pin.fromMuhashHex);
       addHex(pin.blockHashHex);
       addHex(pin.muhashHex);
       addHex(pin.bucketSuperRootHex);

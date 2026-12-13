@@ -35,7 +35,6 @@ describe('published snapshot Bitcoin anchor', () => {
     expect(status.manifestPath).toBe(manifestPath);
     expect(status.verified?.leaf.height).toBe(976083);
     expect(status.verified?.leaf.coreMuhashDisplayHex).toBe(pin.muhashHex);
-    expect(status.verified?.fromLeaf).toBeUndefined();
     expect(status.checks).toContainEqual({ name: 'BHTM AMD VCEK/report signature verified', state: 'verified' });
   });
 
@@ -48,21 +47,30 @@ describe('published snapshot Bitcoin anchor', () => {
       expect(pins).toEqual([pin]);
     }
     expect([pin.dbId, pin.proofVersion]).toEqual([0, 3]);
-    // The DB V2 database this db id used to be is not this snapshot.
+    // The manifest is this snapshot's: no other proof version, db id or height.
     expect(trustChainManifestPathForDatabase({ ...pin, proofVersion: 2 })).toBeUndefined();
+    expect(trustChainManifestPathForDatabase({ ...pin, height: pin.height + 1 })).toBeUndefined();
     expect(trustChainManifestPathForDatabase({ ...pin, dbId: 1 })).toBeUndefined();
   });
 
-  it('applies a pin to the database of its db id and schema only', () => {
-    const entry = (dbId: number, schemaVersion: 2 | 3) =>
+  it('applies a pin to the DB V3 database of its db id only', () => {
+    const entry = (dbId: number, schemaVersion?: number) =>
       ({ dbId, dbType: 0, schemaVersion }) as unknown as DatabaseCatalog['databases'][number];
     const ids = (pins: readonly { dbId: number; proofVersion?: number }[]) =>
       pins.map(candidate => `${candidate.dbId}/v${candidate.proofVersion}`);
     const v3Only = { databases: [entry(0, 3)] } as DatabaseCatalog;
     expect(ids(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, v3Only))).toEqual(['0/v3']);
-    // A server that still lists a DB V2 database as db 0, or the snapshot under
-    // another id, has no pinned database: nothing there is verified.
-    expect(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, { databases: [entry(0, 2), entry(1, 3)] } as DatabaseCatalog)).toEqual([]);
+    // A server that lists db 0 in another schema (or without one), or the
+    // snapshot under another id, has no pinned database: nothing there is
+    // verified.
+    for (const schemaVersion of [2, 4, undefined]) {
+      const catalog = { databases: [entry(0, schemaVersion), entry(1, 3)] } as DatabaseCatalog;
+      expect(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, catalog)).toEqual([]);
+    }
+    // A pin of another proof version applies to no database.
+    for (const proofVersion of [2, undefined]) {
+      expect(pinsForCatalog([{ ...pin, proofVersion }], v3Only)).toEqual([]);
+    }
     expect(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, { databases: [] })).toEqual([]);
     // Without a catalog, every pin.
     expect(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, null)).toEqual([pin]);

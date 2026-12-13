@@ -34,9 +34,6 @@ export interface DatabaseProofPin {
   fromHeight: number;
   height: number;
   fromBlockHashHex: string;
-  /** Starting-state MuHash for a delta. It is authenticated by the separate
-   * BHTM from-leaf proof, not by database-proof v1 itself. */
-  fromMuhashHex?: string;
   blockHashHex: string;
   muhashHex: string;
   bucketSuperRootHex: string;
@@ -48,8 +45,9 @@ export interface DatabaseProofPin {
   /** Present in current attested-builder evidence; optional for older/static
    * manifest-derived pins that predate this field. */
   onionEntrySize?: number;
-  /** V2-only fields. When present, every typed Onion layout value exposed by
-   * the verified WASM proof must match before the handle can be installed. */
+  /** BuildEvidence version of the proof (3 for a DB V3 database) and its
+   * typed Onion layout. When present, every value exposed by the verified
+   * WASM proof must match before the handle can be installed. */
   proofVersion?: number;
   onionTotalPackedEntries?: number;
   onionIndexBinsPerTable?: number;

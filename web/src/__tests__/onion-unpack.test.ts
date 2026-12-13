@@ -10,10 +10,7 @@
  *     assumptions
  *
  * Keeping the Rust tests and TS tests aligned is what lets the web
- * client decode plaintexts byte-for-byte the same as `pir-sdk-client`
- * — a prerequisite for the cross-language wire-leakage diff that
- * `web/src/__tests__/onion_leakage_diff.test.ts` runs against the
- * Rust reference.
+ * client decode plaintexts byte-for-byte the same as `pir-sdk-client`.
  */
 
 import { describe, it, expect } from 'vitest';

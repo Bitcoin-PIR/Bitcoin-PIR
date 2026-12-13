@@ -22,7 +22,7 @@ function memoryStorage(): Storage {
   };
 }
 
-const scriptHash = new Uint8Array(20).fill(7);
+const scriptHash = new Uint8Array(32).fill(7);
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -94,7 +94,7 @@ describe('SyncController', () => {
     expect(controller.hasSnapshotFor(scriptHash)).toBe(true);
 
     const db = (dbId: number, dbType: number, baseHeight: number, height: number) =>
-      ({ dbId, dbType, name: `db${dbId}`, baseHeight, height });
+      ({ dbId, dbType, name: `db${dbId}`, baseHeight, height, schemaVersion: 3 });
     const catalog = {
       databases: [db(0, 0, 0, 100), db(1, 1, 100, 110), db(2, 1, 110, 120)],
     } as unknown as DatabaseCatalog;
@@ -115,7 +115,7 @@ describe('SyncController', () => {
     };
 
     await expect(controller.execute(plan, {
-      scriptHashes: [scriptHash, new Uint8Array(20).fill(8)],
+      scriptHashes: [scriptHash, new Uint8Array(32).fill(8)],
       queryStep: async () => [{ value: 'only one result' }],
       mergeStep: (_snapshot, next) => next,
     })).rejects.toThrow('returned 1 results; expected 2');

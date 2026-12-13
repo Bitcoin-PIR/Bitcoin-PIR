@@ -9,9 +9,10 @@
  * reports its verdict in `merkleVerified`.
  */
 
+import { DB_SCHEMA_VERSION, SCRIPT_KEY_LENGTH } from './constants.js';
 import { hexToBytes } from './hash.js';
 import {
-  catalogSchemaVersion,
+  requireDbV3Entry,
   databaseCatalogFromWasmJson,
   type DatabaseCatalog,
   type DatabaseCatalogEntry,
@@ -154,8 +155,9 @@ export class BatchPirClientAdapter {
     return this.databaseProofs.get(dbId);
   }
 
-  /** Query `scriptHashes` (20-byte HASH160s) against `dbId`: one result per
-   * input, in order. A not-found input has no entries. */
+  /** Query `scriptHashes` (32-byte script keys, SHA-256 of the scriptPubKey)
+   * against `dbId`, a DB V3 database of the catalog: one result per input,
+   * in order. A not-found input has no entries. */
   async queryBatch(
     scriptHashes: Uint8Array[],
     onProgress?: (step: string, detail: string) => void,
@@ -164,13 +166,9 @@ export class BatchPirClientAdapter {
     const client = this.wasmClient;
     if (!client || !this.isConnected()) throw new Error('Not connected');
     onProgress?.('Level 1', 'sending batched INDEX queries');
-    const db = this.getCatalogEntry(dbId);
-    const packed = db
-      ? packScriptHashes(scriptHashes, catalogSchemaVersion(db))
-      : packScriptHashes(scriptHashes);
-    const handles = db
-      ? await client.queryBatchVerified(packed, dbId, catalogSchemaVersion(db))
-      : await client.queryBatchVerified(packed, dbId);
+    requireDbV3Entry(this.catalog, dbId);
+    const packed = packScriptHashes(scriptHashes);
+    const handles = await client.queryBatchVerified(packed, dbId, DB_SCHEMA_VERSION);
     onProgress?.('Decode', `translating ${handles.length} results`);
     return handles.map((handle) => {
       try {
@@ -254,15 +252,14 @@ export class BatchPirClientAdapter {
   }
 }
 
-/** Pack schema-discriminated script keys into one contiguous array. */
-function packScriptHashes(hashes: Uint8Array[], schemaVersion: 2 | 3 = 2): Uint8Array {
-  const keyLength = schemaVersion === 3 ? 32 : 20;
-  const out = new Uint8Array(hashes.length * keyLength);
+/** Pack 32-byte script keys into one contiguous array. */
+function packScriptHashes(hashes: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(hashes.length * SCRIPT_KEY_LENGTH);
   hashes.forEach((hash, i) => {
-    if (hash.length !== keyLength) {
-      throw new Error(`scriptKey[${i}] must be ${keyLength} bytes for schema ${schemaVersion}, got ${hash.length}`);
+    if (hash.length !== SCRIPT_KEY_LENGTH) {
+      throw new Error(`scriptKey[${i}] must be ${SCRIPT_KEY_LENGTH} bytes, got ${hash.length}`);
     }
-    out.set(hash, i * keyLength);
+    out.set(hash, i * SCRIPT_KEY_LENGTH);
   });
   return out;
 }

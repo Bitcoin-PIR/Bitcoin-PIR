@@ -1,3 +1,5 @@
+import { TAG_SIZE } from './constants.js';
+
 /**
  * `numEntries` byte the OnionPIR builder writes for a whale (more than 100
  * UTXOs, excluded from the CHUNK level), with entryId = 0 and byteOffset = 0.
@@ -20,14 +22,8 @@ export class TagMatches {
   /** Scan one probed bin: `slotSize`-byte slots, each `tag || payload`. An
    * all-zero slot is empty; the same slot seen twice (the two cuckoo bins of
    * a script can be one bin) is one match. */
-  scan(bin: Uint8Array, tag: bigint | Uint8Array, slotSize: number): void {
-    let expected: Uint8Array;
-    if (typeof tag === 'bigint') {
-      expected = new Uint8Array(8);
-      new DataView(expected.buffer).setBigUint64(0, tag, true);
-    } else {
-      expected = tag;
-    }
+  scan(bin: Uint8Array, tag: Uint8Array, slotSize: number): void {
+    const expected = tag;
     if (slotSize <= expected.length) return;
     for (let off = 0; off + slotSize <= bin.length; off += slotSize) {
       let matches = true;
@@ -48,31 +44,23 @@ export class TagMatches {
 }
 
 /**
- * Scan an OnionPIR INDEX result for an 8-byte tag (a DB V2 tag as a bigint, a
- * DB V3 tag as bytes). A tag or a slot of another width throws: that is not
- * "not found". The first matching slot is returned; `TagMatches` flags a
- * script with two different ones.
+ * Scan an OnionPIR INDEX result for an 8-byte tag. A tag or a slot of
+ * another width throws: that is not "not found". The first matching slot is
+ * returned; `TagMatches` flags a script with two different ones.
  */
 export function findEntryInOnionPirIndexResult(
   data: Uint8Array,
-  expectedTag: bigint | Uint8Array,
+  expectedTag: Uint8Array,
   slotsPerBin: number,
   slotSize: number,
 ): { entryId: number; byteOffset: number; numEntries: number } | null {
   const tagLength = slotSize - 7;
-  const givenLength = typeof expectedTag === 'bigint' ? 8 : expectedTag.length;
-  if (tagLength !== 8 || givenLength !== tagLength) {
+  if (tagLength !== TAG_SIZE || expectedTag.length !== tagLength) {
     throw new Error(
-      `Onion INDEX slot size ${slotSize} does not match a ${givenLength}-byte tag`,
+      `Onion INDEX slot size ${slotSize} does not match a ${expectedTag.length}-byte tag`,
     );
   }
-  let expected: Uint8Array;
-  if (typeof expectedTag === 'bigint') {
-    expected = new Uint8Array(8);
-    new DataView(expected.buffer).setBigUint64(0, expectedTag, true);
-  } else {
-    expected = expectedTag;
-  }
+  const expected = expectedTag;
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   for (let slot = 0; slot < slotsPerBin; slot++) {
     const off = slot * slotSize;
