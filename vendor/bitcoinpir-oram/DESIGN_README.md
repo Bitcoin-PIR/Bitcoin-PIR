@@ -20,7 +20,7 @@ The selected prototype design is a direct-entry split-store Circuit ORAM.
 Direct source files:
 
 - `utxo_chunks_index_nodust.bin`: direct INDEX records,
-  `[20B script_hash][4B start_chunk_id][1B num_chunks]`.
+  `[32B script_hash][4B start_chunk_id][1B num_chunks]`.
 - `utxo_chunks_nodust.bin`: direct 40-byte CHUNK records addressed by chunk id.
 
 Built ORAM images:

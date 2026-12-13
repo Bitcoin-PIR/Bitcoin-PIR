@@ -1,14 +1,15 @@
 #![cfg(unix)]
 
 use pir_db_attest::{
-    BuildEvidence, BuildKind, ChainAnchor, EvidenceMode, OnionQueryLayoutV2, EVIDENCE_VERSION_V2,
+    BuildEvidence, BuildKind, ChainAnchor, EvidenceMode, OnionQueryLayoutV2, EVIDENCE_VERSION_V3,
 };
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-const INDEX_RECORD_SIZE: usize = 25;
+const SCRIPT_HASH_SIZE: usize = 32;
+const INDEX_RECORD_SIZE: usize = SCRIPT_HASH_SIZE + 5;
 const CHUNK_RECORD_SIZE: usize = 40;
 const INDEX_SEED: u64 = 0x6f72_616d_6469_7231;
 
@@ -150,11 +151,11 @@ fn write_direct_index(path: &Path, records: usize) {
     let mut bytes = Vec::with_capacity(records * INDEX_RECORD_SIZE);
     for record in 0..records {
         let mut row = [0u8; INDEX_RECORD_SIZE];
-        for (offset, byte) in row[..20].iter_mut().enumerate() {
+        for (offset, byte) in row[..SCRIPT_HASH_SIZE].iter_mut().enumerate() {
             *byte = record.wrapping_mul(31).wrapping_add(offset) as u8;
         }
-        row[20..24].copy_from_slice(&(record as u32).to_le_bytes());
-        row[24] = 1;
+        row[SCRIPT_HASH_SIZE..SCRIPT_HASH_SIZE + 4].copy_from_slice(&(record as u32).to_le_bytes());
+        row[SCRIPT_HASH_SIZE + 4] = 1;
         bytes.extend_from_slice(&row);
     }
     fs::write(path, bytes).unwrap();
@@ -172,7 +173,7 @@ fn write_certified_inputs(
     let payload = root_payload(muhash);
     fs::write(&payload_path, &payload).unwrap();
     let manifest = format!(
-        "[manifest]\nversion = 1\n\n[direct_oram]\nversion = 1\nindex_sha256 = \"{}\"\nindex_bytes = {index_bytes}\nindex_records = {}\nchunk_sha256 = \"{}\"\nchunk_bytes = {chunk_bytes}\nchunk_records = {}\nindex_slots_per_bin = 4\nindex_hash_fns = 2\nindex_load_factor_ppb = 800000000\nindex_seed = {INDEX_SEED}\n\n[files]\n",
+        "[manifest]\nversion = 1\n\n[direct_oram]\nversion = 2\nscript_hash_len = 32\nindex_sha256 = \"{}\"\nindex_bytes = {index_bytes}\nindex_records = {}\nchunk_sha256 = \"{}\"\nchunk_bytes = {chunk_bytes}\nchunk_records = {}\nindex_slots_per_bin = 4\nindex_hash_fns = 2\nindex_load_factor_ppb = 800000000\nindex_seed = {INDEX_SEED}\n\n[files]\n",
         hex::encode(index_sha),
         index_bytes / INDEX_RECORD_SIZE as u64,
         hex::encode(chunk_sha),
@@ -181,7 +182,7 @@ fn write_certified_inputs(
     let manifest_path = dir.join("MANIFEST.toml");
     fs::write(&manifest_path, manifest.as_bytes()).unwrap();
     let evidence = BuildEvidence {
-        version: EVIDENCE_VERSION_V2,
+        version: EVIDENCE_VERSION_V3,
         builder_git_commit: "strict-privacy-test".into(),
         builder_binary_sha256: [0x80; 32],
         tee_platform: "test".into(),
@@ -216,7 +217,7 @@ fn write_certified_inputs(
         evidence_mode: EvidenceMode::FullBuild,
         predecessor_evidence_sha256: None,
         predecessor_report_sha256: None,
-        onion_layout_v2: Some(OnionQueryLayoutV2::current(1, 1, 1, 3_840)),
+        onion_layout_v2: Some(OnionQueryLayoutV2::v3(1, 1, 1, 3_840)),
     };
     let evidence_path = dir.join("build-evidence.bin");
     fs::write(&evidence_path, evidence.encode().unwrap()).unwrap();

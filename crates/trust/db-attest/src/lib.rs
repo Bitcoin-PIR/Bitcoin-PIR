@@ -3,29 +3,15 @@
 //! This crate intentionally contains only pure parsing and verification logic.
 //! It does not build databases, fetch SEV-SNP reports, or talk to servers.
 //!
-//! # Evidence versions
+//! # Evidence version
 //!
-//! Version 3, the evidence of a DB V3 database, is the only version this
-//! crate verifies: [`ProofBundle::verify`], [`evidence_digest`],
+//! Build evidence has one version, [`EVIDENCE_VERSION_V3`]: the evidence of
+//! a DB V3 database (32-byte script keys, Onion bins that end in their
+//! Merkle path). [`BuildEvidence::decode`] and [`BuildEvidence::encode`]
+//! read and write it, and [`ProofBundle::verify`], [`evidence_digest`],
 //! [`report_data_for_evidence_bytes`], [`BuildEvidence::report_data`] and
-//! [`BuildParamsV3`] are for version 3 and refuse or do not exist for any
-//! other.
-//!
-//! Versions 1 and 2 are the evidence of databases with 20-byte script keys.
-//! Of them this crate keeps a codec and nothing else, for the Direct ORAM
-//! image builder (`bitcoinpir-oram`), which reads the version of the
-//! evidence it is given:
-//!
-//! - [`EVIDENCE_VERSION_V1`] and [`EVIDENCE_VERSION_V2`];
-//! - [`BuildEvidence::decode`] and [`BuildEvidence::encode`] for those two
-//!   versions (version 1 ends before the evidence mode and has no Onion
-//!   layout);
-//! - [`OnionQueryLayoutV2::current`], the Onion layout version 2 evidence
-//!   decodes to, and the case of [`OnionQueryLayoutV2::validate`] for it.
-//!
-//! Decoded version 1 or 2 evidence is never verified: it has no digest
-//! domain, no REPORT_DATA, no build parameters, and no proof bundle with it
-//! verifies.
+//! [`BuildParamsV3`] verify it. Bytes that carry any other version are
+//! refused by all of them, at the version field.
 
 #![forbid(unsafe_code)]
 
@@ -34,13 +20,8 @@ use std::path::Path;
 
 pub use rootbundle::{BuildKind, ChainAnchor, NamedRoot, RootBundlePayload};
 
-/// The version of build evidence this crate verifies: the evidence of a
-/// DB V3 database.
+/// The version of build evidence: the evidence of a DB V3 database.
 pub const EVIDENCE_VERSION_V3: u16 = 3;
-/// Versions of the evidence of databases with 20-byte script keys: decoded
-/// and encoded, never verified (see the crate documentation).
-pub const EVIDENCE_VERSION_V1: u16 = 1;
-pub const EVIDENCE_VERSION_V2: u16 = 2;
 pub mod v3;
 pub use v3::BuildParamsV3;
 pub use v3::{EVIDENCE_V3_DOMAIN, PARAMS_HASH_V3_DOMAIN, REPORT_DATA_V3_DOMAIN};
@@ -91,9 +72,8 @@ pub struct OnionQueryLayoutV2 {
     pub chunk_k: u16,
     pub merkle_arity: u16,
     pub merkle_hash_bytes: u16,
-    /// Levels of Merkle siblings stored at the end of every bin: 8 in DB V3,
-    /// where they take the last 256 bytes; 0 in version 2 evidence, whose
-    /// bins are all slots.
+    /// Levels of Merkle siblings stored at the end of every bin:
+    /// [`ONION_V3_IN_BIN_MERKLE_LEVELS`], which take the last 256 bytes.
     pub in_bin_merkle_levels: u16,
 }
 
@@ -105,32 +85,8 @@ pub const fn onion_v3_payload_bytes(entry_size: u32) -> u32 {
 pub const ONION_V3_IN_BIN_MERKLE_LEVELS: u16 = 8;
 
 impl OnionQueryLayoutV2 {
-    /// The layout version 2 evidence decodes to (see
-    /// [`EVIDENCE_VERSION_V2`]): bins of 15-byte slots, no Merkle path. Not
-    /// the layout of any evidence that verifies.
-    pub fn current(
-        total_packed_entries: u32,
-        index_bins_per_table: u32,
-        chunk_bins_per_table: u32,
-        entry_size: u32,
-    ) -> Self {
-        Self {
-            total_packed_entries,
-            index_bins_per_table,
-            chunk_bins_per_table,
-            entry_size,
-            index_slots_per_bin: (entry_size / 15) as u16,
-            index_slot_size: 15,
-            index_k: 75,
-            chunk_k: 80,
-            merkle_arity: (entry_size / 32) as u16,
-            merkle_hash_bytes: 32,
-            in_bin_merkle_levels: 0,
-        }
-    }
-
-    /// DB V3: the same 15-byte slots, in the bin's payload, and binary
-    /// Merkle trees whose bottom 8 levels of siblings are stored in the bin.
+    /// DB V3: 15-byte slots in the bin's payload, and binary Merkle trees
+    /// whose bottom 8 levels of siblings are stored in the bin.
     pub fn v3(
         total_packed_entries: u32,
         index_bins_per_table: u32,
@@ -174,15 +130,11 @@ impl OnionQueryLayoutV2 {
                 "invalid Onion index slot geometry",
             ));
         }
-        // DB V3 bins end in their Merkle path; the bins of version 2
-        // evidence are all slots and their trees have one sibling row per
-        // bin.
-        let merkle_ok = match self.in_bin_merkle_levels {
-            0 => self.merkle_arity as u32 * self.merkle_hash_bytes as u32 == self.entry_size,
-            ONION_V3_IN_BIN_MERKLE_LEVELS => self.merkle_arity == 2,
-            _ => false,
-        };
-        if self.merkle_hash_bytes != 32 || !merkle_ok {
+        // Bins end in their Merkle path, of a binary tree.
+        if self.merkle_hash_bytes != 32
+            || self.in_bin_merkle_levels != ONION_V3_IN_BIN_MERKLE_LEVELS
+            || self.merkle_arity != 2
+        {
             return Err(DbAttestError::Malformed("invalid Onion Merkle geometry"));
         }
         let payload = self.payload_bytes();
@@ -265,22 +217,25 @@ pub struct BuildEvidence {
     pub evidence_mode: EvidenceMode,
     pub predecessor_evidence_sha256: Option<[u8; 32]>,
     pub predecessor_report_sha256: Option<[u8; 32]>,
-    /// The Onion query layout: `Some` but in version 1 evidence.
+    /// The Onion query layout. Evidence without one does not encode, and
+    /// decoded evidence always has one.
     pub onion_layout_v2: Option<OnionQueryLayoutV2>,
 }
 
-/// The error for evidence of a version other than [`EVIDENCE_VERSION_V3`]
-/// where evidence is verified.
+/// The error for evidence of a version other than [`EVIDENCE_VERSION_V3`].
 fn unsupported_version(version: u16) -> DbAttestError {
     DbAttestError::Message(format!(
-        "unsupported evidence version: {version} (only version {EVIDENCE_VERSION_V3}, the evidence of a DB V3 database, is verified)"
+        "unsupported evidence version: {version} (only version {EVIDENCE_VERSION_V3}, the evidence of a DB V3 database, is supported)"
     ))
 }
 
 impl BuildEvidence {
-    /// The bytes of the evidence, of version 1, 2 or 3. Writing them
-    /// verifies nothing; only version 3 has a digest and REPORT_DATA.
+    /// The bytes of version 3 evidence; evidence that carries any other
+    /// version does not encode.
     pub fn encode(&self) -> Result<Vec<u8>> {
+        if self.version != EVIDENCE_VERSION_V3 {
+            return Err(unsupported_version(self.version));
+        }
         validate_metadata_string("builder_git_commit", &self.builder_git_commit)?;
         validate_metadata_string("tee_platform", &self.tee_platform)?;
         validate_metadata_string("core_version", &self.core_version)?;
@@ -292,15 +247,6 @@ impl BuildEvidence {
         }
 
         let mut out = Vec::with_capacity(512 + self.tee_image_measurement.len());
-        if !matches!(
-            self.version,
-            EVIDENCE_VERSION_V1 | EVIDENCE_VERSION_V2 | EVIDENCE_VERSION_V3
-        ) {
-            return Err(DbAttestError::Message(format!(
-                "unsupported evidence version: {}",
-                self.version
-            )));
-        }
         put_u16(&mut out, self.version);
         put_string(&mut out, &self.builder_git_commit)?;
         put_arr(&mut out, &self.builder_binary_sha256);
@@ -333,68 +279,50 @@ impl BuildEvidence {
         put_arr(&mut out, &self.database_manifest_sha256);
         put_arr(&mut out, &self.all_artifacts_manifest_sha256);
         put_arr(&mut out, &self.server_db_manifest_sha256);
-        if self.version >= EVIDENCE_VERSION_V2 {
-            let layout = self
-                .onion_layout_v2
-                .ok_or(DbAttestError::Malformed("v2 evidence missing Onion layout"))?;
-            layout.validate()?;
-            let expected_levels = if self.version == EVIDENCE_VERSION_V3 {
-                ONION_V3_IN_BIN_MERKLE_LEVELS
-            } else {
-                0
-            };
-            if layout.in_bin_merkle_levels != expected_levels {
-                return Err(DbAttestError::Malformed(
-                    "evidence version does not match the Onion Merkle layout",
-                ));
-            }
-            if self.evidence_mode == EvidenceMode::ReattestExisting
-                && (self.predecessor_evidence_sha256.is_none()
-                    || self.predecessor_report_sha256.is_none())
-            {
-                return Err(DbAttestError::Malformed(
-                    "reattest_existing evidence requires predecessor evidence and report digests",
-                ));
-            }
-            out.push(match self.evidence_mode {
-                EvidenceMode::FullBuild => 0,
-                EvidenceMode::ReattestExisting => 1,
-            });
-            match self.predecessor_evidence_sha256 {
-                Some(hash) => {
-                    out.push(1);
-                    put_arr(&mut out, &hash);
-                }
-                None => out.push(0),
-            }
-            match self.predecessor_report_sha256 {
-                Some(hash) => {
-                    out.push(1);
-                    put_arr(&mut out, &hash);
-                }
-                None => out.push(0),
-            }
-            put_u32(&mut out, layout.total_packed_entries);
-            put_u32(&mut out, layout.index_bins_per_table);
-            put_u32(&mut out, layout.chunk_bins_per_table);
+        let layout = self
+            .onion_layout_v2
+            .ok_or(DbAttestError::Malformed("evidence missing Onion layout"))?;
+        layout.validate()?;
+        if self.evidence_mode == EvidenceMode::ReattestExisting
+            && (self.predecessor_evidence_sha256.is_none()
+                || self.predecessor_report_sha256.is_none())
+        {
+            return Err(DbAttestError::Malformed(
+                "reattest_existing evidence requires predecessor evidence and report digests",
+            ));
         }
+        out.push(match self.evidence_mode {
+            EvidenceMode::FullBuild => 0,
+            EvidenceMode::ReattestExisting => 1,
+        });
+        match self.predecessor_evidence_sha256 {
+            Some(hash) => {
+                out.push(1);
+                put_arr(&mut out, &hash);
+            }
+            None => out.push(0),
+        }
+        match self.predecessor_report_sha256 {
+            Some(hash) => {
+                out.push(1);
+                put_arr(&mut out, &hash);
+            }
+            None => out.push(0),
+        }
+        put_u32(&mut out, layout.total_packed_entries);
+        put_u32(&mut out, layout.index_bins_per_table);
+        put_u32(&mut out, layout.chunk_bins_per_table);
         Ok(out)
     }
 
-    /// Read evidence of version 1, 2 or 3; any other version is an error.
-    /// Decoding verifies nothing: check [`BuildEvidence::version`] before
-    /// relying on the result, or use [`ProofBundle::verify`], which
-    /// accepts version 3 only.
+    /// Read version 3 evidence; bytes that carry any other version are an
+    /// error. Decoding checks the form of the evidence and nothing it
+    /// states: [`ProofBundle::verify`] verifies it.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let cur = &mut &bytes[..];
         let version = take_u16(cur, "version")?;
-        if !matches!(
-            version,
-            EVIDENCE_VERSION_V1 | EVIDENCE_VERSION_V2 | EVIDENCE_VERSION_V3
-        ) {
-            return Err(DbAttestError::Message(format!(
-                "unsupported evidence version: {version}"
-            )));
+        if version != EVIDENCE_VERSION_V3 {
+            return Err(unsupported_version(version));
         }
         let builder_git_commit = take_string(cur, "builder_git_commit")?;
         let builder_binary_sha256 = take_arr::<32>(cur, "builder_binary_sha256")?;
@@ -429,55 +357,42 @@ impl BuildEvidence {
         let database_manifest_sha256 = take_arr::<32>(cur, "database_manifest_sha256")?;
         let all_artifacts_manifest_sha256 = take_arr::<32>(cur, "all_artifacts_manifest_sha256")?;
         let server_db_manifest_sha256 = take_arr::<32>(cur, "server_db_manifest_sha256")?;
-        let (
-            evidence_mode,
-            predecessor_evidence_sha256,
-            predecessor_report_sha256,
-            onion_layout_v2,
-        ) = if version >= EVIDENCE_VERSION_V2 {
-            let evidence_mode = match take_u8(cur, "evidence_mode")? {
-                0 => EvidenceMode::FullBuild,
-                1 => EvidenceMode::ReattestExisting,
-                _ => return Err(DbAttestError::Malformed("unknown evidence mode")),
-            };
-            let predecessor = match take_u8(cur, "has_predecessor_evidence")? {
-                0 => None,
-                1 => Some(take_arr::<32>(cur, "predecessor_evidence_sha256")?),
-                _ => {
-                    return Err(DbAttestError::Malformed(
-                        "bad predecessor evidence option tag",
-                    ))
-                }
-            };
-            let predecessor_report = match take_u8(cur, "has_predecessor_report")? {
-                0 => None,
-                1 => Some(take_arr::<32>(cur, "predecessor_report_sha256")?),
-                _ => {
-                    return Err(DbAttestError::Malformed(
-                        "bad predecessor report option tag",
-                    ))
-                }
-            };
-            if evidence_mode == EvidenceMode::ReattestExisting
-                && (predecessor.is_none() || predecessor_report.is_none())
-            {
-                return Err(DbAttestError::Malformed(
-                    "reattest_existing evidence requires predecessor evidence and report digests",
-                ));
-            }
-            let total_packed = take_u32(cur, "onion_total_packed_entries")?;
-            let index_bins = take_u32(cur, "onion_index_bins_per_table")?;
-            let chunk_bins = take_u32(cur, "onion_chunk_bins_per_table")?;
-            let layout = if version == EVIDENCE_VERSION_V3 {
-                OnionQueryLayoutV2::v3(total_packed, index_bins, chunk_bins, onion_entry_size)
-            } else {
-                OnionQueryLayoutV2::current(total_packed, index_bins, chunk_bins, onion_entry_size)
-            };
-            layout.validate()?;
-            (evidence_mode, predecessor, predecessor_report, Some(layout))
-        } else {
-            (EvidenceMode::FullBuild, None, None, None)
+        let evidence_mode = match take_u8(cur, "evidence_mode")? {
+            0 => EvidenceMode::FullBuild,
+            1 => EvidenceMode::ReattestExisting,
+            _ => return Err(DbAttestError::Malformed("unknown evidence mode")),
         };
+        let predecessor_evidence_sha256 = match take_u8(cur, "has_predecessor_evidence")? {
+            0 => None,
+            1 => Some(take_arr::<32>(cur, "predecessor_evidence_sha256")?),
+            _ => {
+                return Err(DbAttestError::Malformed(
+                    "bad predecessor evidence option tag",
+                ))
+            }
+        };
+        let predecessor_report_sha256 = match take_u8(cur, "has_predecessor_report")? {
+            0 => None,
+            1 => Some(take_arr::<32>(cur, "predecessor_report_sha256")?),
+            _ => {
+                return Err(DbAttestError::Malformed(
+                    "bad predecessor report option tag",
+                ))
+            }
+        };
+        if evidence_mode == EvidenceMode::ReattestExisting
+            && (predecessor_evidence_sha256.is_none() || predecessor_report_sha256.is_none())
+        {
+            return Err(DbAttestError::Malformed(
+                "reattest_existing evidence requires predecessor evidence and report digests",
+            ));
+        }
+        let total_packed = take_u32(cur, "onion_total_packed_entries")?;
+        let index_bins = take_u32(cur, "onion_index_bins_per_table")?;
+        let chunk_bins = take_u32(cur, "onion_chunk_bins_per_table")?;
+        let layout = OnionQueryLayoutV2::v3(total_packed, index_bins, chunk_bins, onion_entry_size);
+        layout.validate()?;
+        let onion_layout_v2 = Some(layout);
         if !cur.is_empty() {
             return Err(DbAttestError::Malformed("trailing bytes"));
         }
@@ -600,12 +515,9 @@ pub struct ProofBundle {
 impl ProofBundle {
     /// Verify the bundle of a DB V3 database: version 3 evidence, bound by
     /// the SEV-SNP report, and the files the evidence binds. Evidence of
-    /// any other version is refused.
+    /// any other version is refused when it is decoded.
     pub fn verify(&self) -> Result<ProofDirectory> {
         let evidence = BuildEvidence::decode(&self.build_evidence)?;
-        if evidence.version != EVIDENCE_VERSION_V3 {
-            return Err(unsupported_version(evidence.version));
-        }
         expect_hash(
             "build_evidence_file_sha256",
             evidence.evidence_file_sha256()?,

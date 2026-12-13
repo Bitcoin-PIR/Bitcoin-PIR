@@ -106,16 +106,6 @@ fn evidence_encoding_digest_and_report_data_are_fixed() {
 
 #[test]
 fn reattest_roundtrip_binds_both_predecessor_inputs() {
-    // Version 2 evidence carries the same predecessor fields.
-    let mut version_2 = version_2_evidence();
-    version_2.evidence_mode = EvidenceMode::ReattestExisting;
-    version_2.predecessor_evidence_sha256 = Some([14u8; 32]);
-    version_2.predecessor_report_sha256 = Some([15u8; 32]);
-    let encoded = version_2.encode().unwrap();
-    assert_eq!(BuildEvidence::decode(&encoded).unwrap(), version_2);
-    version_2.predecessor_report_sha256 = None;
-    assert!(version_2.encode().is_err());
-
     let mut evidence = reattested_delta();
     let encoded = evidence.encode().unwrap();
     assert_eq!(BuildEvidence::decode(&encoded).unwrap(), evidence);
@@ -172,120 +162,86 @@ fn rejects_newline_metadata() {
     assert!(matches!(evidence.encode(), Err(DbAttestError::Message(_))));
 }
 
-/// The sample relabelled as version 2 evidence: the same fields, and a
-/// layout without Merkle siblings in the bins.
-fn version_2_evidence() -> BuildEvidence {
-    BuildEvidence {
-        version: EVIDENCE_VERSION_V2,
-        onion_layout_v2: Some(OnionQueryLayoutV2::current(1_736_981, 9_728, 37_000, 7_680)),
-        ..sample_evidence()
-    }
-}
-
-/// The sample relabelled as version 1 evidence, which ends after the
-/// manifest digests and has no Onion layout.
-fn version_1_evidence() -> BuildEvidence {
-    BuildEvidence {
-        version: EVIDENCE_VERSION_V1,
-        onion_layout_v2: None,
-        ..sample_evidence()
-    }
-}
-
-/// Evidence of versions 1 and 2 (databases with 20-byte script keys) is
-/// read and written, and nothing more: it has no digest and no REPORT_DATA,
-/// and a proof bundle with it does not verify.
+/// Bytes that carry a version other than 3 are not evidence: they do not
+/// decode, a `BuildEvidence` with such a version does not encode, they have
+/// no digest and no REPORT_DATA, and a proof bundle with them does not
+/// verify. Versions 1 and 2 are those of databases with 20-byte script
+/// keys; version 1 evidence ended before the evidence mode, 15 bytes
+/// earlier.
 #[test]
-fn evidence_of_versions_1_and_2_is_decoded_and_never_verified() {
-    for evidence in [version_1_evidence(), version_2_evidence()] {
-        let version = evidence.version;
-        let encoded = evidence.encode().unwrap();
-        assert_eq!(encoded[..2], version.to_le_bytes());
-        assert_eq!(BuildEvidence::decode(&encoded).unwrap(), evidence);
-
+fn evidence_of_another_version_is_refused() {
+    let encoded = sample_evidence().encode().unwrap();
+    assert_eq!(encoded[..2], EVIDENCE_VERSION_V3.to_le_bytes());
+    let report = vec![0u8; SEV_SNP_REPORT_DATA_OFFSET + SEV_SNP_REPORT_DATA_LEN];
+    for version in [0u16, 1, 2, 4, u16::MAX] {
         let expected = format!("unsupported evidence version: {version} ");
         let refused = |error: DbAttestError| {
             let message = error.to_string();
             assert!(message.starts_with(&expected), "{message}");
             assert!(message.contains("only version 3"), "{message}");
         };
-        refused(evidence.report_data().unwrap_err());
-        refused(evidence_digest(version, &encoded).unwrap_err());
-        refused(report_data_for_evidence_bytes(version, &encoded).unwrap_err());
-        let report = vec![0u8; SEV_SNP_REPORT_DATA_OFFSET + SEV_SNP_REPORT_DATA_LEN];
-        refused(evidence.verify_sev_snp_report_data(&report).unwrap_err());
+        let mut relabelled = encoded.clone();
+        relabelled[..2].copy_from_slice(&version.to_le_bytes());
+        let mut truncated = relabelled.clone();
+        truncated.truncate(encoded.len() - 15);
+        for bytes in [&relabelled, &truncated] {
+            refused(BuildEvidence::decode(bytes).unwrap_err());
+            refused(evidence_digest(version, bytes).unwrap_err());
+            refused(report_data_for_evidence_bytes(version, bytes).unwrap_err());
+            // A proof bundle with such bytes does not verify, whatever
+            // else it carries.
+            let bundle = ProofBundle {
+                build_evidence: bytes.clone(),
+                root_bundle_payload: Vec::new(),
+                sev_snp_report: report.clone(),
+                database_manifest_sha256: Vec::new(),
+                all_artifacts_manifest_sha256: Vec::new(),
+                server_db_manifest_toml: Vec::new(),
+            };
+            refused(bundle.verify().unwrap_err());
+        }
 
-        // A proof bundle with such evidence does not verify, whatever else
-        // it carries.
-        let bundle = ProofBundle {
-            build_evidence: encoded,
-            root_bundle_payload: Vec::new(),
-            sev_snp_report: report,
-            database_manifest_sha256: Vec::new(),
-            all_artifacts_manifest_sha256: Vec::new(),
-            server_db_manifest_toml: Vec::new(),
-        };
-        refused(bundle.verify().unwrap_err());
-    }
-    // Version 1 evidence ends before the evidence mode: 15 bytes shorter.
-    assert_eq!(
-        version_1_evidence().encode().unwrap().len() + 15,
-        sample_evidence().encode().unwrap().len()
-    );
-}
-
-/// A version this crate does not know neither encodes nor decodes.
-#[test]
-fn evidence_of_an_unknown_version_is_refused() {
-    let encoded = sample_evidence().encode().unwrap();
-    for version in [0u16, 4, u16::MAX] {
-        let expected = format!("unsupported evidence version: {version}");
-        let mut bytes = encoded.clone();
-        bytes[..2].copy_from_slice(&version.to_le_bytes());
-        let error = BuildEvidence::decode(&bytes).unwrap_err().to_string();
-        assert!(error.starts_with(&expected), "{error}");
         let mut evidence = sample_evidence();
         evidence.version = version;
-        let error = evidence.encode().unwrap_err().to_string();
-        assert!(error.starts_with(&expected), "{error}");
-        assert!(evidence_digest(version, &encoded).is_err());
-        assert!(report_data_for_evidence_bytes(version, &encoded).is_err());
+        refused(evidence.encode().unwrap_err());
+        refused(evidence.evidence_file_sha256().unwrap_err());
+        refused(evidence.report_data().unwrap_err());
+        refused(evidence.verify_sev_snp_report_data(&report).unwrap_err());
     }
+    // Version 3 evidence cut where version 1 evidence ended is truncated.
+    assert!(matches!(
+        BuildEvidence::decode(&encoded[..encoded.len() - 15]),
+        Err(DbAttestError::Malformed(_))
+    ));
 }
 
-/// The version of the evidence fixes its Onion Merkle layout: version 3
-/// bins end in their Merkle path, version 2 bins do not.
+/// Evidence carries its Onion layout, and only one whose bins end in their
+/// Merkle path.
 #[test]
-fn evidence_version_and_onion_layout_agree() {
+fn evidence_requires_the_onion_layout_with_in_bin_siblings() {
     let mut evidence = sample_evidence();
     evidence.onion_layout_v2 = None;
     assert!(matches!(
         evidence.encode(),
-        Err(DbAttestError::Malformed("v2 evidence missing Onion layout"))
+        Err(DbAttestError::Malformed("evidence missing Onion layout"))
     ));
-    evidence.onion_layout_v2 = version_2_evidence().onion_layout_v2;
+    evidence.onion_layout_v2 = Some(layout_without_in_bin_siblings());
     assert!(matches!(
         evidence.encode(),
-        Err(DbAttestError::Malformed(
-            "evidence version does not match the Onion Merkle layout"
-        ))
+        Err(DbAttestError::Malformed("invalid Onion Merkle geometry"))
     ));
-    let mut evidence = version_2_evidence();
-    evidence.onion_layout_v2 = sample_evidence().onion_layout_v2;
-    assert!(evidence.encode().is_err());
-
-    // Version 3 evidence relabelled as version 2 decodes to the version 2
-    // layout, which has other slots per bin: it is other evidence.
-    let mut relabelled = sample_evidence().encode().unwrap();
-    relabelled[0] = 2;
-    let decoded = BuildEvidence::decode(&relabelled).unwrap();
-    assert_eq!(decoded.onion_layout_v2.unwrap().in_bin_merkle_levels, 0);
 }
 
 /// A layout without Merkle siblings in the bins, with one sibling row per
-/// bin (arity 240 for 7,680-byte bins and 512 slots).
+/// bin (arity 240 for 7,680-byte bins and 512 slots): bins that are all
+/// slots. No evidence has it.
 fn layout_without_in_bin_siblings() -> OnionQueryLayoutV2 {
-    OnionQueryLayoutV2::current(1_234_567, 10_452, 38_572, 7_680)
+    OnionQueryLayoutV2 {
+        index_slots_per_bin: 512,
+        merkle_arity: 240,
+        in_bin_merkle_levels: 0,
+        ..OnionQueryLayoutV2::v3(1_234_567, 10_452, 38_572, 7_680)
+    }
 }
 
 #[test]
@@ -505,19 +461,18 @@ fn onion_layout_supports_n4096_pq_entry_sizes_and_rejects_bad_merkle_geometry() 
             ))
         ));
 
-        // The layout of version 2 evidence for the same bins: all slots,
-        // one sibling row per bin.
-        let slots_only = OnionQueryLayoutV2::current(1_234_567, 450_000, 900_000, entry_size);
-        slots_only.validate().unwrap();
-        assert_eq!(slots_only.index_slots_per_bin as u32, entry_size / 15);
-        assert_eq!(slots_only.merkle_arity as u32, entry_size / 32);
-        let mut bad_arity = slots_only;
-        bad_arity.merkle_arity -= 1;
+        // The same bins as all slots, with one sibling row per bin, are
+        // not a layout, and there are no parameters around them.
+        let slots_only = OnionQueryLayoutV2 {
+            index_slots_per_bin: (entry_size / 15) as u16,
+            merkle_arity: (entry_size / 32) as u16,
+            in_bin_merkle_levels: 0,
+            ..layout
+        };
         assert!(matches!(
-            bad_arity.validate(),
+            slots_only.validate(),
             Err(DbAttestError::Malformed("invalid Onion Merkle geometry"))
         ));
-        // Parameters exist for DB V3 layouts only.
         assert!(BuildParamsV3::current(565_684, 1_064_454, slots_only)
             .validate()
             .is_err());
@@ -577,7 +532,7 @@ fn the_published_db_v3_proof_verifies() {
         evidence.report_data().unwrap()
     );
 
-    // The same evidence relabelled as version 2 is not verified.
+    // The same evidence relabelled as version 2 does not verify.
     let mut relabelled = bundle.clone();
     relabelled.build_evidence[0] = 2;
     assert!(relabelled
