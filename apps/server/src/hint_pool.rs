@@ -352,10 +352,10 @@ struct DbParams {
     chunk_bins: usize,
     index_entry_size: usize,
     chunk_entry_size: usize,
-    /// Anchor-aware byte offset to the per-group tables (legacy header +
-    /// chain-anchor length). MUST be used instead of `*_params.header_size`,
-    /// which is legacy-only and reads v2 (anchored) DBs `anchor_len` bytes
-    /// too early — see `MappedSubTable::data_offset`. Hints computed at the
+    /// Byte offset to the per-group tables: the fixed header section plus
+    /// the chain anchor. MUST be used instead of `*_params.header_size`,
+    /// which reads the bins `anchor_len` bytes too early — see
+    /// `MappedSubTable::data_offset`. Hints computed at the
     /// wrong offset disagree with the anchor-correct eval path and corrupt
     /// HarmonyPIR reconstruction.
     index_data_offset: usize,

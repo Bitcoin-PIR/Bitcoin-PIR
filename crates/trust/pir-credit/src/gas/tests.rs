@@ -59,15 +59,6 @@ fn onion_queries_reproduce_the_2026_09_measurements() {
         403_000,
         0.01,
     );
-    assert_eq!(
-        t.work_gas(
-            0,
-            MeteredOp::OnionSiblingQuery {
-                table: TableKind::Index
-            }
-        ),
-        Some(21_000)
-    );
     assert_eq!(t.work_gas(0, MeteredOp::OnionRegisterKeys), Some(200));
     assert_eq!(t.work_gas(0, MeteredOp::OnionTreeTops), Some(5));
 }
@@ -82,7 +73,6 @@ fn onion_queries_reproduce_the_2026_12_d2_measurements() {
             onion: Some(OnionGeometry {
                 index_ntt_bytes: 11_206_659_668,
                 chunk_ntt_bytes: 13_340_016_640,
-                sibling_tables: true,
             }),
             oram: None,
         },
@@ -98,38 +88,8 @@ fn onion_queries_reproduce_the_2026_12_d2_measurements() {
         214_923,
         0.01,
     );
-    let three_siblings = 3 * t
-        .work_gas(
-            0,
-            MeteredOp::OnionSiblingQuery {
-                table: TableKind::Index,
-            },
-        )
-        .unwrap();
-    within(three_siblings, 19_107, 0.01);
-}
-
-#[test]
-fn a_database_without_sibling_tables_prices_no_sibling_query() {
-    let mut databases = BTreeMap::new();
-    databases.insert(
-        0,
-        DatabaseGeometry {
-            cuckoo: None,
-            onion: Some(OnionGeometry {
-                index_ntt_bytes: 11_206_659_668,
-                chunk_ntt_bytes: 13_340_016_640,
-                sibling_tables: false,
-            }),
-            oram: None,
-        },
-    );
-    let t = GasTable::new(Calibration::PIR1_2026_12, databases);
-    for table in [TableKind::Index, TableKind::Chunk] {
-        assert_eq!(t.work_gas(0, MeteredOp::OnionSiblingQuery { table }), None);
-    }
-    assert!(t.work_gas(0, MeteredOp::OnionIndexQuery).is_some());
-    assert!(t.work_gas(0, MeteredOp::OnionChunkQuery).is_some());
+    assert_eq!(t.work_gas(0, MeteredOp::OnionIndexQuery), Some(84_050));
+    assert_eq!(t.work_gas(0, MeteredOp::OnionChunkQuery), Some(214_774));
     assert_eq!(t.work_gas(0, MeteredOp::OnionRegisterKeys), Some(200));
     assert_eq!(t.work_gas(0, MeteredOp::OnionTreeTops), Some(5));
 }
@@ -224,7 +184,7 @@ fn wire_level_helpers() {
 }
 
 #[test]
-fn rate_card_2026_09_lands_on_ten_five_two_one() {
+fn rate_card_2026_09() {
     use crate::params::GasParams;
     let p = GasParams::PRODUCTION_2026_09;
     let t = production_table();
@@ -233,15 +193,12 @@ fn rate_card_2026_09_lands_on_ten_five_two_one() {
         p.credits_to_cover(work + frames * p.base_gas_per_frame + p.egress_gas(egress_bytes))
     };
     // OnionPIR single-address lookup on a fresh client: register keys,
-    // INDEX, CHUNK, two tree-top fetches, three sibling queries; 6.5 MB down.
+    // INDEX, CHUNK, two tree-top fetches; 6.5 MB down.
     let onion = gas(MeteredOp::OnionRegisterKeys)
         + gas(MeteredOp::OnionIndexQuery)
         + gas(MeteredOp::OnionChunkQuery)
-        + 2 * gas(MeteredOp::OnionTreeTops)
-        + 3 * gas(MeteredOp::OnionSiblingQuery {
-            table: TableKind::Index,
-        });
-    assert_eq!(credits(onion, 8, 6_500_000), 10);
+        + 2 * gas(MeteredOp::OnionTreeTops);
+    assert_eq!(credits(onion, 5, 6_500_000), 9);
     // HarmonyPIR fresh client: one pool entry plus six sibling sets on
     // the hint server (131 MB down), thirteen query frames on the query server.
     let hints = gas(MeteredOp::HarmonyPoolEntry)

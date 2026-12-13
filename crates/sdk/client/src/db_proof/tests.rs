@@ -17,9 +17,9 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-/// A delta proof bundle whose evidence is version 1 and carries no Onion
-/// layout, with its catalog entry. [`sample_bundle`] turns it into the
-/// version 3 bundle the verifier accepts.
+/// A delta proof bundle with its catalog entry. Its evidence and root
+/// bundle carry a placeholder params hash; [`sample_bundle`] turns it into
+/// the bundle the verifier accepts.
 fn base_bundle() -> (DatabaseProofBundle, DatabaseInfo) {
     let roots = vec![
         pir_db_attest::NamedRoot {
@@ -54,7 +54,7 @@ fn base_bundle() -> (DatabaseProofBundle, DatabaseInfo) {
     let all_artifacts_manifest_sha256 = b"all artifacts\n".to_vec();
     let server_db_manifest_toml = b"[[file]]\npath='batch_pir_cuckoo.bin'\n".to_vec();
     let evidence = pir_db_attest::BuildEvidence {
-        version: pir_db_attest::EVIDENCE_VERSION_V1,
+        version: EVIDENCE_VERSION_V3,
         builder_git_commit: "abc123".into(),
         builder_binary_sha256: [1u8; 32],
         tee_platform: "sev-snp".into(),
@@ -89,14 +89,12 @@ fn base_bundle() -> (DatabaseProofBundle, DatabaseInfo) {
         evidence_mode: pir_db_attest::EvidenceMode::FullBuild,
         predecessor_evidence_sha256: None,
         predecessor_report_sha256: None,
-        onion_layout_v2: None,
+        onion_layout_v2: Some(OnionQueryLayoutV2::v3(116_030, 965, 4_792, 3_328)),
     };
     let build_evidence = evidence.encode().unwrap();
-    let report_data = pir_db_attest::report_data_for_evidence_bytes(
-        pir_db_attest::EVIDENCE_VERSION_V1,
-        &build_evidence,
-    )
-    .unwrap();
+    let report_data =
+        pir_db_attest::report_data_for_evidence_bytes(EVIDENCE_VERSION_V3, &build_evidence)
+            .unwrap();
     let mut sev_snp_report = vec![
         0u8;
         pir_db_attest::SEV_SNP_REPORT_DATA_OFFSET
@@ -160,23 +158,33 @@ fn rebind_evidence(bundle: &mut DatabaseProofBundle, evidence: &pir_db_attest::B
         .copy_from_slice(&report_data);
 }
 
+/// The seed of `domain` for the anchor of a catalog entry under the tag
+/// prefix `BitcoinPIR/seed/v1/`: the derivation of `pir_core::seeds` with
+/// another prefix.
+fn seed_v1(domain: &str, anchor: &HeaderAnchor) -> u64 {
+    let tag = sha256(&[b"BitcoinPIR/seed/v1/".as_slice(), domain.as_bytes()].concat());
+    let (kind, anchors): (&[u8], Vec<CoreChainAnchor>) = match anchor {
+        HeaderAnchor::Snapshot(a) => (b"snapshot/", vec![*a]),
+        HeaderAnchor::Delta(a) => (b"delta/", vec![a.from, a.to]),
+    };
+    let mut message = [tag, tag].concat();
+    message.extend_from_slice(kind);
+    for a in anchors {
+        message.extend_from_slice(&a.block_height.to_le_bytes());
+        message.extend_from_slice(&a.block_hash);
+    }
+    u64::from_le_bytes(sha256(&message)[..8].try_into().unwrap())
+}
+
 /// The catalog entry `db_info` with seeds derived from its anchor in the
 /// `seed/v1` domain, which no supported database uses.
 fn with_seed_v1_domain_seeds(db_info: &DatabaseInfo) -> DatabaseInfo {
-    let (tag_seed, index_master_seed, chunk_master_seed) = match db_info.chain_anchor().unwrap() {
-        HeaderAnchor::Snapshot(a) => {
-            let s = SnapshotSeeds::derive(&a);
-            (s.index_tag, s.index_master, s.chunk_master)
-        }
-        HeaderAnchor::Delta(a) => {
-            let s = DeltaSeeds::derive(&a);
-            (s.index_tag, s.index_master, s.chunk_master)
-        }
-    };
+    use pir_core::seeds::domain;
+    let anchor = db_info.chain_anchor().unwrap();
     DatabaseInfo {
-        tag_seed,
-        index_master_seed,
-        chunk_master_seed,
+        tag_seed: seed_v1(domain::INDEX_TAG_FINGERPRINT, &anchor),
+        index_master_seed: seed_v1(domain::INDEX_CUCKOO_MASTER, &anchor),
+        chunk_master_seed: seed_v1(domain::CHUNK_CUCKOO_MASTER, &anchor),
         ..db_info.clone()
     }
 }
@@ -217,7 +225,6 @@ fn sample_bundle(snapshot: bool) -> (DatabaseProofBundle, DatabaseInfo) {
     );
     payload.params_hash = params.params_hash();
     bundle.root_bundle_payload = payload.encode().unwrap();
-    evidence.version = EVIDENCE_VERSION_V3;
     evidence.onion_layout_v2 = Some(layout);
     evidence.params_hash = params.params_hash();
     evidence.root_bundle_payload_sha256 = sha256(&bundle.root_bundle_payload);
@@ -645,46 +652,41 @@ fn proof_rejects_catalog_seeds_from_another_seed_domain() {
     }
 }
 
-/// Build evidence of version 1 or 2 is internally consistent here (the
-/// attestation checks pass) and is still refused: only version 3 proves a
-/// database this SDK queries.
+/// Build evidence of version 1 or 2 is refused, even when the SEV-SNP
+/// report binds it as a builder of that version did: only version 3 proves
+/// a database this SDK queries.
 #[test]
 fn evidence_of_another_version_is_rejected() {
     let policy = DatabaseProofPolicy::mainnet();
+    for version in [1u16, 2] {
+        let (mut bundle, db_info) = sample_bundle(false);
+        // The version field of the evidence (version 1 evidence ends
+        // before the evidence mode, 15 bytes earlier), then REPORT_DATA as
+        // the builder of that version computed it: the evidence digest
+        // under `build-evidence/v<version>`, then the digest of that under
+        // `build-evidence/report-data/v<version>`.
+        bundle.build_evidence[..2].copy_from_slice(&version.to_le_bytes());
+        if version == 1 {
+            bundle
+                .build_evidence
+                .truncate(bundle.build_evidence.len() - 15);
+        }
+        let domain = |name: &str| {
+            format!("BitcoinPIR/attested-builder/build-evidence/{name}v{version}\0").into_bytes()
+        };
+        let digest = sha256(&[domain(""), bundle.build_evidence.clone()].concat());
+        let high = sha256(&[domain("report-data/"), digest.to_vec()].concat());
+        let offset = pir_db_attest::SEV_SNP_REPORT_DATA_OFFSET;
+        bundle.sev_snp_report[offset..offset + 32].copy_from_slice(&digest);
+        bundle.sev_snp_report[offset + 32..offset + 64].copy_from_slice(&high);
 
-    let (bundle, db_info) = base_bundle();
-    let err = verify_database_proof_v2(&db_info, &bundle, &policy).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("unsupported build evidence version 1"),
-        "{err}"
-    );
-
-    let (mut bundle, db_info) = base_bundle();
-    let mut evidence = pir_db_attest::BuildEvidence::decode(&bundle.build_evidence).unwrap();
-    let layout = OnionQueryLayoutV2::current(116_030, 965, 4_792, 3_328);
-    let params = pir_db_attest::BuildParamsV2 {
-        index_bins_per_table: evidence.index_bins_per_table,
-        chunk_bins_per_table: evidence.chunk_bins_per_table,
-        onion: layout,
-    };
-    let mut payload = RootBundlePayload::decode(&bundle.root_bundle_payload).unwrap();
-    payload.params_hash = params.params_hash();
-    bundle.root_bundle_payload = payload.encode().unwrap();
-    evidence.version = pir_db_attest::EVIDENCE_VERSION_V2;
-    evidence.evidence_mode = pir_db_attest::EvidenceMode::ReattestExisting;
-    evidence.predecessor_evidence_sha256 = Some([9u8; 32]);
-    evidence.predecessor_report_sha256 = Some([10u8; 32]);
-    evidence.onion_layout_v2 = Some(layout);
-    evidence.params_hash = params.params_hash();
-    evidence.root_bundle_payload_sha256 = sha256(&bundle.root_bundle_payload);
-    rebind_evidence(&mut bundle, &evidence);
-    let err = verify_database_proof_v2(&db_info, &bundle, &policy).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("unsupported build evidence version 2"),
-        "{err}"
-    );
+        let err = verify_database_proof_v2(&db_info, &bundle, &policy).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("unsupported evidence version: {version} ")),
+            "{err}"
+        );
+    }
 }
 
 /// The params hash commits to the typed Onion layout, not to the DPF bin

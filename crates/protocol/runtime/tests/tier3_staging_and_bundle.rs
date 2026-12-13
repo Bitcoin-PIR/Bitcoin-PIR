@@ -75,7 +75,10 @@ fn staging_script_creates_singleton_v2_catalog_and_rejects_legacy_flags() {
     assert_eq!(db.db_type, "full");
     assert_eq!(db.base_height, 0);
     assert_eq!(db.height, 976083);
-    assert!(db.proof_dir.is_none());
+    // The only proof key of a staged catalog is proof_v2_dir.
+    assert!(!fs::read_to_string(&candidate)
+        .unwrap()
+        .contains("proof_dir"));
     let expected_v2 = data_root.join("generations/gen-976083/db0");
     assert_eq!(db.proof_v2_dir.as_deref(), Some(expected_v2.as_path()));
     assert_eq!(
@@ -142,7 +145,6 @@ fn data_bundle_976083_catalog_and_sums_match_attested_proofs() {
     assert_eq!(db.db_type, "full");
     assert_eq!(db.base_height, 0);
     assert_eq!(db.height, 976083);
-    assert!(db.proof_dir.is_none());
     assert_eq!(
         db.proof_v2_dir.as_deref(),
         Some(bundle_dir.join("generations/976083/db0").as_path())

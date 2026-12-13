@@ -11,8 +11,8 @@
 #   scripts/data-bundle.sh fetch  URL DEST [SKIP_REGEX]
 #
 # hash    prints `<sha256>  <relative path>` for every file under the
-#         catalog's `path`, `proof_dir` and `proof_v2_dir` directories, paths
-#         relative to DATA_ROOT, sorted. Files are read with O_DIRECT where the
+#         catalog's `path` and `proof_v2_dir` directories, paths relative to
+#         DATA_ROOT, sorted. Files are read with O_DIRECT where the
 #         filesystem allows it, so a serving node's page cache is left alone.
 # upload  copies those directories and BUNDLE_DIR/{SHA256SUMS,databases.toml}
 #         to REMOTE, an rclone path such as r2:bitcoinpir-data/976083.
@@ -38,10 +38,20 @@ if command -v sha256sum >/dev/null 2>&1; then SHA=(sha256sum); else SHA=(shasum 
 # so `hash` and `upload` never emit duplicate entries.
 catalog_dirs() {
   local root=${2%/}
-  grep -oE '^(path|proof_dir|proof_v2_dir)[[:space:]]*=[[:space:]]*"[^"]+"' "$1" |
+  grep -oE '^(path|proof_v2_dir)[[:space:]]*=[[:space:]]*"[^"]+"' "$1" |
     sed -E 's/^[a-z_2]+[[:space:]]*=[[:space:]]*"([^"]+)"/\1/' |
     sed -E "s#^${root}/##" | sort -u |
     awk '{ ok = 1; for (i = 1; i <= n; i++) if (index($0 "/", kept[i] "/") == 1) { ok = 0; break } if (ok) { kept[++n] = $0; print } }'
+}
+
+# require_no_proof_dir CATALOG: `proof_dir` is not a catalog key. A catalog
+# that sets it names a directory this script would leave out of the bundle,
+# so it is refused.
+require_no_proof_dir() {
+  if grep -qE '^[[:space:]]*proof_dir[[:space:]]*=' "$1"; then
+    echo "error: $1 sets proof_dir, which is not a catalog key: a bundle holds DB V3 databases, whose proof is proof_v2_dir. Remove proof_dir." >&2
+    exit 1
+  fi
 }
 
 # hash_file FILE: sha256 of FILE, read with O_DIRECT when dd supports it here.
@@ -55,6 +65,7 @@ hash_file() {
 cmd_hash() {
   local root=${1%/} catalog=$2 d f
   catalog=$(cd "$(dirname "$catalog")" && pwd)/$(basename "$catalog")
+  require_no_proof_dir "$catalog"
   cd "$root"
   catalog_dirs "$catalog" "$root" | while read -r d; do
     find "$d" -name '*.onion-derived' -prune -o -type f -print0 | sort -z | while IFS= read -r -d '' f; do
@@ -75,6 +86,7 @@ cmd_upload() {
     --exclude '*.onion-derived/**'
     --transfers "${BPIR_BUNDLE_TRANSFERS:-2}" --checkers 4
     --bwlimit "${BPIR_BUNDLE_BWLIMIT:-off}" --stats 60s --stats-one-line)
+  require_no_proof_dir "$bundle/databases.toml"
   catalog_dirs "$bundle/databases.toml" "$root" | while read -r d; do
     echo "== $d"
     rclone copy "${opts[@]}" "$root/$d" "$remote/$d"

@@ -2,7 +2,7 @@
 //!
 //! This module exposes the WebSocket variant codes and encode/decode logic
 //! for the OnionPIR request/response messages (key registration, batched
-//! queries, Merkle sibling queries). It is consumed by:
+//! queries, Merkle tree tops). It is consumed by:
 //!
 //!   - `bin/unified_server/` — the production server, which owns its own
 //!     `PirServer` setup via consolidated `onion_index_all.bin` mmap +
@@ -22,17 +22,15 @@ pub const REQ_REGISTER_KEYS: u8 = 0x50;
 pub const REQ_ONIONPIR_INDEX_QUERY: u8 = 0x51;
 pub const REQ_ONIONPIR_CHUNK_QUERY: u8 = 0x52;
 
-pub const REQ_ONIONPIR_MERKLE_INDEX_SIBLING: u8 = 0x53;
+// 0x53 and 0x55 (Merkle sibling queries) are retired: a bin carries its
+// Merkle path. Do not reuse these values (see `opcodes::RETIRED_OPCODES`).
 pub const REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP: u8 = 0x54;
-pub const REQ_ONIONPIR_MERKLE_DATA_SIBLING: u8 = 0x55;
 pub const REQ_ONIONPIR_MERKLE_DATA_TREE_TOP: u8 = 0x56;
 
 pub const RESP_KEYS_ACK: u8 = 0x50;
 pub const RESP_ONIONPIR_INDEX_RESULT: u8 = 0x51;
 pub const RESP_ONIONPIR_CHUNK_RESULT: u8 = 0x52;
-pub const RESP_ONIONPIR_MERKLE_INDEX_SIBLING: u8 = 0x53;
 pub const RESP_ONIONPIR_MERKLE_INDEX_TREE_TOP: u8 = 0x54;
-pub const RESP_ONIONPIR_MERKLE_DATA_SIBLING: u8 = 0x55;
 pub const RESP_ONIONPIR_MERKLE_DATA_TREE_TOP: u8 = 0x56;
 
 // ─── Wire protocol encoding/decoding ────────────────────────────────────────

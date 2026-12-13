@@ -16,8 +16,8 @@
 //! slot serialization) is intentionally duplicated rather than imported
 //! because the real builder lives in the heavyweight `build` crate (it
 //! pulls SEAL via `onionpir`); `pir-core` is the lightweight home where
-//! the genuinely at-risk primitives (`cuckoo_insert`, `cuckoo_hash`,
-//! `derive_cuckoo_key`, `compute_tag`, `write_header_with_anchor`,
+//! the genuinely at-risk primitives (`cuckoo_insert`, `cuckoo_hash_v3`,
+//! `derive_cuckoo_key`, `compute_tag_v3`, `write_header_with_anchor_v3`,
 //! `SnapshotSeeds`/`DeltaSeeds`) actually live, so it is the right place
 //! for a fast CI determinism gate.
 //!
@@ -31,7 +31,8 @@
 use pir_core::cuckoo::{self, HeaderAnchor};
 use pir_core::hash;
 use pir_core::params::{
-    CHUNK_PARAMS, CHUNK_SIZE, INDEX_PARAMS, INDEX_RECORD_SIZE, INDEX_SLOT_SIZE, SCRIPT_HASH_SIZE,
+    CHUNK_PARAMS, CHUNK_SIZE, INDEX_PARAMS, INDEX_RECORD_V3_SIZE, INDEX_SLOT_V3_SIZE,
+    SCRIPT_HASH_V3_SIZE,
 };
 use pir_core::seeds::{ChainAnchor, DeltaAnchor, DeltaSeeds, SnapshotSeeds};
 use sha2::{Digest, Sha256};
@@ -69,21 +70,24 @@ fn fixture_bins_per_table(max_load: usize, slots_per_bin: usize) -> usize {
     ((max_load as f64 / (slots_per_bin as f64 * 0.6)).ceil() as usize).max(2)
 }
 
-/// Deterministic synthetic INDEX records: `n` × `INDEX_RECORD_SIZE` bytes
-/// (20-byte scripthash + 4-byte start_chunk_id + 1-byte num_chunks). Each
-/// record is the first `INDEX_RECORD_SIZE` bytes of a counter-seeded
-/// SHA-256, so the fixture itself is platform-independent and reproducible
-/// (no `rand`). The payload bytes after the scripthash do not affect cuckoo
+/// Deterministic synthetic INDEX records: `n` × `INDEX_RECORD_V3_SIZE` bytes
+/// (32-byte scripthash + 4-byte start_chunk_id + 1-byte num_chunks). Each
+/// record is a counter-seeded SHA-256 followed by the first 5 bytes of a
+/// second one, so the fixture itself is platform-independent and
+/// reproducible (no `rand`). The payload bytes after the scripthash do not affect cuckoo
 /// placement — they are copied verbatim into the slot — but we still derive
 /// them deterministically so the serialized slots are reproducible.
 fn synthetic_index_records(n: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(n * INDEX_RECORD_SIZE);
+    let mut out = Vec::with_capacity(n * INDEX_RECORD_V3_SIZE);
     for i in 0..n {
         let mut h = Sha256::new();
         h.update(b"pir-core/fixture/index/v1/");
         h.update((i as u64).to_le_bytes());
-        let digest = h.finalize();
-        out.extend_from_slice(&digest[..INDEX_RECORD_SIZE]);
+        out.extend_from_slice(&h.finalize());
+        let mut tail = Sha256::new();
+        tail.update(b"pir-core/fixture/index/v1/x");
+        tail.update((i as u64).to_le_bytes());
+        out.extend_from_slice(&tail.finalize()[..INDEX_RECORD_V3_SIZE - SCRIPT_HASH_V3_SIZE]);
     }
     out
 }
@@ -122,13 +126,13 @@ fn build_index_cuckoo_bytes(
 ) -> Vec<u8> {
     let params = INDEX_PARAMS.with_master_seed(index_master);
     let params = &params;
-    let n = records.len() / INDEX_RECORD_SIZE;
+    let n = records.len() / INDEX_RECORD_V3_SIZE;
 
     let mut group_entries: Vec<Vec<usize>> = vec![Vec::new(); params.k];
     for i in 0..n {
-        let off = i * INDEX_RECORD_SIZE;
-        let script_hash = &records[off..off + SCRIPT_HASH_SIZE];
-        for &b in &hash::derive_groups_3(script_hash, params.k) {
+        let off = i * INDEX_RECORD_V3_SIZE;
+        let script_hash = &records[off..off + SCRIPT_HASH_V3_SIZE];
+        for &b in &hash::derive_groups_3_v3(script_hash, params.k) {
             group_entries[b].push(i);
         }
     }
@@ -140,26 +144,30 @@ fn build_index_cuckoo_bytes(
         .map(|group_id| {
             let script_hashes: Vec<&[u8]> = group_entries[group_id]
                 .iter()
-                .map(|&i| &records[i * INDEX_RECORD_SIZE..i * INDEX_RECORD_SIZE + SCRIPT_HASH_SIZE])
+                .map(|&i| {
+                    &records
+                        [i * INDEX_RECORD_V3_SIZE..i * INDEX_RECORD_V3_SIZE + SCRIPT_HASH_V3_SIZE]
+                })
                 .collect();
-            cuckoo::build_byte_keyed_table(&script_hashes, group_id, params, bins_per_table)
+            cuckoo::build_byte_keyed_table_v3(&script_hashes, group_id, params, bins_per_table)
         })
         .collect();
 
-    let mut out = cuckoo::write_header_with_anchor(params, bins_per_table, index_tag, Some(anchor));
+    let mut out = cuckoo::write_header_with_anchor_v3(params, bins_per_table, index_tag, anchor);
     for group_id in 0..params.k {
         let table = &tables[group_id];
         let entries = &group_entries[group_id];
         for &entry_local in table.iter().take(bins_per_table * params.slots_per_bin) {
             if entry_local == cuckoo::EMPTY {
-                out.extend_from_slice(&[0u8; INDEX_SLOT_SIZE]);
+                out.extend_from_slice(&[0u8; INDEX_SLOT_V3_SIZE]);
             } else {
                 let gi = entries[entry_local as usize];
-                let off = gi * INDEX_RECORD_SIZE;
-                let script_hash = &records[off..off + SCRIPT_HASH_SIZE];
-                let tag = hash::compute_tag(index_tag, script_hash);
-                out.extend_from_slice(&tag.to_le_bytes());
-                out.extend_from_slice(&records[off + SCRIPT_HASH_SIZE..off + INDEX_RECORD_SIZE]);
+                let off = gi * INDEX_RECORD_V3_SIZE;
+                let script_hash = &records[off..off + SCRIPT_HASH_V3_SIZE];
+                out.extend_from_slice(&hash::compute_tag_v3(index_tag, script_hash));
+                out.extend_from_slice(
+                    &records[off + SCRIPT_HASH_V3_SIZE..off + INDEX_RECORD_V3_SIZE],
+                );
             }
         }
     }
@@ -193,7 +201,7 @@ fn build_chunk_cuckoo_bytes(chunks: &[u8], chunk_master: u64, anchor: &HeaderAnc
     let slot_size = 4 + CHUNK_SIZE;
     let zero_slot = vec![0u8; slot_size];
 
-    let mut out = cuckoo::write_header_with_anchor(params, bins_per_table, 0, Some(anchor));
+    let mut out = cuckoo::write_header_with_anchor_v3(params, bins_per_table, 0, anchor);
     for group_id in 0..params.k {
         let table = &tables[group_id];
         let ids = &group_chunks[group_id];
@@ -230,8 +238,8 @@ fn anchor_b() -> ChainAnchor {
     }
 }
 
-/// Header length for an INDEX snapshot-anchored v2 file: legacy header
-/// (`header_size`) + 36-byte ChainAnchor trailer.
+/// Header length of an INDEX snapshot file: the fixed section
+/// (`header_size`) + the 36-byte ChainAnchor.
 fn index_snapshot_header_len() -> usize {
     INDEX_PARAMS.header_size + pir_core::seeds::CHAIN_ANCHOR_BYTES
 }
@@ -239,7 +247,7 @@ fn index_snapshot_header_len() -> usize {
 #[test]
 fn index_snapshot_build_is_byte_reproducible() {
     let records = synthetic_index_records(FIXTURE_N);
-    let s = SnapshotSeeds::derive(&anchor_a());
+    let s = SnapshotSeeds::derive_v3(&anchor_a());
     let anchor = HeaderAnchor::Snapshot(anchor_a());
 
     let build1 = build_index_cuckoo_bytes(&records, s.index_master, s.index_tag, &anchor);
@@ -252,13 +260,13 @@ fn index_snapshot_build_is_byte_reproducible() {
     );
     assert_eq!(build1, build2);
     // Sanity: a non-trivial file (header + body), not an empty/degenerate build.
-    assert!(build1.len() > index_snapshot_header_len() + INDEX_SLOT_SIZE * FIXTURE_N);
+    assert!(build1.len() > index_snapshot_header_len() + INDEX_SLOT_V3_SIZE * FIXTURE_N);
 }
 
 #[test]
 fn chunk_snapshot_build_is_byte_reproducible() {
     let chunks = synthetic_chunks(FIXTURE_N);
-    let s = SnapshotSeeds::derive(&anchor_a());
+    let s = SnapshotSeeds::derive_v3(&anchor_a());
     let anchor = HeaderAnchor::Snapshot(anchor_a());
 
     let build1 = build_chunk_cuckoo_bytes(&chunks, s.chunk_master, &anchor);
@@ -274,14 +282,14 @@ fn chunk_snapshot_build_is_byte_reproducible() {
 
 #[test]
 fn index_delta_build_is_byte_reproducible() {
-    // Exercise the delta-anchored header variant (72-byte trailer, delta
-    // MAGIC) end-to-end through the same INDEX build path.
+    // Exercise the delta header (72-byte anchor, delta magic) end-to-end
+    // through the same INDEX build path.
     let records = synthetic_index_records(FIXTURE_N);
     let danchor = DeltaAnchor {
         from: anchor_a(),
         to: anchor_b(),
     };
-    let s = DeltaSeeds::derive(&danchor);
+    let s = DeltaSeeds::derive_v3(&danchor);
     let anchor = HeaderAnchor::Delta(danchor);
 
     let build1 = build_index_cuckoo_bytes(&records, s.index_master, s.index_tag, &anchor);
@@ -301,8 +309,8 @@ fn index_build_is_anchor_sensitive() {
     // every populated slot's 8-byte tag.
     let records = synthetic_index_records(FIXTURE_N);
 
-    let sa = SnapshotSeeds::derive(&anchor_a());
-    let sb = SnapshotSeeds::derive(&anchor_b());
+    let sa = SnapshotSeeds::derive_v3(&anchor_a());
+    let sb = SnapshotSeeds::derive_v3(&anchor_b());
     assert_ne!(
         sa.index_master, sb.index_master,
         "anchors must derive distinct master seeds"
@@ -347,8 +355,8 @@ fn index_build_is_height_sensitive() {
     let mut a2 = anchor_a();
     a2.block_height += 1;
 
-    let s1 = SnapshotSeeds::derive(&a1);
-    let s2 = SnapshotSeeds::derive(&a2);
+    let s1 = SnapshotSeeds::derive_v3(&a1);
+    let s2 = SnapshotSeeds::derive_v3(&a2);
     assert_ne!(s1.index_master, s2.index_master);
 
     let b1 = build_index_cuckoo_bytes(

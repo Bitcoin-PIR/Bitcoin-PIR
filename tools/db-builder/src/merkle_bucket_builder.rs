@@ -45,10 +45,8 @@ pub fn build_bucket_merkle(data_dir: &str) {
     // 52 B (4 × 13).
     let index_path = Path::new(data_dir).join("batch_pir_cuckoo.bin");
     let index_mmap = mmap_file(&index_path);
-    let index_header = pir_core::cuckoo::read_cuckoo_header_with_anchor(&index_mmap, &INDEX_PARAMS)
-        .expect("INDEX cuckoo header parse");
-    assert_schema_v3(&index_path, &index_header);
-    let index_params = INDEX_PARAMS_V3;
+    let index_header = read_header(&index_path, &index_mmap, &INDEX_PARAMS);
+    let index_params = INDEX_PARAMS;
     assert_table_len(&index_path, &index_mmap, &index_header, &index_params);
     let index_bins = index_header.bins_per_table;
     // Offset to the per-group tables: the fixed header section and the
@@ -66,9 +64,7 @@ pub fn build_bucket_merkle(data_dir: &str) {
     // Load CHUNK cuckoo table
     let chunk_path = Path::new(data_dir).join("chunk_pir_cuckoo.bin");
     let chunk_mmap = mmap_file(&chunk_path);
-    let chunk_header = pir_core::cuckoo::read_cuckoo_header_with_anchor(&chunk_mmap, &CHUNK_PARAMS)
-        .expect("CHUNK cuckoo header parse");
-    assert_schema_v3(&chunk_path, &chunk_header);
+    let chunk_header = read_header(&chunk_path, &chunk_mmap, &CHUNK_PARAMS);
     assert_table_len(&chunk_path, &chunk_mmap, &chunk_header, &CHUNK_PARAMS);
     let chunk_bins = chunk_header.bins_per_table;
     let chunk_data_offset = chunk_header.header_size;
@@ -467,14 +463,11 @@ fn write_one_tree_top(w: &mut impl Write, tree: &PerGroupTree, cache_from_level:
 
 // ─── Utility ──────────────────────────────────────────────────────────────
 
-/// Refuse a table whose header does not carry a DB V3 magic.
-fn assert_schema_v3(path: &Path, header: &CuckooHeader) {
-    assert_eq!(
-        header.schema_version,
-        3,
-        "cuckoo table {} is not a DB V3 table (its header magic is of another schema)",
-        path.display(),
-    );
+/// The header of a DB V3 cuckoo table. A table whose header is not a DB V3
+/// header stops the build with the table's path.
+fn read_header(path: &Path, mmap: &[u8], params: &TableParams) -> CuckooHeader {
+    pir_core::cuckoo::read_cuckoo_header_with_anchor(mmap, params)
+        .unwrap_or_else(|error| panic!("cuckoo table {}: {error}", path.display()))
 }
 
 /// Refuse a table whose size disagrees with its header and the bin width,
@@ -484,11 +477,10 @@ fn assert_table_len(path: &Path, mmap: &[u8], header: &CuckooHeader, params: &Ta
     assert_eq!(
         mmap.len(),
         expected,
-        "cuckoo table {} size {} != expected {} for DB schema V{} ({}-byte bins)",
+        "cuckoo table {} size {} != expected {} for DB schema V3 ({}-byte bins)",
         path.display(),
         mmap.len(),
         expected,
-        header.schema_version,
         params.bin_size(),
     );
 }

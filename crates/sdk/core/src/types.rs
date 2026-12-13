@@ -217,7 +217,6 @@ impl DatabaseInfo {
             return Ok(()); // legacy DB — nothing to verify
         };
         let index_hdr = CuckooHeader {
-            schema_version: DB_SCHEMA_VERSION,
             bins_per_table: self.index_bins as usize,
             master_seed: self.index_master_seed,
             tag_seed: self.tag_seed,
@@ -230,7 +229,6 @@ impl DatabaseInfo {
             Some(domain::INDEX_TAG_FINGERPRINT),
         )?;
         let chunk_hdr = CuckooHeader {
-            schema_version: DB_SCHEMA_VERSION,
             bins_per_table: self.chunk_bins as usize,
             master_seed: self.chunk_master_seed,
             tag_seed: 0,

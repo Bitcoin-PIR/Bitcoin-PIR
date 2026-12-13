@@ -511,10 +511,7 @@ pub(in crate::protocol) fn decode_harmony_batch_result(
 
 // ─── TEE ORAM encoding helpers ─────────────────────────────────────────────
 
-pub(in crate::protocol) fn encode_oram_lookup_request<const N: usize>(
-    buf: &mut Vec<u8>,
-    q: &OramLookupRequestT<N>,
-) {
+pub(in crate::protocol) fn encode_oram_lookup_request(buf: &mut Vec<u8>, q: &OramLookupRequestV3) {
     debug_assert!(q.script_hashes.len() <= u16::MAX as usize);
     buf.push(q.db_id);
     if q.all_slots_present() {
@@ -532,19 +529,10 @@ pub(in crate::protocol) fn encode_oram_lookup_request<const N: usize>(
     }
 }
 
-pub(in crate::protocol) fn decode_oram_lookup_request(
-    data: &[u8],
-) -> io::Result<OramLookupRequest> {
-    decode_oram_lookup_request_t(data)
-}
-
 pub(in crate::protocol) fn decode_oram_lookup_request_v3(
     data: &[u8],
 ) -> io::Result<OramLookupRequestV3> {
-    decode_oram_lookup_request_t(data)
-}
-
-fn decode_oram_lookup_request_t<const N: usize>(data: &[u8]) -> io::Result<OramLookupRequestT<N>> {
+    const N: usize = pir_core::params::SCRIPT_HASH_V3_SIZE;
     if data.len() < 3 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -614,7 +602,7 @@ fn decode_oram_lookup_request_t<const N: usize>(data: &[u8]) -> io::Result<OramL
         script_hashes.push(sh);
         pos += N;
     }
-    Ok(OramLookupRequestT {
+    Ok(OramLookupRequestV3 {
         db_id,
         script_hashes,
         slot_present,
@@ -692,31 +680,39 @@ pub(in crate::protocol) fn decode_oram_lookup_result(data: &[u8]) -> io::Result<
 
 // ─── Database catalog encoding helpers ─────────────────────────────────────
 
-/// Marker that begins the v1 trailing "ext" section appended after all
-/// catalog entries. A decoder that doesn't know about the section parses
-/// the entries and stops; one that does sees this byte and reads the
-/// per-entry master seeds + chain anchors.
+/// Marker of the seed block that follows the catalog entries: per entry,
+/// the master seeds and the chain anchor.
 pub(in crate::protocol) const CATALOG_EXT_V1: u8 = 0x01;
-/// Trailing per-DB script-key schema tuples; emitted only when V3 is present.
+/// Marker of the schema block that follows the seed block: per entry,
+/// `[schema version][script-key bytes][tag bytes]`.
 pub(in crate::protocol) const CATALOG_EXT_V2: u8 = 0x02;
+/// The schema tuple of a DB V3 database, the only one there is: 32-byte
+/// SHA-256 script keys and 8-byte tags.
+pub(in crate::protocol) const CATALOG_SCHEMA_V3: [u8; 3] = [
+    3,
+    pir_core::params::SCRIPT_HASH_V3_SIZE as u8,
+    pir_core::params::TAG_V3_SIZE as u8,
+];
 
-/// Anchor-kind discriminator inside the ext section.
+/// Anchor-kind discriminator inside the seed block.
 pub(in crate::protocol) const ANCHOR_KIND_NONE: u8 = 0;
 pub(in crate::protocol) const ANCHOR_KIND_SNAPSHOT: u8 = 1;
 pub(in crate::protocol) const ANCHOR_KIND_DELTA: u8 = 2;
 
 /// Wire format:
 ///   [1B num_databases]
-///   Per database (v1 entry):
+///   Per database:
 ///     [1B db_id][1B db_type][1B name_len][name bytes][4B base_height][4B height]
 ///     [4B index_bins][4B chunk_bins][1B index_k][1B chunk_k]
 ///     [8B tag_seed][1B dpf_n_index][1B dpf_n_chunk][1B has_bucket_merkle]
-///   Trailing ext section (appended after ALL entries; older decoders
-///   stop after the entries above and ignore it):
+///   Seed block:
 ///     [1B CATALOG_EXT_V1]
 ///     Per database, in the same order:
 ///       [8B index_master_seed][8B chunk_master_seed][1B anchor_kind]
 ///       anchor_kind 1 → [36B ChainAnchor]; 2 → [72B DeltaAnchor]; 0 → none
+///   Schema block:
+///     [1B CATALOG_EXT_V2]
+///     Per database, in the same order: [3B CATALOG_SCHEMA_V3]
 pub(in crate::protocol) fn encode_db_catalog(buf: &mut Vec<u8>, cat: &DatabaseCatalog) {
     buf.push(cat.databases.len() as u8);
     for entry in &cat.databases {
@@ -736,18 +732,15 @@ pub(in crate::protocol) fn encode_db_catalog(buf: &mut Vec<u8>, cat: &DatabaseCa
         buf.push(entry.dpf_n_chunk);
         buf.push(if entry.has_bucket_merkle { 1 } else { 0 });
     }
-    // Trailing ext section: per-entry master seeds + chain anchor.
     buf.push(CATALOG_EXT_V1);
     for entry in &cat.databases {
         buf.extend_from_slice(&entry.index_master_seed.to_le_bytes());
         buf.extend_from_slice(&entry.chunk_master_seed.to_le_bytes());
         encode_anchor_ext(buf, &entry.anchor);
     }
-    if cat.databases.iter().any(|entry| entry.schema_version >= 3) {
-        buf.push(CATALOG_EXT_V2);
-        for entry in &cat.databases {
-            buf.extend_from_slice(&[entry.schema_version, entry.script_hash_len, entry.tag_size]);
-        }
+    buf.push(CATALOG_EXT_V2);
+    for _ in &cat.databases {
+        buf.extend_from_slice(&CATALOG_SCHEMA_V3);
     }
 }
 
@@ -782,9 +775,8 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
         }
         let name = String::from_utf8_lossy(&data[pos..pos + name_len]).to_string();
         pos += name_len;
-        // base_height(4) + height(4) + index_bins(4) + chunk_bins(4) + index_k(1) + chunk_k(1) + tag_seed(8) + dpf_n_index(1) + dpf_n_chunk(1) = 28
-        // + has_bucket_merkle(1) = 29 (optional for backward compat)
-        if pos + 28 > data.len() {
+        // base_height(4) + height(4) + index_bins(4) + chunk_bins(4) + index_k(1) + chunk_k(1) + tag_seed(8) + dpf_n_index(1) + dpf_n_chunk(1) + has_bucket_merkle(1) = 29
+        if pos + 29 > data.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "truncated catalog fields",
@@ -808,14 +800,8 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
         pos += 1;
         let dpf_n_chunk = data[pos];
         pos += 1;
-        // has_bucket_merkle: always present in current wire format (1 byte, 0 or 1)
-        let has_bucket_merkle = if pos < data.len() {
-            let v = data[pos] != 0;
-            pos += 1;
-            v
-        } else {
-            false
-        };
+        let has_bucket_merkle = data[pos] != 0;
+        pos += 1;
         databases.push(DatabaseCatalogEntry {
             db_id,
             db_type,
@@ -830,61 +816,60 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
             dpf_n_index,
             dpf_n_chunk,
             has_bucket_merkle,
-            schema_version: 2,
-            script_hash_len: 20,
-            tag_size: 8,
-            // Filled from the trailing ext section below (defaults for a
-            // legacy server that doesn't emit it).
+            // Filled from the seed block below.
             index_master_seed: 0,
             chunk_master_seed: 0,
             anchor: None,
         });
     }
 
-    // Trailing ext section (CATALOG_EXT_V1): per-entry master seeds + anchor.
-    // Absent when talking to a pre-ext server — leave the defaults above.
-    if pos < data.len() && data[pos] == CATALOG_EXT_V1 {
-        pos += 1;
-        for entry in databases.iter_mut() {
-            if pos + 17 > data.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "truncated catalog ext entry",
-                ));
-            }
-            entry.index_master_seed = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
-            pos += 8;
-            entry.chunk_master_seed = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
-            pos += 8;
-            let anchor_kind = data[pos];
-            pos += 1;
-            entry.anchor = decode_anchor_ext(anchor_kind, data, &mut pos)?;
-        }
+    // Seed block: per-entry master seeds + anchor.
+    if data.get(pos) != Some(&CATALOG_EXT_V1) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "catalog has no seed block",
+        ));
     }
-    if pos < data.len() && data[pos] == CATALOG_EXT_V2 {
+    pos += 1;
+    for entry in databases.iter_mut() {
+        if pos + 17 > data.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated catalog ext entry",
+            ));
+        }
+        entry.index_master_seed = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
+        pos += 8;
+        entry.chunk_master_seed = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
+        pos += 8;
+        let anchor_kind = data[pos];
         pos += 1;
-        for entry in databases.iter_mut() {
-            if pos + 3 > data.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "truncated catalog schema extension",
-                ));
-            }
-            let tuple = (data[pos], data[pos + 1], data[pos + 2]);
-            pos += 3;
-            match tuple {
-                (2, 20, 8) | (3, 32, 8) => {
-                    entry.schema_version = tuple.0;
-                    entry.script_hash_len = tuple.1;
-                    entry.tag_size = tuple.2;
-                }
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("invalid catalog schema tuple {tuple:?}"),
-                    ));
-                }
-            }
+        entry.anchor = decode_anchor_ext(anchor_kind, data, &mut pos)?;
+    }
+    // Schema block: every database is DB V3.
+    if data.get(pos) != Some(&CATALOG_EXT_V2) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "catalog has no schema block: its databases are not DB V3",
+        ));
+    }
+    pos += 1;
+    for entry in &databases {
+        let Some(tuple) = data.get(pos..pos + 3) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated catalog schema extension",
+            ));
+        };
+        pos += 3;
+        if tuple != CATALOG_SCHEMA_V3 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "database {} has schema tuple {tuple:?}, not DB V3 {CATALOG_SCHEMA_V3:?}",
+                    entry.db_id
+                ),
+            ));
         }
     }
     Ok(DatabaseCatalog { databases })
@@ -892,12 +877,8 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
 
 // ─── Database proof encoding helpers ───────────────────────────────────────
 
-pub(in crate::protocol) fn encode_db_proof_bundle(
-    buf: &mut Vec<u8>,
-    bundle: &DatabaseProofBundle,
-    version: u16,
-) {
-    buf.extend_from_slice(&version.to_le_bytes());
+pub(in crate::protocol) fn encode_db_proof_bundle(buf: &mut Vec<u8>, bundle: &DatabaseProofBundle) {
+    buf.extend_from_slice(&DATABASE_PROOF_BUNDLE_VERSION_V2.to_le_bytes());
     buf.push(bundle.db_id);
     encode_lp_bytes_u32(buf, &bundle.build_evidence);
     encode_lp_bytes_u32(buf, &bundle.root_bundle_payload);
@@ -907,10 +888,7 @@ pub(in crate::protocol) fn encode_db_proof_bundle(
     encode_lp_bytes_u32(buf, &bundle.server_db_manifest_toml);
 }
 
-pub(in crate::protocol) fn decode_db_proof_bundle(
-    data: &[u8],
-    expected_version: u16,
-) -> io::Result<DatabaseProofBundle> {
+pub(in crate::protocol) fn decode_db_proof_bundle(data: &[u8]) -> io::Result<DatabaseProofBundle> {
     if data.len() < 3 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -918,7 +896,7 @@ pub(in crate::protocol) fn decode_db_proof_bundle(
         ));
     }
     let version = u16::from_le_bytes(data[0..2].try_into().unwrap());
-    if version != expected_version {
+    if version != DATABASE_PROOF_BUNDLE_VERSION_V2 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unsupported db proof bundle version: {}", version),
@@ -970,7 +948,7 @@ pub(in crate::protocol) fn encode_anchor_ext(
     }
 }
 
-/// Decode one anchor record from the catalog ext section, advancing `pos`.
+/// Decode one anchor record from the catalog seed block, advancing `pos`.
 pub(in crate::protocol) fn decode_anchor_ext(
     kind: u8,
     data: &[u8],

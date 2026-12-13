@@ -60,25 +60,16 @@ pub const REQ_HARMONY_HINTS_256: u8 = 0x49;
 /// inside the attested encrypted channel (`REQ_HANDSHAKE` first, then an
 /// encrypted frame). The server rejects cleartext ORAM lookup frames.
 ///
-/// Wire: [1B db_id][2B count LE][count × 20B scripthash]
-pub const REQ_ORAM_LOOKUP: u8 = 0x60;
-/// DB V3 Direct ORAM lookup with 32-byte SHA-256 script keys.
+/// Wire: [1B db_id][2B count LE][count × 32B scripthash], or with empty
+/// slots [1B db_id][2B 0xFFFF][2B count LE][count × 1B present][count × 32B].
 pub const REQ_ORAM_LOOKUP_V2: u8 = 0x61;
 
 // ─── Extended request variants (multi-database) ────────────────────────────
 
-pub const REQ_GET_DB_CATALOG: u8 = 0x02;
-/// Schema-aware catalog: every database, DB V3 included. Clients that
-/// predate DB V3 validate each `REQ_GET_DB_CATALOG` entry with DB V2 rules and
-/// reject the whole catalog on a V3 entry, so that response carries the DB V2
-/// entries only and V3 entries are served under this opcode.
+/// The database catalog: every database the server serves, each with its
+/// script-key schema.
 pub const REQ_GET_DB_CATALOG_V2: u8 = 0x16;
 /// Fetch the attested-builder proof bundle for one database.
-///
-/// 0x03 is already used by the production `unified_server` JSON info path
-/// (`REQ_GET_INFO_JSON`), even though that opcode is not represented in this
-/// core enum. Keep DB proof on 0x0a to avoid colliding with OnionPIR clients.
-pub const REQ_GET_DB_PROOF: u8 = 0x0a;
 pub const REQ_GET_DB_PROOF_V2: u8 = 0x0c;
 
 // 0x04 is retired (former mmap residency diagnostic). Keep it unassigned so
@@ -184,9 +175,7 @@ pub const REQ_ANNOUNCE: u8 = 0x07;
 
 pub const RESP_PONG: u8 = 0x00;
 pub const RESP_INFO: u8 = 0x01;
-pub const RESP_DB_CATALOG: u8 = 0x02;
 pub const RESP_DB_CATALOG_V2: u8 = 0x16;
-pub const RESP_DB_PROOF: u8 = 0x0a;
 pub const RESP_DB_PROOF_V2: u8 = 0x0c;
 pub const RESP_ATTEST: u8 = 0x05;
 pub const RESP_HANDSHAKE: u8 = 0x06;
@@ -207,7 +196,6 @@ pub const RESP_HARMONY_HINTS: u8 = 0x41;
 pub const RESP_HARMONY_BATCH_QUERY: u8 = 0x43;
 /// Key preamble sent before per-group hint frames in V2 protocol.
 pub const RESP_HARMONY_HINTS_KEY: u8 = 0x44;
-pub const RESP_ORAM_LOOKUP: u8 = 0x60;
 pub const RESP_ORAM_LOOKUP_V2: u8 = 0x61;
 
 // ─── Request types ──────────────────────────────────────────────────────────
@@ -346,20 +334,21 @@ pub struct HarmonyBatchResultItem {
 pub const MAX_ORAM_LOOKUP_SCRIPTHASHES: usize = 256;
 const ORAM_LOOKUP_PADDED_MARKER: u16 = u16::MAX;
 
+/// A Direct ORAM lookup of 32-byte SHA-256 script keys.
 #[derive(Clone, Debug)]
-pub struct OramLookupRequestT<const N: usize> {
+pub struct OramLookupRequestV3 {
     pub db_id: u8,
-    pub script_hashes: Vec<[u8; N]>,
+    pub script_hashes: Vec<[u8; pir_core::params::SCRIPT_HASH_V3_SIZE]>,
     /// One presence bit per script-hash slot. Missing entries are treated as
-    /// present for compatibility with pre-padding clients.
+    /// present.
     pub slot_present: Vec<bool>,
 }
 
-pub type OramLookupRequest = OramLookupRequestT<{ pir_core::params::SCRIPT_HASH_SIZE }>;
-pub type OramLookupRequestV3 = OramLookupRequestT<{ pir_core::params::SCRIPT_HASH_V3_SIZE }>;
-
-impl<const N: usize> OramLookupRequestT<N> {
-    pub fn compact(db_id: u8, script_hashes: Vec<[u8; N]>) -> Self {
+impl OramLookupRequestV3 {
+    pub fn compact(
+        db_id: u8,
+        script_hashes: Vec<[u8; pir_core::params::SCRIPT_HASH_V3_SIZE]>,
+    ) -> Self {
         Self {
             db_id,
             slot_present: vec![true; script_hashes.len()],
@@ -403,10 +392,10 @@ pub struct OramLookupResult {
     pub trailing_padding_bytes: usize,
 }
 
-/// Small proof sidecar loaded from `proof_dir` and transported verbatim.
+/// Small proof sidecar loaded from `proof_v2_dir` and transported verbatim.
 ///
 /// The runtime server does not trust or interpret these bytes. It loads them
-/// from `proof_dir` and returns them verbatim so clients/admin tooling can
+/// from `proof_v2_dir` and returns them verbatim so clients/admin tooling can
 /// verify the database roots against build evidence and the SEV-SNP report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DatabaseProofBundle {
@@ -419,18 +408,14 @@ pub struct DatabaseProofBundle {
     pub server_db_manifest_toml: Vec<u8>,
 }
 
-pub const DATABASE_PROOF_BUNDLE_VERSION: u16 = 1;
+/// Version field of the proof bundle on the wire.
 pub const DATABASE_PROOF_BUNDLE_VERSION_V2: u16 = 2;
 
 #[derive(Clone, Debug)]
 pub enum Request {
     Ping,
     GetInfo,
-    GetDbCatalog,
     GetDbCatalogV2,
-    GetDbProof {
-        db_id: u8,
-    },
     GetDbProofV2 {
         db_id: u8,
     },
@@ -473,7 +458,6 @@ pub enum Request {
     HarmonyHintsV3(HarmonyHintRequestV3),
     HarmonyHintsV3Half(HarmonyHintRequestV3Half),
     HarmonyBatchQuery(HarmonyBatchQuery),
-    OramLookup(OramLookupRequest),
     OramLookupV3(OramLookupRequestV3),
     /// Operator-signed identity announce. Body is empty — the server
     /// returns its cached, pre-encoded `pir_identity::AnnouncementBundle`
@@ -501,12 +485,11 @@ pub struct ServerInfo {
     pub index_k: u8,
     pub chunk_k: u8,
     pub tag_seed: u64,
-    /// INDEX/CHUNK cuckoo master seeds (read from the main DB header).
-    /// Appended after `tag_seed` in the v2 RESP_INFO; older clients that
-    /// stop after `tag_seed` ignore them.
+    /// INDEX/CHUNK cuckoo master seeds (read from the main DB header),
+    /// after `tag_seed` on the wire.
     pub index_master_seed: u64,
     pub chunk_master_seed: u64,
-    /// Chain anchor of the main DB, if it carries a v2 header.
+    /// Chain anchor of the main DB.
     pub anchor: Option<pir_core::cuckoo::HeaderAnchor>,
 }
 
@@ -539,20 +522,13 @@ pub struct DatabaseCatalogEntry {
     pub dpf_n_chunk: u8,
     /// Whether this database has per-bucket bin Merkle verification data.
     pub has_bucket_merkle: bool,
-    /// Database script-key schema: 2 = HASH160, 3 = SHA-256.
-    pub schema_version: u8,
-    pub script_hash_len: u8,
-    pub tag_size: u8,
-    /// INDEX cuckoo master seed (read from the DB header). Delivered so
-    /// the client computes placements with the server's actual seed
-    /// rather than a hardcoded constant — required since the build-side
-    /// const was zeroed in favour of chain-derived seeds.
+    /// INDEX cuckoo master seed (read from the DB header): the seed the
+    /// client computes placements with.
     pub index_master_seed: u64,
     /// CHUNK cuckoo master seed (read from the DB header).
     pub chunk_master_seed: u64,
-    /// Chain anchor the seeds were derived from, if the DB carries a v2
-    /// header. `None` for legacy databases. Lets the client recompute
-    /// `derive_seed(anchor)` and confirm it matches the master/tag seeds,
+    /// Chain anchor the seeds were derived from. Lets the client recompute
+    /// the seeds from the anchor, confirm they match the master/tag seeds,
     /// and surface the block hash to the user for independent checking.
     pub anchor: Option<pir_core::cuckoo::HeaderAnchor>,
 }
@@ -561,21 +537,6 @@ pub struct DatabaseCatalogEntry {
 #[derive(Clone, Debug)]
 pub struct DatabaseCatalog {
     pub databases: Vec<DatabaseCatalogEntry>,
-}
-
-impl DatabaseCatalog {
-    /// The DB V2 entries, each under its own `db_id`: what a client that
-    /// predates DB V3 can validate.
-    pub fn v2_only(&self) -> Self {
-        Self {
-            databases: self
-                .databases
-                .iter()
-                .filter(|entry| entry.schema_version < 3)
-                .cloned()
-                .collect(),
-        }
-    }
 }
 
 /// Result of an attestation request.
@@ -588,7 +549,7 @@ impl DatabaseCatalog {
 ///   [2B git_rev_len LE][git_rev_bytes UTF-8]
 ///
 /// Per-DB manifest roots are zero (`[0u8; 32]`) for DBs that don't have
-/// a `MANIFEST.toml` (back-compat with legacy DBs).
+/// a `MANIFEST.toml`.
 /// Server's response to a `REQ_HANDSHAKE`. Carries the per-session
 /// X25519 ephemeral public key. The client combines this with the
 /// server's long-lived static pubkey (verified via attestation) and
@@ -653,11 +614,7 @@ pub struct BatchResult {
 pub enum Response {
     Pong,
     Info(ServerInfo),
-    /// Legacy catalog: encoded with the DB V2 entries only.
-    DbCatalog(DatabaseCatalog),
-    /// Schema-aware catalog with every entry.
     DbCatalogV2(DatabaseCatalog),
-    DbProof(DatabaseProofBundle),
     DbProofV2(DatabaseProofBundle),
     Attest(AttestResult),
     AttestV3(AttestV3Result),
@@ -677,7 +634,6 @@ pub enum Response {
     Error(String),
     HarmonyInfo(ServerInfo),
     HarmonyBatchResult(HarmonyBatchResult),
-    OramLookupResult(OramLookupResult),
     OramLookupResultV3(OramLookupResult),
     /// Credits accepted: `gas_added` gas bought, `gas_balance` the
     /// connection's balance afterwards (negative only transiently, after an
@@ -702,15 +658,8 @@ impl Request {
             Request::GetInfo => {
                 payload.push(REQ_GET_INFO);
             }
-            Request::GetDbCatalog => {
-                payload.push(REQ_GET_DB_CATALOG);
-            }
             Request::GetDbCatalogV2 => {
                 payload.push(REQ_GET_DB_CATALOG_V2);
-            }
-            Request::GetDbProof { db_id } => {
-                payload.push(REQ_GET_DB_PROOF);
-                payload.push(*db_id);
             }
             Request::GetDbProofV2 { db_id } => {
                 payload.push(REQ_GET_DB_PROOF_V2);
@@ -802,10 +751,6 @@ impl Request {
                 payload.push(REQ_HARMONY_BATCH_QUERY);
                 encode_harmony_batch_query(&mut payload, q);
             }
-            Request::OramLookup(q) => {
-                payload.push(REQ_ORAM_LOOKUP);
-                encode_oram_lookup_request(&mut payload, q);
-            }
             Request::OramLookupV3(q) => {
                 payload.push(REQ_ORAM_LOOKUP_V2);
                 encode_oram_lookup_request(&mut payload, q);
@@ -840,17 +785,7 @@ impl Request {
         match data[0] {
             REQ_PING => Ok(Request::Ping),
             REQ_GET_INFO => Ok(Request::GetInfo),
-            REQ_GET_DB_CATALOG => Ok(Request::GetDbCatalog),
             REQ_GET_DB_CATALOG_V2 => Ok(Request::GetDbCatalogV2),
-            REQ_GET_DB_PROOF => {
-                if data.len() != 2 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "db proof request must carry exactly one db_id byte",
-                    ));
-                }
-                Ok(Request::GetDbProof { db_id: data[1] })
-            }
             REQ_GET_DB_PROOF_V2 => {
                 if data.len() != 2 {
                     return Err(io::Error::new(
@@ -942,10 +877,6 @@ impl Request {
                 let q = decode_harmony_batch_query(&data[1..])?;
                 Ok(Request::HarmonyBatchQuery(q))
             }
-            REQ_ORAM_LOOKUP => {
-                let q = decode_oram_lookup_request(&data[1..])?;
-                Ok(Request::OramLookup(q))
-            }
             REQ_ORAM_LOOKUP_V2 => {
                 let q = decode_oram_lookup_request_v3(&data[1..])?;
                 Ok(Request::OramLookupV3(q))
@@ -1012,26 +943,18 @@ impl Response {
                 payload.push(info.index_k);
                 payload.push(info.chunk_k);
                 payload.extend_from_slice(&info.tag_seed.to_le_bytes());
-                // v2 trailing fields (older clients stop after tag_seed).
+                // Master seeds and anchor follow tag_seed.
                 payload.extend_from_slice(&info.index_master_seed.to_le_bytes());
                 payload.extend_from_slice(&info.chunk_master_seed.to_le_bytes());
                 encode_anchor_ext(&mut payload, &info.anchor);
-            }
-            Response::DbCatalog(cat) => {
-                payload.push(RESP_DB_CATALOG);
-                encode_db_catalog(&mut payload, &cat.v2_only());
             }
             Response::DbCatalogV2(cat) => {
                 payload.push(RESP_DB_CATALOG_V2);
                 encode_db_catalog(&mut payload, cat);
             }
-            Response::DbProof(bundle) => {
-                payload.push(RESP_DB_PROOF);
-                encode_db_proof_bundle(&mut payload, bundle, DATABASE_PROOF_BUNDLE_VERSION);
-            }
             Response::DbProofV2(bundle) => {
                 payload.push(RESP_DB_PROOF_V2);
-                encode_db_proof_bundle(&mut payload, bundle, DATABASE_PROOF_BUNDLE_VERSION_V2);
+                encode_db_proof_bundle(&mut payload, bundle);
             }
             Response::Attest(r) => {
                 payload.push(RESP_ATTEST);
@@ -1078,7 +1001,7 @@ impl Response {
                 payload.push(info.index_k);
                 payload.push(info.chunk_k);
                 payload.extend_from_slice(&info.tag_seed.to_le_bytes());
-                // v2 trailing fields (older clients stop after tag_seed).
+                // Master seeds and anchor follow tag_seed.
                 payload.extend_from_slice(&info.index_master_seed.to_le_bytes());
                 payload.extend_from_slice(&info.chunk_master_seed.to_le_bytes());
                 encode_anchor_ext(&mut payload, &info.anchor);
@@ -1086,10 +1009,6 @@ impl Response {
             Response::HarmonyBatchResult(r) => {
                 payload.push(RESP_HARMONY_BATCH_QUERY);
                 encode_harmony_batch_result(&mut payload, r);
-            }
-            Response::OramLookupResult(r) => {
-                payload.push(RESP_ORAM_LOOKUP);
-                encode_oram_lookup_result(&mut payload, r);
             }
             Response::OramLookupResultV3(r) => {
                 payload.push(RESP_ORAM_LOOKUP_V2);
@@ -1123,8 +1042,8 @@ impl Response {
                 if data.len() < 19 {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "info too short"));
                 }
-                // v2 trailing fields: index/chunk master seeds + anchor.
-                // Absent (len == 19) when talking to a pre-ext server.
+                // Master seeds and anchor follow tag_seed; a response that
+                // ends after tag_seed (len == 19) decodes without them.
                 let (index_master_seed, chunk_master_seed, anchor) = if data.len() >= 35 {
                     let ims = u64::from_le_bytes(data[19..27].try_into().unwrap());
                     let cms = u64::from_le_bytes(data[27..35].try_into().unwrap());
@@ -1149,20 +1068,12 @@ impl Response {
                     anchor,
                 }))
             }
-            RESP_DB_CATALOG => {
-                let cat = decode_db_catalog(&data[1..])?;
-                Ok(Response::DbCatalog(cat))
-            }
             RESP_DB_CATALOG_V2 => {
                 let cat = decode_db_catalog(&data[1..])?;
                 Ok(Response::DbCatalogV2(cat))
             }
-            RESP_DB_PROOF => {
-                let bundle = decode_db_proof_bundle(&data[1..], DATABASE_PROOF_BUNDLE_VERSION)?;
-                Ok(Response::DbProof(bundle))
-            }
             RESP_DB_PROOF_V2 => {
-                let bundle = decode_db_proof_bundle(&data[1..], DATABASE_PROOF_BUNDLE_VERSION_V2)?;
+                let bundle = decode_db_proof_bundle(&data[1..])?;
                 Ok(Response::DbProofV2(bundle))
             }
             RESP_ATTEST => {
@@ -1275,10 +1186,6 @@ impl Response {
                 let r = decode_harmony_batch_result(&data[1..])?;
                 Ok(Response::HarmonyBatchResult(r))
             }
-            RESP_ORAM_LOOKUP => {
-                let r = decode_oram_lookup_result(&data[1..])?;
-                Ok(Response::OramLookupResult(r))
-            }
             RESP_ORAM_LOOKUP_V2 => {
                 let r = decode_oram_lookup_result(&data[1..])?;
                 Ok(Response::OramLookupResultV3(r))
@@ -1302,9 +1209,9 @@ use wire::{
     decode_anchor_ext, decode_attest_result, decode_batch_query, decode_batch_result,
     decode_db_catalog, decode_db_proof_bundle, decode_harmony_batch_result,
     decode_harmony_hint_request, decode_harmony_hint_request_v2,
-    decode_harmony_hint_request_v2_half, decode_oram_lookup_request, decode_oram_lookup_request_v3,
-    decode_oram_lookup_result, encode_anchor_ext, encode_attest_result, encode_batch_query,
-    encode_batch_result, encode_db_catalog, encode_db_proof_bundle, encode_harmony_batch_result,
+    decode_harmony_hint_request_v2_half, decode_oram_lookup_request_v3, decode_oram_lookup_result,
+    encode_anchor_ext, encode_attest_result, encode_batch_query, encode_batch_result,
+    encode_db_catalog, encode_db_proof_bundle, encode_harmony_batch_result,
     encode_oram_lookup_request, encode_oram_lookup_result,
 };
 pub use wire::{

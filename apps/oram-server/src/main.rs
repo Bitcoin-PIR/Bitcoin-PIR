@@ -1,7 +1,8 @@
 //! Direct ORAM WebSocket server, for an AMD SEV-SNP guest: the one engine
 //! of this binary on top of pir-server-common. It holds none of the PIR
-//! table files. Each configured database is built from its V2 proof
-//! (geometry, chain anchor, exact `server-db` manifest), and the attestation
+//! table files. Each configured database is built from its proof
+//! (`proof_v2_dir`: geometry, chain anchor, exact `server-db` manifest),
+//! which must be the proof of a DB V3 database, and the attestation
 //! carries `pir_core::attest::oram_only_manifest_root` of each manifest
 //! root.
 //!
@@ -42,7 +43,6 @@ use std::time::Instant;
 
 use pir_core::params::{self, CHUNK_PARAMS, INDEX_PARAMS};
 use pir_runtime_core::config::ServerConfig;
-use pir_runtime_core::db_proof::load_database_proof_bundle;
 use pir_runtime_core::protocol::*;
 use pir_runtime_core::table::{DatabaseDescriptor, DatabaseType, MappedDatabase};
 use pir_server_common::cli::{fatal_cli, informational_argument_v1, parse_args, ServerRole};
@@ -148,7 +148,7 @@ where
     } = frame;
     let variant = payload[0];
     match variant {
-        REQ_ORAM_LOOKUP | REQ_ORAM_LOOKUP_V2 => {
+        REQ_ORAM_LOOKUP_V2 => {
             if !request_was_encrypted {
                 let resp = Response::Error(
                     "REQ_ORAM_LOOKUP must be sent inside the encrypted channel".into(),
@@ -157,16 +157,9 @@ where
                 return;
             }
             match Request::decode(payload) {
-                Ok(Request::OramLookup(q)) => {
-                    let s = Arc::clone(&server);
-                    let resp = spawn_heavy(&free_pool, move || s.handle_oram_lookup(&q))
-                        .await
-                        .unwrap();
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                }
                 Ok(Request::OramLookupV3(q)) => {
                     let s = Arc::clone(&server);
-                    let resp = spawn_heavy(&free_pool, move || s.handle_oram_lookup_v3(&q))
+                    let resp = spawn_heavy(&free_pool, move || s.handle_oram_lookup(&q))
                         .await
                         .unwrap();
                     let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
@@ -195,28 +188,9 @@ where
 }
 
 impl OramServerData {
-    fn handle_oram_lookup(&self, query: &OramLookupRequest) -> Response {
-        self.handle_oram_lookup_t(query)
-    }
-
-    fn handle_oram_lookup_v3(&self, query: &OramLookupRequestV3) -> Response {
-        self.handle_oram_lookup_t(query)
-    }
-
-    fn handle_oram_lookup_t<const N: usize>(&self, query: &OramLookupRequestT<N>) -> Response {
-        let schema_version = match N {
-            20 => 2,
-            32 => 3,
-            _ => return Response::Error("unsupported ORAM script-key width".into()),
-        };
-        let Some(db) = self.front.state.get_db(query.db_id) else {
+    fn handle_oram_lookup(&self, query: &OramLookupRequestV3) -> Response {
+        if self.front.state.get_db(query.db_id).is_none() {
             return Response::Error(format!("unknown db_id {}", query.db_id));
-        };
-        if db.index.schema_version != schema_version {
-            return Response::Error(format!(
-                "ORAM opcode schema {} does not match DB {} schema {}",
-                schema_version, query.db_id, db.index.schema_version
-            ));
         }
         let Some(tables) = self.direct_oram.get(&query.db_id) else {
             return Response::Error(format!(
@@ -267,16 +241,13 @@ impl OramServerData {
                 .collect(),
             trailing_padding_bytes,
         };
-        if N == 32 {
-            Response::OramLookupResultV3(result)
-        } else {
-            Response::OramLookupResult(result)
-        }
+        Response::OramLookupResultV3(result)
     }
 }
 
-/// Load one database from its V2 proof alone (see
-/// `MappedDatabase::direct_oram_only`). The manifest is the proof's exact
+/// Load one database from its proof alone (see
+/// `MappedDatabase::direct_oram_only`). The build evidence must be version
+/// 3, the evidence of a DB V3 database. The manifest is the proof's exact
 /// `server-db` manifest and must hash to the evidence's
 /// `server_db_manifest_sha256`; the configured type and heights must match
 /// the evidence, whose geometry and chain anchor the database then carries.
@@ -294,6 +265,13 @@ fn load_oram_only_database_v1(
         .map_err(|error| format!("{label}: proof_v2_dir {}: {error}", proof_v2_dir.display()))?;
     let evidence = BuildEvidence::decode(&bundle.build_evidence)
         .map_err(|error| format!("{label}: build evidence: {error}"))?;
+    if evidence.version != pir_db_attest::EVIDENCE_VERSION_V3 {
+        return Err(format!(
+            "{label}: build evidence is version {}, not version {}: only DB V3 databases are served",
+            evidence.version,
+            pir_db_attest::EVIDENCE_VERSION_V3
+        ));
+    }
     let (manifest, manifest_root) = pir_runtime_core::manifest::DbManifest::parse(
         &bundle.server_db_manifest_toml,
         &format!("{}/server-db manifest", proof_v2_dir.display()),
@@ -338,19 +316,13 @@ fn load_oram_only_database_v1(
             ))
         }
     };
-    let schema_version = if evidence.version == pir_db_attest::EVIDENCE_VERSION_V3 {
-        3
-    } else {
-        2
-    };
-    let mut db = MappedDatabase::direct_oram_only_with_schema(
+    let mut db = MappedDatabase::direct_oram_only(
         descriptor,
         manifest,
         manifest_root,
         evidence.index_bins_per_table as usize,
         evidence.chunk_bins_per_table as usize,
         anchor,
-        schema_version,
     )?;
     db.db_proof_v2 = Some(bundle);
     Ok(db)
@@ -431,26 +403,8 @@ async fn serve() {
                 i, db_cfg.name
             ))
         });
-        let mut db = load_oram_only_database_v1(i as u8, proof_v2_dir, descriptor)
+        let db = load_oram_only_database_v1(i as u8, proof_v2_dir, descriptor)
             .unwrap_or_else(|error| fatal_cli(error));
-        if let Some(proof_dir) = db_cfg.proof_dir.as_ref() {
-            db.db_proof = Some(
-                load_database_proof_bundle(i as u8, proof_dir).unwrap_or_else(|e| {
-                    panic!(
-                        "[config] failed to load proof_dir for db {} from {}: {}",
-                        db_cfg.name,
-                        proof_dir.display(),
-                        e
-                    )
-                }),
-            );
-            println!(
-                "[config] DB proof loaded for db_id={} name={} from {}",
-                i,
-                db_cfg.name,
-                proof_dir.display()
-            );
-        }
         let type_label = if db_type == DatabaseType::Delta {
             format!("Delta:{}→{}", db_cfg.base_height, db_cfg.height)
         } else {

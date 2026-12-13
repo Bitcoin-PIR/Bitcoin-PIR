@@ -18,8 +18,7 @@ use zeroize::Zeroizing;
 /// by every role.
 pub fn is_query_bearing_variant(variant: u8) -> bool {
     use pir_runtime_core::onionpir::{
-        REQ_ONIONPIR_CHUNK_QUERY, REQ_ONIONPIR_INDEX_QUERY, REQ_ONIONPIR_MERKLE_DATA_SIBLING,
-        REQ_ONIONPIR_MERKLE_DATA_TREE_TOP, REQ_ONIONPIR_MERKLE_INDEX_SIBLING,
+        REQ_ONIONPIR_CHUNK_QUERY, REQ_ONIONPIR_INDEX_QUERY, REQ_ONIONPIR_MERKLE_DATA_TREE_TOP,
         REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, REQ_REGISTER_KEYS,
     };
     matches!(
@@ -29,14 +28,11 @@ pub fn is_query_bearing_variant(variant: u8) -> bool {
             | REQ_BUCKET_MERKLE_SIB_BATCH
             | REQ_BUCKET_MERKLE_TREE_TOPS
             | REQ_HARMONY_BATCH_QUERY
-            | REQ_ORAM_LOOKUP
             | REQ_ORAM_LOOKUP_V2
             | REQ_REGISTER_KEYS
             | REQ_ONIONPIR_INDEX_QUERY
             | REQ_ONIONPIR_CHUNK_QUERY
-            | REQ_ONIONPIR_MERKLE_INDEX_SIBLING
             | REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP
-            | REQ_ONIONPIR_MERKLE_DATA_SIBLING
             | REQ_ONIONPIR_MERKLE_DATA_TREE_TOP
     )
 }
@@ -386,7 +382,6 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                 // requests it answers Direct ORAM lookups only.
                 if front.oram_only
                     && is_query_bearing_variant(variant)
-                    && variant != REQ_ORAM_LOOKUP
                     && variant != REQ_ORAM_LOOKUP_V2
                 {
                     let resp = Response::Error("this server serves Direct ORAM only".into());

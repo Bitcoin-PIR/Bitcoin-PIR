@@ -1,5 +1,4 @@
 use super::*;
-use pir_runtime_core::onion_derived::{SIB_DATA_FILENAME, SIB_INDEX_FILENAME};
 use std::path::PathBuf;
 
 /// Deterministic bytes that differ per file and position.
@@ -92,11 +91,14 @@ fn a_db_v3_database_derives_no_sibling_tables() {
     let report = prepare(&db, &derived, true).unwrap();
     // The shared store and the INDEX tables only.
     assert_eq!(report.verified_queries, 4 + 4);
-    assert!(!derived.join(SIB_INDEX_FILENAME).exists());
-    assert!(!derived.join(SIB_DATA_FILENAME).exists());
+    assert!(!derived.join("merkle_onion_sib_index.bin").exists());
+    assert!(!derived.join("merkle_onion_sib_data.bin").exists());
     let sidecar =
         OnionDerived::load_and_check(&db, &derived, &onionpir::params_id(), true).unwrap();
-    assert!(sidecar.schema_v3());
+    assert_eq!(
+        sidecar.outputs.keys().collect::<Vec<_>>(),
+        [INDEX_ALL_FILENAME, SHARED_NTT_FILENAME]
+    );
     let index_all = std::fs::read(derived.join(INDEX_ALL_FILENAME)).unwrap();
     assert_eq!(
         u64_at(&index_all, 0),

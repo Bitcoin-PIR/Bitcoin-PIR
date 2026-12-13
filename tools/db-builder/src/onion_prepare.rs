@@ -515,8 +515,7 @@ pub fn prepare(db_dir: &Path, derived_dir: &Path, verify_queries: bool) -> Resul
     };
 
     let started = Instant::now();
-    // `true`: the file set of a DB V3 database, which has no sibling tables.
-    let sidecar = OnionDerived::describe(db_dir, derived_dir, &onionpir::params_id(), true)?;
+    let sidecar = OnionDerived::describe(db_dir, derived_dir, &onionpir::params_id())?;
     let tmp_sidecar = derived_dir.join(format!(".{DERIVED_FILENAME}.tmp"));
     let final_sidecar = derived_dir.join(DERIVED_FILENAME);
     {

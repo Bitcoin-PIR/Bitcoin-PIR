@@ -57,7 +57,6 @@ const SERVER_INFO = {
         onion_register_keys: 200,
         onion_index_query: 197_506,
         onion_chunk_query: 403_260,
-        onion_sibling_query: 21_000,
         harmony_pool_entry: 129_970,
         harmony_index_sibling_set: [3780, 470, 60],
         harmony_chunk_sibling_set: [7570, 950, 120],
@@ -209,8 +208,9 @@ describe('OnionPIR frame classification', () => {
     const query = [0, 0, 2, 1, 0, 0, 0, 9, 0, 0, 0, 0];
     expect(classifyOnionFrame(onionFrame(0x51, query))).toEqual({ op: { kind: 'onion_index_query' }, dbId: 0 });
     expect(classifyOnionFrame(onionFrame(0x52, [...query, 2]))).toEqual({ op: { kind: 'onion_chunk_query' }, dbId: 2 });
-    expect(classifyOnionFrame(onionFrame(0x53, query))).toEqual({ op: { kind: 'onion_sibling_query' }, dbId: 0 });
-    expect(classifyOnionFrame(onionFrame(0x55, query))).toEqual({ op: { kind: 'onion_sibling_query' }, dbId: 0 });
+    // 0x53 and 0x55 with the body of a batch query are not requests.
+    expect(classifyOnionFrame(onionFrame(0x53, query))).toBeNull();
+    expect(classifyOnionFrame(onionFrame(0x55, query))).toBeNull();
     expect(classifyOnionFrame(onionFrame(0x54, []))).toEqual({ op: { kind: 'onion_tree_tops' }, dbId: 0 });
     expect(classifyOnionFrame(onionFrame(0x56, [1]))).toEqual({ op: { kind: 'onion_tree_tops' }, dbId: 1 });
     // Truncated, over-long, unmetered, or mis-prefixed frames are not priced.
@@ -223,7 +223,6 @@ describe('OnionPIR frame classification', () => {
     expect(classifyOnionFrame(bad)).toBeNull();
     expect(expectedResponseBytes({ kind: 'onion_index_query' })).toBeGreaterThan(150 * 24_580 + 8);
     expect(expectedResponseBytes({ kind: 'onion_chunk_query' })).toBeGreaterThan(80 * 24_580 + 8);
-    expect(expectedResponseBytes({ kind: 'onion_sibling_query' })).toBeGreaterThan(80 * 24_580 + 8);
     expect(expectedResponseBytes({ kind: 'tree_tops' })).toBeGreaterThan(9_155_389);
   });
 });
@@ -300,7 +299,7 @@ describe('credited channel', () => {
       unit: 'cpu_ms_pir1',
       params: { credit_sat: 10, gas_per_credit: 72_000, base_gas_per_frame: 20, egress_gas_per_mb: 1_000 },
       databases: {
-        '0': { onion_register_keys: 200, onion_index_query: 197_506, onion_chunk_query: 403_260, onion_sibling_query: 21_000, tree_tops: 5 },
+        '0': { onion_register_keys: 200, onion_index_query: 197_506, onion_chunk_query: 403_260, tree_tops: 5 },
       },
     },
     credits: { enabled: true, required: true },
@@ -405,7 +404,7 @@ describe('credited channel with a best-effort server', () => {
     gas: {
       unit: 'cpu_ms_pir1',
       params: { credit_sat: 10, gas_per_credit: 72_000, base_gas_per_frame: 20, egress_gas_per_mb: 1_000 },
-      databases: { '0': { onion_register_keys: 200, onion_index_query: 197_506, onion_chunk_query: 403_260, onion_sibling_query: 21_000, tree_tops: 5 } },
+      databases: { '0': { onion_register_keys: 200, onion_index_query: 197_506, onion_chunk_query: 403_260, tree_tops: 5 } },
     },
   };
   const bestEffort = { mode: 'best-effort', free_concurrency: 1 } as const;

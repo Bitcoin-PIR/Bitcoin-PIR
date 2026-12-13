@@ -15,7 +15,7 @@ fn import_resolves_paths_and_preserves_spaces_as_single_argv_items() {
 name = "main"
 type = "full"
 path = "checkpoints/main database"
-proof_dir = "proofs/main"
+proof_v2_dir = "proofs/main"
 base_height = 0
 height = 123
 "#,
@@ -40,7 +40,7 @@ height = 123
             .to_string_lossy()
             .into_owned()
     );
-    assert_eq!(database.proof_dir, Some(source.join("proofs/main")));
+    assert_eq!(database.proof_v2_dir, Some(source.join("proofs/main")));
 
     settings.serve_queries = true;
     settings.extra_args = vec!["--identity-server-id".into(), "node one".into()];
@@ -74,6 +74,69 @@ fn invalid_raw_catalog_does_not_replace_the_active_file() {
         .save_raw_catalog(DEFAULT_SERVICE, "not valid TOML = [".into())
         .is_err());
     assert_eq!(std::fs::read_to_string(active).unwrap(), before);
+}
+
+/// `proof_dir` is not a key of a catalog. A bundle or an edit that sets it
+/// is refused with the name of the database, and changes nothing.
+#[test]
+fn a_catalog_that_sets_proof_dir_is_refused() {
+    const WITH_PROOF_DIR: &str = r#"
+[[database]]
+name = "main"
+type = "full"
+path = "checkpoints/main"
+proof_dir = "proofs/main"
+proof_v2_dir = "proofs/main_v2"
+base_height = 0
+height = 123
+"#;
+    let temporary = tempfile::tempdir().unwrap();
+    let store = ConfigStore::load(
+        temporary.path().join("config"),
+        temporary.path().join("data"),
+    )
+    .unwrap();
+    let source = temporary.path().join("databases.toml");
+    std::fs::write(&source, WITH_PROOF_DIR).unwrap();
+    let error = store
+        .import_bundle(DEFAULT_SERVICE, source.clone())
+        .unwrap_err();
+    assert!(
+        error.contains("database 0 (main) sets proof_dir"),
+        "{error}"
+    );
+    assert!(store
+        .service(DEFAULT_SERVICE)
+        .unwrap()
+        .active_catalog
+        .is_none());
+
+    let accepted = WITH_PROOF_DIR.replace("proof_dir = \"proofs/main\"\n", "");
+    std::fs::write(&source, &accepted).unwrap();
+    store.import_bundle(DEFAULT_SERVICE, source).unwrap();
+    let active = store
+        .service(DEFAULT_SERVICE)
+        .unwrap()
+        .active_catalog
+        .unwrap();
+    let before = std::fs::read_to_string(&active).unwrap();
+    assert!(!before.contains("proof_dir"));
+    let error = store
+        .save_raw_catalog(DEFAULT_SERVICE, WITH_PROOF_DIR.into())
+        .unwrap_err();
+    assert!(
+        error.contains("database 0 (main) sets proof_dir"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_to_string(&active).unwrap(), before);
+
+    // A catalog file edited by hand to set it does not load.
+    std::fs::write(&active, WITH_PROOF_DIR).unwrap();
+    let error = store.snapshot(DEFAULT_SERVICE).err().unwrap();
+    assert!(
+        error.contains("database 0 (main) sets proof_dir"),
+        "{error}"
+    );
 }
 
 #[test]

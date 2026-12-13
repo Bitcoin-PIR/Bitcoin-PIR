@@ -2,6 +2,30 @@
 //!
 //! This crate intentionally contains only pure parsing and verification logic.
 //! It does not build databases, fetch SEV-SNP reports, or talk to servers.
+//!
+//! # Evidence versions
+//!
+//! Version 3, the evidence of a DB V3 database, is the only version this
+//! crate verifies: [`ProofBundle::verify`], [`evidence_digest`],
+//! [`report_data_for_evidence_bytes`], [`BuildEvidence::report_data`] and
+//! [`BuildParamsV3`] are for version 3 and refuse or do not exist for any
+//! other.
+//!
+//! Versions 1 and 2 are the evidence of databases with 20-byte script keys.
+//! Of them this crate keeps a codec and nothing else, for the Direct ORAM
+//! image builder (`bitcoinpir-oram`), which reads the version of the
+//! evidence it is given:
+//!
+//! - [`EVIDENCE_VERSION_V1`] and [`EVIDENCE_VERSION_V2`];
+//! - [`BuildEvidence::decode`] and [`BuildEvidence::encode`] for those two
+//!   versions (version 1 ends before the evidence mode and has no Onion
+//!   layout);
+//! - [`OnionQueryLayoutV2::current`], the Onion layout version 2 evidence
+//!   decodes to, and the case of [`OnionQueryLayoutV2::validate`] for it.
+//!
+//! Decoded version 1 or 2 evidence is never verified: it has no digest
+//! domain, no REPORT_DATA, no build parameters, and no proof bundle with it
+//! verifies.
 
 #![forbid(unsafe_code)]
 
@@ -10,16 +34,13 @@ use std::path::Path;
 
 pub use rootbundle::{BuildKind, ChainAnchor, NamedRoot, RootBundlePayload};
 
-pub const EVIDENCE_V1_DOMAIN: &[u8] = b"BitcoinPIR/attested-builder/build-evidence/v1\0";
-pub const EVIDENCE_V2_DOMAIN: &[u8] = b"BitcoinPIR/attested-builder/build-evidence/v2\0";
-pub const REPORT_DATA_V1_DOMAIN: &[u8] =
-    b"BitcoinPIR/attested-builder/build-evidence/report-data/v1\0";
-pub const REPORT_DATA_V2_DOMAIN: &[u8] =
-    b"BitcoinPIR/attested-builder/build-evidence/report-data/v2\0";
+/// The version of build evidence this crate verifies: the evidence of a
+/// DB V3 database.
+pub const EVIDENCE_VERSION_V3: u16 = 3;
+/// Versions of the evidence of databases with 20-byte script keys: decoded
+/// and encoded, never verified (see the crate documentation).
 pub const EVIDENCE_VERSION_V1: u16 = 1;
 pub const EVIDENCE_VERSION_V2: u16 = 2;
-pub const EVIDENCE_VERSION_V3: u16 = 3;
-pub const PARAMS_HASH_V2_DOMAIN: &[u8] = b"BPIR_BUILD_PARAMS_V2\0";
 pub mod v3;
 pub use v3::BuildParamsV3;
 pub use v3::{EVIDENCE_V3_DOMAIN, PARAMS_HASH_V3_DOMAIN, REPORT_DATA_V3_DOMAIN};
@@ -71,8 +92,8 @@ pub struct OnionQueryLayoutV2 {
     pub merkle_arity: u16,
     pub merkle_hash_bytes: u16,
     /// Levels of Merkle siblings stored at the end of every bin: 8 in DB V3,
-    /// where they take the last 256 bytes; 0 in DB V2, whose siblings are
-    /// fetched from the arity-`merkle_arity` sibling tables.
+    /// where they take the last 256 bytes; 0 in version 2 evidence, whose
+    /// bins are all slots.
     pub in_bin_merkle_levels: u16,
 }
 
@@ -84,6 +105,9 @@ pub const fn onion_v3_payload_bytes(entry_size: u32) -> u32 {
 pub const ONION_V3_IN_BIN_MERKLE_LEVELS: u16 = 8;
 
 impl OnionQueryLayoutV2 {
+    /// The layout version 2 evidence decodes to (see
+    /// [`EVIDENCE_VERSION_V2`]): bins of 15-byte slots, no Merkle path. Not
+    /// the layout of any evidence that verifies.
     pub fn current(
         total_packed_entries: u32,
         index_bins_per_table: u32,
@@ -150,9 +174,9 @@ impl OnionQueryLayoutV2 {
                 "invalid Onion index slot geometry",
             ));
         }
-        // The sibling levels stored in a bin select the schema: DB V3 bins
-        // end in their Merkle path, DB V2 bins are all slots and their trees
-        // have one sibling row per bin.
+        // DB V3 bins end in their Merkle path; the bins of version 2
+        // evidence are all slots and their trees have one sibling row per
+        // bin.
         let merkle_ok = match self.in_bin_merkle_levels {
             0 => self.merkle_arity as u32 * self.merkle_hash_bytes as u32 == self.entry_size,
             ONION_V3_IN_BIN_MERKLE_LEVELS => self.merkle_arity == 2,
@@ -171,48 +195,6 @@ impl OnionQueryLayoutV2 {
             ));
         }
         Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BuildParamsV2 {
-    pub index_bins_per_table: u32,
-    pub chunk_bins_per_table: u32,
-    pub onion: OnionQueryLayoutV2,
-}
-
-impl BuildParamsV2 {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(96);
-        put_u16(&mut out, 2);
-        for n in [68u16, 20, 32, 25, 40, 1] {
-            put_u16(&mut out, n);
-        }
-        encode_table_params(&mut out, 75, 3, self.index_bins_per_table, 4, 2, 13, true);
-        encode_table_params(&mut out, 80, 3, self.chunk_bins_per_table, 3, 2, 44, false);
-        put_u32(&mut out, self.onion.entry_size);
-        for n in [
-            27u16,
-            self.onion.index_slot_size,
-            self.onion.index_slots_per_bin,
-            self.onion.chunk_k,
-            8,
-            self.onion.merkle_hash_bytes,
-            0,
-        ] {
-            put_u16(&mut out, n);
-        }
-        put_u32(&mut out, self.onion.total_packed_entries);
-        put_u32(&mut out, self.onion.index_bins_per_table);
-        put_u32(&mut out, self.onion.chunk_bins_per_table);
-        out
-    }
-
-    pub fn params_hash(&self) -> [u8; 32] {
-        let mut h = Sha256::new();
-        h.update(PARAMS_HASH_V2_DOMAIN);
-        h.update(self.encode());
-        h.finalize().into()
     }
 }
 
@@ -283,10 +265,21 @@ pub struct BuildEvidence {
     pub evidence_mode: EvidenceMode,
     pub predecessor_evidence_sha256: Option<[u8; 32]>,
     pub predecessor_report_sha256: Option<[u8; 32]>,
+    /// The Onion query layout: `Some` but in version 1 evidence.
     pub onion_layout_v2: Option<OnionQueryLayoutV2>,
 }
 
+/// The error for evidence of a version other than [`EVIDENCE_VERSION_V3`]
+/// where evidence is verified.
+fn unsupported_version(version: u16) -> DbAttestError {
+    DbAttestError::Message(format!(
+        "unsupported evidence version: {version} (only version {EVIDENCE_VERSION_V3}, the evidence of a DB V3 database, is verified)"
+    ))
+}
+
 impl BuildEvidence {
+    /// The bytes of the evidence, of version 1, 2 or 3. Writing them
+    /// verifies nothing; only version 3 has a digest and REPORT_DATA.
     pub fn encode(&self) -> Result<Vec<u8>> {
         validate_metadata_string("builder_git_commit", &self.builder_git_commit)?;
         validate_metadata_string("tee_platform", &self.tee_platform)?;
@@ -388,6 +381,10 @@ impl BuildEvidence {
         Ok(out)
     }
 
+    /// Read evidence of version 1, 2 or 3; any other version is an error.
+    /// Decoding verifies nothing: check [`BuildEvidence::version`] before
+    /// relying on the result, or use [`ProofBundle::verify`], which
+    /// accepts version 3 only.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let cur = &mut &bytes[..];
         let version = take_u16(cur, "version")?;
@@ -601,8 +598,14 @@ pub struct ProofBundle {
 }
 
 impl ProofBundle {
+    /// Verify the bundle of a DB V3 database: version 3 evidence, bound by
+    /// the SEV-SNP report, and the files the evidence binds. Evidence of
+    /// any other version is refused.
     pub fn verify(&self) -> Result<ProofDirectory> {
         let evidence = BuildEvidence::decode(&self.build_evidence)?;
+        if evidence.version != EVIDENCE_VERSION_V3 {
+            return Err(unsupported_version(evidence.version));
+        }
         expect_hash(
             "build_evidence_file_sha256",
             evidence.evidence_file_sha256()?,
@@ -649,35 +652,23 @@ impl ProofDirectory {
     }
 }
 
+/// The digest of version 3 evidence. Evidence of another version has none.
 pub fn evidence_digest(version: u16, evidence_bytes: &[u8]) -> Result<[u8; 32]> {
+    if version != EVIDENCE_VERSION_V3 {
+        return Err(unsupported_version(version));
+    }
     let mut h = Sha256::new();
-    h.update(match version {
-        EVIDENCE_VERSION_V1 => EVIDENCE_V1_DOMAIN,
-        EVIDENCE_VERSION_V2 => EVIDENCE_V2_DOMAIN,
-        EVIDENCE_VERSION_V3 => EVIDENCE_V3_DOMAIN,
-        _ => {
-            return Err(DbAttestError::Message(format!(
-                "unsupported evidence version: {version}"
-            )))
-        }
-    });
+    h.update(EVIDENCE_V3_DOMAIN);
     h.update(evidence_bytes);
     Ok(h.finalize().into())
 }
 
+/// The SEV-SNP REPORT_DATA of version 3 evidence. Evidence of another
+/// version has none.
 pub fn report_data_for_evidence_bytes(version: u16, evidence_bytes: &[u8]) -> Result<[u8; 64]> {
     let evidence_hash = evidence_digest(version, evidence_bytes)?;
     let mut high = Sha256::new();
-    high.update(match version {
-        EVIDENCE_VERSION_V1 => REPORT_DATA_V1_DOMAIN,
-        EVIDENCE_VERSION_V2 => REPORT_DATA_V2_DOMAIN,
-        EVIDENCE_VERSION_V3 => REPORT_DATA_V3_DOMAIN,
-        _ => {
-            return Err(DbAttestError::Message(format!(
-                "unsupported evidence version: {version}"
-            )))
-        }
-    });
+    high.update(REPORT_DATA_V3_DOMAIN);
     high.update(evidence_hash);
     let high: [u8; 32] = high.finalize().into();
 

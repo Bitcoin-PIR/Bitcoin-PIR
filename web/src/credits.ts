@@ -287,7 +287,6 @@ export interface DatabaseGasCard {
   onionRegisterKeys?: number;
   onionIndexQuery?: number;
   onionChunkQuery?: number;
-  onionSiblingQuery?: number;
   harmonyPoolEntry?: number;
   harmonyIndexSiblingSet: number[];
   harmonyChunkSiblingSet: number[];
@@ -310,7 +309,6 @@ export type MeteredOp =
   | { kind: 'onion_register_keys' }
   | { kind: 'onion_index_query' }
   | { kind: 'onion_chunk_query' }
-  | { kind: 'onion_sibling_query' }
   | { kind: 'onion_tree_tops' }
   | { kind: 'harmony_pool_entry' }
   | { kind: 'harmony_continuation' }
@@ -344,7 +342,6 @@ export function serverGasCardFromInfo(info: unknown): ServerGasCard | null {
         onionRegisterKeys: optionalNumber(raw.onion_register_keys),
         onionIndexQuery: optionalNumber(raw.onion_index_query),
         onionChunkQuery: optionalNumber(raw.onion_chunk_query),
-        onionSiblingQuery: optionalNumber(raw.onion_sibling_query),
         harmonyPoolEntry: optionalNumber(raw.harmony_pool_entry),
         harmonyIndexSiblingSet: numberList(raw.harmony_index_sibling_set),
         harmonyChunkSiblingSet: numberList(raw.harmony_chunk_sibling_set),
@@ -377,8 +374,6 @@ export function workGas(card: DatabaseGasCard, op: MeteredOp): number | null {
       return pick(card.onionIndexQuery);
     case 'onion_chunk_query':
       return pick(card.onionChunkQuery);
-    case 'onion_sibling_query':
-      return pick(card.onionSiblingQuery);
     case 'onion_tree_tops':
       return card.onionIndexQuery === undefined ? null : (card.treeTops ?? 5);
     case 'harmony_pool_entry':
@@ -463,9 +458,7 @@ export class ConnectionCreditMeter {
 const REQ_REGISTER_KEYS = 0x50;
 const REQ_ONIONPIR_INDEX_QUERY = 0x51;
 const REQ_ONIONPIR_CHUNK_QUERY = 0x52;
-const REQ_ONIONPIR_MERKLE_INDEX_SIBLING = 0x53;
 const REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP = 0x54;
-const REQ_ONIONPIR_MERKLE_DATA_SIBLING = 0x55;
 const REQ_ONIONPIR_MERKLE_DATA_TREE_TOP = 0x56;
 
 /**
@@ -497,9 +490,7 @@ export function classifyOnionFrame(frame: Uint8Array): { op: MeteredOp; dbId: nu
       return dbId === null ? null : { op: { kind: 'onion_register_keys' }, dbId };
     }
     case REQ_ONIONPIR_INDEX_QUERY:
-    case REQ_ONIONPIR_CHUNK_QUERY:
-    case REQ_ONIONPIR_MERKLE_INDEX_SIBLING:
-    case REQ_ONIONPIR_MERKLE_DATA_SIBLING: {
+    case REQ_ONIONPIR_CHUNK_QUERY: {
       if (pos + 3 > frame.length) return null;
       pos += 2; // round_id
       const queries = frame[pos++];
@@ -512,11 +503,7 @@ export function classifyOnionFrame(frame: Uint8Array): { op: MeteredOp; dbId: nu
       const dbId = trailingDbId();
       if (dbId === null) return null;
       const op: MeteredOp =
-        variant === REQ_ONIONPIR_INDEX_QUERY
-          ? { kind: 'onion_index_query' }
-          : variant === REQ_ONIONPIR_CHUNK_QUERY
-            ? { kind: 'onion_chunk_query' }
-            : { kind: 'onion_sibling_query' };
+        variant === REQ_ONIONPIR_INDEX_QUERY ? { kind: 'onion_index_query' } : { kind: 'onion_chunk_query' };
       return { op, dbId };
     }
     case REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP:
@@ -537,11 +524,10 @@ export function expectedResponseBytes(op: MeteredOp): number {
     case 'onion_register_keys':
       return KB;
     // 24,576-byte answers plus 4 of framing: 150 per INDEX frame, 80 per
-    // CHUNK frame, 75 or 80 per sibling frame.
+    // CHUNK frame.
     case 'onion_index_query':
       return 4 * MB;
     case 'onion_chunk_query':
-    case 'onion_sibling_query':
       return 2 * MB;
     case 'onion_tree_tops':
       return 2 * MB;

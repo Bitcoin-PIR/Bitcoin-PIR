@@ -2,14 +2,12 @@
 //!
 //! ## Why
 //!
-//! The build pipeline historically used hardcoded magic constants
-//! (e.g. `MASTER_SEED = 0x71a2ef38b4c90d15`) for cuckoo hash families
-//! and fingerprint tags. That pipeline is byte-deterministic across
-//! operators — but the seed values are chosen at compile time by the
-//! repo maintainer. A maintainer who controlled seed selection before
-//! the chain state was fixed could pick seeds that group surveillance-
-//! target scripthashes pathologically (e.g., into colliding cuckoo
-//! bins or with colliding fingerprint tags).
+//! Seeds fixed at compile time (cuckoo hash families, fingerprint tags)
+//! would be byte-deterministic across operators, but chosen by the repo
+//! maintainer. A maintainer who controlled seed selection before the
+//! chain state was fixed could pick seeds that group surveillance-target
+//! scripthashes pathologically (e.g., into colliding cuckoo bins or with
+//! colliding fingerprint tags).
 //!
 //! Deriving seeds from the chain anchor (`block_hash` + `block_height`)
 //! defeats adversarial seed-shopping: an attacker does not control the
@@ -77,10 +75,8 @@ impl SeedContext for DeltaAnchor {
     }
 }
 
-/// Tag-prefix string for the v1 seed-derivation scheme. Bumping this
-/// breaks reproducibility of pre-existing builds — coordinate carefully.
-const TAG_PREFIX_V1: &[u8] = b"BitcoinPIR/seed/v1/";
-/// DB V3 seed domain prefix. V1 derivation remains unchanged for DB V2.
+/// Tag prefix of the DB V3 seed derivation. Changing it changes every seed,
+/// so no existing database could be reproduced.
 const TAG_PREFIX_V2: &[u8] = b"BitcoinPIR/seed/v2/";
 
 /// BIP-340-style tagged hash: `SHA256(SHA256(tag) || SHA256(tag) || msg)`.
@@ -100,28 +96,16 @@ fn tagged_hash(domain: &str, ctx: &impl SeedContext, prefix: &[u8]) -> [u8; 32] 
     h.finalize().into()
 }
 
-/// Derive a 64-bit seed from a chain context for a given domain.
+/// Derive a DB V3 64-bit seed from a chain context for a given domain: the
+/// first 8 bytes of [`derive_seed_32_v3`], little-endian.
 ///
 /// `domain` selects the use the seed is for. Use the constants in the
 /// [`domain`] module rather than free-form strings.
-pub fn derive_seed_u64<C: SeedContext>(domain: &str, ctx: &C) -> u64 {
-    let bytes = tagged_hash(domain, ctx, TAG_PREFIX_V1);
-    u64::from_le_bytes(bytes[..8].try_into().unwrap())
-}
-
-/// Derive a DB V3 64-bit seed using the V2 seed-domain prefix.
 pub fn derive_seed_u64_v3<C: SeedContext>(domain: &str, ctx: &C) -> u64 {
     u64::from_le_bytes(derive_seed_32_v3(domain, ctx)[..8].try_into().unwrap())
 }
 
-/// Derive a full 32-byte seed from a chain context for a given domain.
-///
-/// Use when 64 bits is insufficient (e.g., future FHE pre-randomization).
-pub fn derive_seed_32<C: SeedContext>(domain: &str, ctx: &C) -> [u8; 32] {
-    tagged_hash(domain, ctx, TAG_PREFIX_V1)
-}
-
-/// Derive a full DB V3 seed using the V2 seed-domain prefix.
+/// Derive a full 32-byte DB V3 seed from a chain context for a given domain.
 pub fn derive_seed_32_v3<C: SeedContext>(domain: &str, ctx: &C) -> [u8; 32] {
     tagged_hash(domain, ctx, TAG_PREFIX_V2)
 }
@@ -156,15 +140,6 @@ pub struct SnapshotSeeds {
 }
 
 impl SnapshotSeeds {
-    pub fn derive(anchor: &ChainAnchor) -> Self {
-        Self {
-            index_master: derive_seed_u64(domain::INDEX_CUCKOO_MASTER, anchor),
-            chunk_master: derive_seed_u64(domain::CHUNK_CUCKOO_MASTER, anchor),
-            index_tag: derive_seed_u64(domain::INDEX_TAG_FINGERPRINT, anchor),
-            merkle_data_master: derive_seed_u64(domain::MERKLE_DATA_CUCKOO_MASTER, anchor),
-        }
-    }
-
     pub fn derive_v3(anchor: &ChainAnchor) -> Self {
         Self {
             index_master: derive_seed_u64_v3(domain::INDEX_CUCKOO_MASTER, anchor),
@@ -184,14 +159,6 @@ pub struct DeltaSeeds {
 }
 
 impl DeltaSeeds {
-    pub fn derive(anchor: &DeltaAnchor) -> Self {
-        Self {
-            index_master: derive_seed_u64(domain::INDEX_CUCKOO_MASTER, anchor),
-            chunk_master: derive_seed_u64(domain::CHUNK_CUCKOO_MASTER, anchor),
-            index_tag: derive_seed_u64(domain::INDEX_TAG_FINGERPRINT, anchor),
-        }
-    }
-
     pub fn derive_v3(anchor: &DeltaAnchor) -> Self {
         Self {
             index_master: derive_seed_u64_v3(domain::INDEX_CUCKOO_MASTER, anchor),
@@ -307,7 +274,7 @@ impl DeltaAnchor {
 ///
 /// Build sites that don't care which kind of anchor they're given
 /// (e.g., `build_cuckoo_generic` runs over both snapshot and delta
-/// cuckoo tables) can use [`AnchorSeeds::load`] with length-based
+/// cuckoo tables) can use [`AnchorSeeds::load_v3`] with length-based
 /// discrimination: 36 bytes → snapshot, 72 bytes → delta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnchorSeeds {
@@ -316,30 +283,8 @@ pub enum AnchorSeeds {
 }
 
 impl AnchorSeeds {
-    /// Load from a file whose length discriminates the anchor kind.
-    pub fn load(path: &Path) -> io::Result<Self> {
-        let bytes = fs::read(path)?;
-        match bytes.len() {
-            CHAIN_ANCHOR_BYTES => Ok(AnchorSeeds::Snapshot(SnapshotSeeds::derive(
-                &ChainAnchor::from_bytes(&bytes)?,
-            ))),
-            DELTA_ANCHOR_BYTES => Ok(AnchorSeeds::Delta(DeltaSeeds::derive(
-                &DeltaAnchor::from_bytes(&bytes)?,
-            ))),
-            n => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "anchor file {} has unknown size {} (expected {} or {})",
-                    path.display(),
-                    n,
-                    CHAIN_ANCHOR_BYTES,
-                    DELTA_ANCHOR_BYTES
-                ),
-            )),
-        }
-    }
-
-    /// Load DB V3 chain-separated seeds from a snapshot or delta anchor file.
+    /// Load the DB V3 seeds of a snapshot or delta anchor file. The file
+    /// length tells the anchor kind: 36 bytes is a snapshot, 72 a delta.
     pub fn load_v3(path: &Path) -> io::Result<Self> {
         let bytes = fs::read(path)?;
         match bytes.len() {

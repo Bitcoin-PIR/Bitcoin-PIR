@@ -14,10 +14,8 @@ pub struct DatabaseConfig {
     pub db_type: String,
     /// Path to the database directory (relative to the config file's parent).
     pub path: String,
-    /// Optional attested-builder proof directory for this database.
-    #[serde(default)]
-    pub proof_dir: Option<PathBuf>,
-    /// Optional proof v2 directory, served independently during migration.
+    /// Optional attested-builder proof directory of this database, served
+    /// under `REQ_GET_DB_PROOF_V2`.
     #[serde(default)]
     pub proof_v2_dir: Option<PathBuf>,
     /// Directory of the OnionPIR tables derived from this database by
@@ -40,11 +38,36 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
+    /// Parse the text of a config file. Paths stay as written.
+    ///
+    /// `proof_dir` is not a key of this file: a database's proof is
+    /// `proof_v2_dir`. A config that sets it is refused, with the name of
+    /// the database, instead of serving that database without the proof
+    /// its operator configured.
+    pub fn from_toml(contents: &str) -> Result<Self, String> {
+        let raw: toml::Value = toml::from_str(contents).map_err(|e| e.to_string())?;
+        let databases = raw.get("database").and_then(toml::Value::as_array);
+        for (db_id, database) in databases.into_iter().flatten().enumerate() {
+            if database.get("proof_dir").is_some() {
+                let name = database
+                    .get("name")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or("?");
+                return Err(format!(
+                    "database {db_id} ({name}) sets proof_dir, which is not a key of this file: \
+                     only DB V3 databases are served, and their proof is proof_v2_dir. \
+                     Remove proof_dir"
+                ));
+            }
+        }
+        toml::from_str(contents).map_err(|e| e.to_string())
+    }
+
     /// Load and parse a TOML config file.
     pub fn load(path: &Path) -> Self {
         let contents = std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("Failed to read config {}: {}", path.display(), e));
-        let mut config: ServerConfig = toml::from_str(&contents)
+        let mut config = Self::from_toml(&contents)
             .unwrap_or_else(|e| panic!("Failed to parse config {}: {}", path.display(), e));
 
         // Resolve relative paths against the config file's parent directory
@@ -53,11 +76,6 @@ impl ServerConfig {
             let p = Path::new(&db.path);
             if p.is_relative() {
                 db.path = base_dir.join(p).to_string_lossy().into_owned();
-            }
-            if let Some(proof_dir) = db.proof_dir.as_mut() {
-                if proof_dir.is_relative() {
-                    *proof_dir = base_dir.join(&proof_dir);
-                }
             }
             if let Some(proof_dir) = db.proof_v2_dir.as_mut() {
                 if proof_dir.is_relative() {

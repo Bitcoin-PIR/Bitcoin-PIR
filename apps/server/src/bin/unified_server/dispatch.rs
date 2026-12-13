@@ -532,8 +532,8 @@ where
                     return;
                 }
             };
-            // Per-group redesign: one consolidated 155-tree
-            // tree-top blob, served whole on either request.
+            // One consolidated tree-top blob, served whole on either
+            // request.
             let top = &om.tree_tops;
             let payload_len = 1 + top.len();
             let mut msg = Vec::with_capacity(4 + payload_len);
@@ -562,8 +562,8 @@ where
                     return;
                 }
             };
-            // Per-group redesign: one consolidated 155-tree
-            // tree-top blob, served whole on either request.
+            // One consolidated tree-top blob, served whole on either
+            // request.
             let top = &om.tree_tops;
             let payload_len = 1 + top.len();
             let mut msg = Vec::with_capacity(4 + payload_len);
@@ -578,112 +578,6 @@ where
                 top.len()
             );
         }
-        REQ_ONIONPIR_MERKLE_INDEX_SIBLING if server.has_any_onionpir() => {
-            // round_id encoding: sibling_level * 100 + pbc_round_index
-            // Per-DB: the db_id trailer in the batch message selects the
-            // OnionPIR worker and its per-bin Merkle sibling levels.
-            if let Ok(batch) = OnionPirBatchQuery::decode(body) {
-                if server.onionpir_merkle_for(batch.db_id).is_none() {
-                    let resp = Response::Error(format!(
-                        "OnionPIR Merkle not available for db_id={}",
-                        batch.db_id
-                    ));
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    return;
-                }
-                let tx = match server.onionpir_tx_for(batch.db_id) {
-                    Some(t) => t.clone(),
-                    None => return,
-                };
-                let (reply_tx, reply_rx) = oneshot::channel();
-                let _ = tx
-                    .send(PirCommand::AnswerBatch {
-                        client_id,
-                        level: 10, // worker: INDEX per-group siblings
-                        round_id: batch.round_id,
-                        queries: batch.queries,
-                        reply: reply_tx,
-                    })
-                    .await;
-                match reply_rx.await {
-                    Ok(Ok(results)) => {
-                        let result_msg = OnionPirBatchResult {
-                            round_id: batch.round_id,
-                            results,
-                        };
-                        let _ = send_resp_chunked(
-                            sink,
-                            channel_session.as_mut(),
-                            result_msg.encode(RESP_ONIONPIR_MERKLE_INDEX_SIBLING),
-                            client_supports_chunks,
-                        )
-                        .await;
-                    }
-                    Ok(Err(reason)) => {
-                        let resp = Response::Error(format!("OnionPIR batch rejected: {reason}"));
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    }
-                    Err(_) => {
-                        let resp = Response::Error("OnionPIR worker unavailable".to_string());
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    }
-                }
-            }
-        }
-        REQ_ONIONPIR_MERKLE_DATA_SIBLING
-            if server.has_any_onionpir() && server.has_any_onionpir_merkle() =>
-        {
-            // round_id encoding: sibling_level * 100 + pbc_round_index
-            // Data siblings start after index siblings in the worker's server array.
-            if let Ok(batch) = OnionPirBatchQuery::decode(body) {
-                if server.onionpir_merkle_for(batch.db_id).is_none() {
-                    let resp = Response::Error(format!(
-                        "OnionPIR Merkle not available for db_id={}",
-                        batch.db_id
-                    ));
-                    let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    return;
-                }
-                let tx = match server.onionpir_tx_for(batch.db_id) {
-                    Some(t) => t.clone(),
-                    None => return,
-                };
-                let (reply_tx, reply_rx) = oneshot::channel();
-                let _ = tx
-                    .send(PirCommand::AnswerBatch {
-                        client_id,
-                        level: 11, // worker: DATA per-group siblings
-                        round_id: batch.round_id,
-                        queries: batch.queries,
-                        reply: reply_tx,
-                    })
-                    .await;
-                match reply_rx.await {
-                    Ok(Ok(results)) => {
-                        let result_msg = OnionPirBatchResult {
-                            round_id: batch.round_id,
-                            results,
-                        };
-                        let _ = send_resp_chunked(
-                            sink,
-                            channel_session.as_mut(),
-                            result_msg.encode(RESP_ONIONPIR_MERKLE_DATA_SIBLING),
-                            client_supports_chunks,
-                        )
-                        .await;
-                    }
-                    Ok(Err(reason)) => {
-                        let resp = Response::Error(format!("OnionPIR batch rejected: {reason}"));
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    }
-                    Err(_) => {
-                        let resp = Response::Error("OnionPIR worker unavailable".to_string());
-                        let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                    }
-                }
-            }
-        }
-
         // ── Unsupported ──────────────────────────────────────
         _ => {
             let resp = Response::Error(format!(

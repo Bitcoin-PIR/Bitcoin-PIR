@@ -26,9 +26,6 @@ pub struct Calibration {
     pub onion_index_ms_per_gb: f64,
     /// OnionPIR CHUNK query: milliseconds per 10^9 bytes of NTT-form CHUNK data.
     pub onion_chunk_ms_per_gb: f64,
-    /// OnionPIR per-group Merkle sibling query: milliseconds per query
-    /// (fixed-cost dominated; the sibling stores are small).
-    pub onion_sibling_query_ms: f64,
     /// OnionPIR key registration: milliseconds per registration.
     pub onion_register_keys_ms: f64,
     /// HarmonyPIR hint-pool entry (INDEX + CHUNK): microseconds per cell.
@@ -51,7 +48,6 @@ impl Calibration {
         dpf_ms_per_gb: 261.0,
         onion_index_ms_per_gb: 15_700.0,
         onion_chunk_ms_per_gb: 26_000.0,
-        onion_sibling_query_ms: 21_000.0,
         onion_register_keys_ms: 200.0,
         harmony_pool_us_per_cell: 1.016,
         harmony_sibling_us_per_cell: 0.71,
@@ -65,12 +61,9 @@ impl Calibration {
     /// `shape=min_cost_16_1175_750_1410_4`):
     /// - INDEX (`11,206,659,668` B): `83,863` CPU ms (`7.47` s wall) -> `7,500` ms/GB
     /// - CHUNK (`13,340,016,640` B): `214,923` CPU ms (`18.36` s wall) -> `16,100` ms/GB
-    /// - Sibling rounds (`2 x 3,993` ms INDEX + `1 x 11,120` ms DATA = `19,107` ms
-    ///   across the 3 sibling frames of a lookup) -> `6,400` ms/frame.
     pub const PIR1_2026_12: Calibration = Calibration {
         onion_index_ms_per_gb: 7_500.0,
         onion_chunk_ms_per_gb: 16_100.0,
-        onion_sibling_query_ms: 6_400.0,
         ..Self::PIR1_2026_09
     };
 }
@@ -101,14 +94,12 @@ pub struct CuckooGeometry {
     pub chunk_siblings: Vec<SubTableGeometry>,
 }
 
-/// OnionPIR NTT stores.
+/// OnionPIR NTT stores. A bin carries its Merkle path, so a lookup has no
+/// Merkle query besides the tree tops.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OnionGeometry {
     pub index_ntt_bytes: u64,
     pub chunk_ntt_bytes: u64,
-    /// The server answers Merkle sibling queries for this database. A DB V3
-    /// database has no sibling tables: its sibling hashes travel in the bins.
-    pub sibling_tables: bool,
 }
 
 /// Direct ORAM request shape.
@@ -149,8 +140,6 @@ pub enum MeteredOp {
     OnionIndexQuery,
     /// `REQ_ONIONPIR_CHUNK_QUERY`.
     OnionChunkQuery,
-    /// `REQ_ONIONPIR_MERKLE_{INDEX,DATA}_SIBLING`.
-    OnionSiblingQuery { table: TableKind },
     /// `REQ_ONIONPIR_MERKLE_{INDEX,DATA}_TREE_TOP`.
     OnionTreeTops,
     /// `REQ_HARMONY_HINTS` at a wire level (see [`harmony_level`]).
@@ -164,7 +153,7 @@ pub enum MeteredOp {
     HarmonyContinuation,
     /// `REQ_HARMONY_BATCH_QUERY` at a wire level, `sub_queries` per group.
     HarmonyQuery { level: u8, sub_queries: u32 },
-    /// `REQ_ORAM_LOOKUP`.
+    /// `REQ_ORAM_LOOKUP_V2`.
     OramLookup,
 }
 
@@ -251,12 +240,6 @@ impl GasTable {
             }
             MeteredOp::OnionChunkQuery => {
                 db.onion.as_ref()?.chunk_ntt_bytes as f64 / 1e9 * c.onion_chunk_ms_per_gb
-            }
-            MeteredOp::OnionSiblingQuery { .. } => {
-                if !db.onion.as_ref()?.sibling_tables {
-                    return None;
-                }
-                c.onion_sibling_query_ms
             }
             MeteredOp::OnionTreeTops => {
                 db.onion.as_ref()?;
@@ -354,7 +337,6 @@ pub(crate) mod fixtures {
             onion: Some(OnionGeometry {
                 index_ntt_bytes: 12_580_000_000,
                 chunk_ntt_bytes: 15_510_000_000,
-                sibling_tables: true,
             }),
             oram: Some(OramGeometry {
                 slots_per_lookup: 1,

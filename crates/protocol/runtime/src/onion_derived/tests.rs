@@ -3,15 +3,10 @@ use std::fs;
 
 const PARAMS: &str = "onionpir;wire=2;N=4096;test";
 
-/// A database directory with the five raw files and a derived directory with
-/// the four tables and their sidecar.
+/// A database directory with the three raw files and a derived directory
+/// with the two tables and their sidecar.
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-    fixture_for(false)
-}
-
-/// The same for a DB V3 database when `schema_v3`: three raw files, two tables.
-fn fixture_for(schema_v3: bool) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-    let (input_names, output_names) = file_sets(schema_v3);
+    let (input_names, output_names) = (INPUT_FILENAMES, OUTPUT_FILENAMES);
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("server-db");
     let derived = default_derived_dir(&db);
@@ -23,7 +18,7 @@ fn fixture_for(schema_v3: bool) -> (tempfile::TempDir, std::path::PathBuf, std::
     for name in output_names {
         fs::write(derived.join(name), format!("ntt {name}")).unwrap();
     }
-    let sidecar = OnionDerived::describe(&db, &derived, PARAMS, schema_v3).unwrap();
+    let sidecar = OnionDerived::describe(&db, &derived, PARAMS).unwrap();
     fs::write(derived.join(DERIVED_FILENAME), sidecar.to_toml()).unwrap();
     (root, db, derived)
 }
@@ -42,19 +37,9 @@ fn a_fresh_directory_loads_and_round_trips() {
     let loaded = OnionDerived::load_and_check(&db, &derived, PARAMS, true).unwrap();
     assert_eq!(
         loaded,
-        OnionDerived::describe(&db, &derived, PARAMS, false).unwrap()
+        OnionDerived::describe(&db, &derived, PARAMS).unwrap()
     );
     assert_eq!(OnionDerived::parse(&loaded.to_toml()).unwrap(), loaded);
-    assert_eq!(loaded.inputs.len(), INPUT_FILENAMES.len());
-    assert_eq!(loaded.outputs.len(), OUTPUT_FILENAMES.len());
-    assert!(!loaded.schema_v3());
-}
-
-#[test]
-fn a_db_v3_directory_has_no_sibling_files_and_does_not_mix_with_db_v2() {
-    let (_root, db, derived) = fixture_for(true);
-    let loaded = OnionDerived::load_and_check(&db, &derived, PARAMS, true).unwrap();
-    assert!(loaded.schema_v3());
     assert_eq!(
         loaded.inputs.keys().collect::<Vec<_>>(),
         [
@@ -67,21 +52,46 @@ fn a_db_v3_directory_has_no_sibling_files_and_does_not_mix_with_db_v2() {
         loaded.outputs.keys().collect::<Vec<_>>(),
         [INDEX_ALL_FILENAME, SHARED_NTT_FILENAME]
     );
-    assert_eq!(OnionDerived::parse(&loaded.to_toml()).unwrap(), loaded);
+}
 
-    // DB V3 tables listed with DB V2 raw files, and the reverse, are refused.
-    let (_root2, db2, derived2) = fixture_for(false);
-    let v2 = OnionDerived::load_and_check(&db2, &derived2, PARAMS, false).unwrap();
-    let mut mixed = loaded.clone();
-    mixed.inputs = v2.inputs.clone();
-    assert!(OnionDerived::parse(&mixed.to_toml())
-        .unwrap_err()
-        .contains("[inputs] lists"));
-    let mut mixed = v2;
-    mixed.inputs = loaded.inputs.clone();
-    assert!(OnionDerived::parse(&mixed.to_toml())
-        .unwrap_err()
-        .contains("[inputs] lists"));
+/// A sidecar that lists Merkle sibling rows among the raw files, or Merkle
+/// sibling tables among the derived ones, does not describe the tables of
+/// a DB V3 database, whose bins carry their Merkle paths.
+#[test]
+fn a_sidecar_that_lists_merkle_sibling_tables_is_refused() {
+    let (_root, db, derived) = fixture();
+    let good = fs::read_to_string(derived.join(DERIVED_FILENAME)).unwrap();
+    let hash = "ab".repeat(32);
+    let sibling_rows = format!(
+        "[inputs]\n\"merkle_onion_sib_rows_data.bin\" = \"{hash}\"\n\
+         \"merkle_onion_sib_rows_index.bin\" = \"{hash}\"\n"
+    );
+    let sibling_tables = format!(
+        "[outputs]\n\"merkle_onion_sib_data.bin\" = \"{hash}\"\n\
+         \"merkle_onion_sib_index.bin\" = \"{hash}\"\n"
+    );
+    for (sidecar, section) in [
+        (
+            good.replace("[inputs]\n", &sibling_rows)
+                .replace("[outputs]\n", &sibling_tables),
+            "[inputs] lists",
+        ),
+        (good.replace("[inputs]\n", &sibling_rows), "[inputs] lists"),
+        (
+            good.replace("[outputs]\n", &sibling_tables),
+            "[outputs] lists",
+        ),
+    ] {
+        assert_ne!(sidecar, good);
+        for err in [OnionDerived::parse(&sidecar).unwrap_err(), {
+            fs::write(derived.join(DERIVED_FILENAME), &sidecar).unwrap();
+            OnionDerived::load_and_check(&db, &derived, PARAMS, false).unwrap_err()
+        }] {
+            assert!(err.contains(section), "{err}");
+            assert!(err.contains("merkle_onion_sib_"), "{err}");
+            assert!(err.contains("not the tables of a DB V3 database"), "{err}");
+        }
+    }
 }
 
 #[test]

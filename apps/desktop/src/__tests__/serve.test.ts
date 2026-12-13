@@ -7,7 +7,6 @@ function database(name: string, height = 100): DatabaseConfig {
     name,
     type: name === "main" ? "full" : "delta",
     path: `/data with spaces/${name}`,
-    proof_dir: null,
     proof_v2_dir: null,
     base_height: name === "main" ? 0 : 90,
     height,

@@ -75,7 +75,6 @@ impl MeteredOp {
             MeteredOp::OnionRegisterKeys
             | MeteredOp::OnionIndexQuery
             | MeteredOp::OnionChunkQuery
-            | MeteredOp::OnionSiblingQuery { .. }
             | MeteredOp::OnionTreeTops => Backend::Onion,
             MeteredOp::HarmonyHintSet { .. }
             | MeteredOp::HarmonyPoolEntry

@@ -162,7 +162,14 @@ fn database_proof_exposes_onion_entry_size() {
 
 #[test]
 fn database_proof_v2_exposes_typed_onion_layout() {
-    let layout = pir_db_attest::OnionQueryLayoutV2::current(948_640, 10_273, 37_954, 3_328);
+    // A layout without sibling levels in the bins: all slots, one sibling
+    // row per bin.
+    let layout = pir_db_attest::OnionQueryLayoutV2 {
+        index_slots_per_bin: 221,
+        merkle_arity: 104,
+        in_bin_merkle_levels: 0,
+        ..pir_db_attest::OnionQueryLayoutV2::v3(948_640, 10_273, 37_954, 3_328)
+    };
     let roots = VerifiedDatabaseRoots {
         db_id: 0,
         manifest_root: [9; 32],

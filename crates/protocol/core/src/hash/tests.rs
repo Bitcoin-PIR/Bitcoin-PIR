@@ -15,14 +15,16 @@ fn test_splitmix64_known_values() {
 }
 
 #[test]
-fn test_derive_groups_3_distinct() {
-    let sh = [0u8; 20];
-    let groups = derive_groups_3(&sh, 75);
-    assert_ne!(groups[0], groups[1]);
-    assert_ne!(groups[0], groups[2]);
-    assert_ne!(groups[1], groups[2]);
-    for &g in &groups {
-        assert!(g < 75);
+fn test_derive_groups_3_v3_distinct() {
+    for sh in [[0u8; 32], [0xFF; 32], [0x5A; 32]] {
+        let groups = derive_groups_3_v3(&sh, 75);
+        assert_ne!(groups[0], groups[1]);
+        assert_ne!(groups[0], groups[2]);
+        assert_ne!(groups[1], groups[2]);
+        for &g in &groups {
+            assert!(g < 75);
+        }
+        assert_eq!(groups.to_vec(), derive_groups_v3(&sh, 75, 3));
     }
 }
 
@@ -38,13 +40,31 @@ fn test_derive_int_groups_3_distinct() {
 }
 
 #[test]
-fn test_cuckoo_hash_deterministic() {
-    let sh = [2u8; 20];
+fn test_cuckoo_hash_v3_deterministic() {
+    let sh = [2u8; 32];
     let key = derive_cuckoo_key(0x71a2ef38b4c90d15, 0, 0);
-    let bin1 = cuckoo_hash(&sh, key, 1000);
-    let bin2 = cuckoo_hash(&sh, key, 1000);
+    let bin1 = cuckoo_hash_v3(&sh, key, 1000);
+    let bin2 = cuckoo_hash_v3(&sh, key, 1000);
     assert_eq!(bin1, bin2);
     assert!(bin1 < 1000);
+}
+
+/// Every one of the four 8-byte words of the key reaches the group hash
+/// and the cuckoo hash.
+#[test]
+fn every_word_of_the_script_key_is_mixed() {
+    let base = [0x33u8; 32];
+    let key = derive_cuckoo_key(7, 1, 0);
+    for word in 0..4 {
+        let mut other = base;
+        other[word * 8] ^= 1;
+        assert_ne!(hash_for_group_v3(&base, 0), hash_for_group_v3(&other, 0));
+        assert_ne!(
+            cuckoo_hash_v3(&base, key, usize::MAX),
+            cuckoo_hash_v3(&other, key, usize::MAX)
+        );
+        assert_ne!(compute_tag_v3(9, &base), compute_tag_v3(9, &other));
+    }
 }
 
 #[test]
@@ -64,12 +84,18 @@ fn db_v3_known_answer_vectors() {
 }
 
 #[test]
-fn test_compute_tag_deterministic() {
-    let sh = [3u8; 20];
-    let tag1 = compute_tag(0xd4e5f6a7b8c91023, &sh);
-    let tag2 = compute_tag(0xd4e5f6a7b8c91023, &sh);
+fn test_compute_tag_v3_deterministic() {
+    let sh = [3u8; 32];
+    let tag1 = compute_tag_v3(0xd4e5f6a7b8c91023, &sh);
+    let tag2 = compute_tag_v3(0xd4e5f6a7b8c91023, &sh);
     assert_eq!(tag1, tag2);
     // Different seed → different tag
-    let tag3 = compute_tag(0x1234567890abcdef, &sh);
+    let tag3 = compute_tag_v3(0x1234567890abcdef, &sh);
     assert_ne!(tag1, tag3);
+}
+
+#[test]
+#[should_panic(expected = "DB V3 script hash must be 32 bytes")]
+fn a_20_byte_key_has_no_tag() {
+    compute_tag_v3(1, &[3u8; 20]);
 }
