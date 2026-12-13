@@ -81,6 +81,17 @@ pub async fn admit_dpf_live(
     Ok(())
 }
 
+/// The database the live tests query: the first DB V3 database of the
+/// catalog (32-byte SHA-256 script keys).
+#[allow(dead_code)]
+pub fn main_db(catalog: &pir_sdk::DatabaseCatalog) -> PirResult<&pir_sdk::DatabaseInfo> {
+    catalog
+        .databases
+        .iter()
+        .find(|db| db.schema == pir_sdk::DbSchema::V3)
+        .ok_or_else(|| PirError::NoSyncPath("the catalog lists no DB V3 database".into()))
+}
+
 /// `HintProgress` sink for test-side pre-fetch calls.
 struct NoopHintProgress;
 impl pir_sdk_client::HintProgress for NoopHintProgress {
@@ -95,7 +106,6 @@ pub async fn admit_harmony_live(
     client: &mut HarmonyClient,
     db_id: u8,
     proof_policy: &DatabaseProofPolicy,
-    _script_hashes: &[pir_sdk::ScriptHash],
 ) -> PirResult<()> {
     let roots = client.verify_database_proof(db_id, proof_policy).await?;
     client.install_verified_database_roots(roots)?;

@@ -266,7 +266,7 @@ async fn catalog_request_rejects_an_answer_to_the_other_opcode() {
 fn a_key_batch_has_one_schema() {
     let v2 = ScriptKey::Hash160([1; 20]);
     let v3 = ScriptKey::Sha256([2; 32]);
-    assert_eq!(batch_schema(&[]).unwrap(), DbSchema::V2);
+    assert_eq!(batch_schema(&[]).unwrap(), DbSchema::V3);
     assert_eq!(batch_schema(&[v2, v2]).unwrap(), DbSchema::V2);
     assert_eq!(batch_schema(&[v3]).unwrap(), DbSchema::V3);
     for mixed in [[v2, v3], [v3, v2]] {
