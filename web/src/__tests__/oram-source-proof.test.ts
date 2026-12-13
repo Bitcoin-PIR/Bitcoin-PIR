@@ -29,7 +29,7 @@ import {
 
 const publicRoot = new URL('../../public/', import.meta.url);
 const SERVER_MANIFEST_ROOT =
-  '2e4c7ac695ad026b7a9bf32cc1ee7dbff863d57763b72f328cfc0f975f3d6d37';
+  '2aadf73fe60032881ccd286426638e9caf8ba1061f63401a6b63589326f9f26c';
 const DB1_SERVER_MANIFEST_ROOT =
   '047a5b6713bf0df29d9de308fb47ff757243e365a9818cf746f399bea457d00c';
 const DB0_PIN = PRODUCTION_ORAM_DB_PROOF_V2_PINS.find((pin) => pin.dbId === 0)!;
@@ -140,10 +140,11 @@ describe('ORAM source input binding', () => {
       liveRuntime: LIVE_DB0_RUNTIME,
       buildKind: 'snapshot',
       fromHeight: 0,
+      evidenceVersion: 3,
       directInputs: {
-        index_sha256: '8c8aedd1e4f8948b9024bc5a979b39d92795e28b0c7dfb33642668d7bb9401d2',
+        index_sha256: '2d5c1ded9e8c69b614714046fd6faa3105404cb21eeea1599c083b1d4eff6409',
         index_records: '54772028',
-        chunk_sha256: '9c88ed8da75bc9a43f3f3659263fc7995b6f2d27c1d8533c33721887d6af111d',
+        chunk_sha256: 'e07e58cb51b94d2a3f271fbc1ebd20255663071507bb8f963cdb81dd2948d80f',
         chunk_records: '82390629',
         index_seed: '8030603977422561841',
       },
@@ -156,6 +157,7 @@ describe('ORAM source input binding', () => {
       liveRuntime: LIVE_DB1_RUNTIME,
       buildKind: 'delta',
       fromHeight: 940611,
+      evidenceVersion: 2,
       directInputs: {
         index_sha256: 'e06fc3dedf30096124888acef3024f21a9c049d59fd8c7d518aaf8a58ac6aa16',
         index_records: '5034692',
@@ -164,7 +166,7 @@ describe('ORAM source input binding', () => {
         index_seed: '8030603977422561841',
       },
     },
-  ])('verifies the published BuildEvidence V2 against live db$dbId and measured runtime', async ({
+  ])('verifies the published BuildEvidence against live db$dbId and measured runtime', async ({
     dbId,
     manifestPath,
     pin,
@@ -172,6 +174,7 @@ describe('ORAM source input binding', () => {
     liveRuntime,
     buildKind,
     fromHeight,
+    evidenceVersion,
     directInputs,
   }) => {
     expect(oramSourceProofManifestPathForDbId(dbId)).toBe(manifestPath);
@@ -184,7 +187,7 @@ describe('ORAM source input binding', () => {
 
     expect(status.state).toBe('verified');
     expect(status.mismatches).toEqual([]);
-    expect(status.verified?.buildEvidence.version).toBe(2);
+    expect(status.verified?.buildEvidence.version).toBe(evidenceVersion);
     expect(status.verified?.buildEvidence.evidenceMode).toBe('full-build');
     expect(status.verified?.buildEvidence.buildKind).toBe(buildKind);
     expect(status.verified?.buildEvidence.fromAnchor.height).toBe(fromHeight);
@@ -246,7 +249,7 @@ describe('ORAM source input binding', () => {
     const original = new TextDecoder().decode(await publicArtifactLoader(ref.path));
     const substituted = new TextEncoder().encode(
       original.replace(
-        '8c8aedd1e4f8948b9024bc5a979b39d92795e28b0c7dfb33642668d7bb9401d2',
+        '2d5c1ded9e8c69b614714046fd6faa3105404cb21eeea1599c083b1d4eff6409',
         '1'.repeat(64),
       ),
     );
@@ -271,16 +274,17 @@ describe('ORAM source input binding', () => {
     ).toBe(true);
   });
 
-  it('rejects a DB V3 Direct ORAM table under BuildEvidence V2', async () => {
+  it('rejects a DB V2 Direct ORAM table under BuildEvidence V3', async () => {
     const manifest = await readCurrentManifest();
     const ref = manifest.attestedBuilder.artifacts.serverDbManifest;
     const original = new TextDecoder().decode(await publicArtifactLoader(ref.path));
-    // The published records, described as 37-byte DB V3 INDEX records.
-    const v3Table = original
-      .replace('[direct_oram]\nversion = 1', '[direct_oram]\nversion = 2\nscript_hash_len = 32')
-      .replace('index_bytes = 1369300700', 'index_bytes = 2026565036');
-    expect(parseDirectOramManifestBinding(v3Table).script_hash_len).toBe('32');
-    const substituted = new TextEncoder().encode(v3Table);
+    // The published records, described as 25-byte DB V2 INDEX records.
+    const v2Table = original
+      .replace('[direct_oram]\nversion = 2\nscript_hash_len = 32', '[direct_oram]\nversion = 1')
+      .replace('index_bytes = 2026565036', 'index_bytes = 1369300700');
+    expect(v2Table).not.toBe(original);
+    expect(parseDirectOramManifestBinding(v2Table).script_hash_len).toBeUndefined();
+    const substituted = new TextEncoder().encode(v2Table);
     ref.sha256 = bytesToHex(sha256(substituted));
     ref.size = substituted.length;
     const outer = new TextEncoder().encode(JSON.stringify(manifest));
@@ -299,7 +303,7 @@ describe('ORAM source input binding', () => {
     expect(status.state).toBe('unverified');
     expect(
       status.mismatches.some((m) =>
-        m.includes('BuildEvidence v2 requires [direct_oram] script_hash_len 20, got 32'),
+        m.includes('BuildEvidence v3 requires [direct_oram] script_hash_len 32, got 20'),
       ),
     ).toBe(true);
   });
@@ -378,7 +382,7 @@ describe('ORAM source input binding', () => {
     );
   });
 
-  it('recomputes the production V2 REPORT_DATA and typed build params', async () => {
+  it('recomputes the production V3 REPORT_DATA and typed build params', async () => {
     const manifest = await readCurrentManifest();
     const evidence = await publicArtifactLoader(
       manifest.attestedBuilder.artifacts.buildEvidence.path,
@@ -388,11 +392,11 @@ describe('ORAM source input binding', () => {
     );
     const parsed = parseAttestedBuildEvidence(evidence);
 
-    expect(parsed.version).toBe(2);
+    expect(parsed.version).toBe(3);
     expect(parsed.snapshotBytesDecimal).toBe('9314184426');
     expect(parsed.anchor.height).toBe(976083);
     expect(parsed.serverDbManifestSha256Hex).toBe(SERVER_MANIFEST_ROOT);
-    expect(paramsHashV2ForAttestedBuildEvidence(parsed)).toBe(parsed.paramsHashHex);
+    expect(paramsHashV3ForAttestedBuildEvidence(parsed)).toBe(parsed.paramsHashHex);
     expect(bytesToHex(reportDataForBuildEvidence(evidence))).toBe(
       bytesToHex(report.slice(80, 144)),
     );
@@ -402,11 +406,15 @@ describe('ORAM source input binding', () => {
     );
   });
 
-  it('parses V3 evidence with its own slot and report-data domains', async () => {
-    const manifest = await readCurrentManifest();
+  it('parses V2 evidence with its own slot and report-data domains', async () => {
+    // The historical DB V2 delta evidence, and the same bytes relabelled as V3.
+    const manifest = await readCurrentManifest(DB1_ORAM_SOURCE_PROOF_MANIFEST_PATH);
     const evidence = await publicArtifactLoader(
       manifest.attestedBuilder.artifacts.buildEvidence.path,
     );
+    const v2 = parseAttestedBuildEvidence(evidence);
+    expect(v2.version).toBe(2);
+    expect(paramsHashV2ForAttestedBuildEvidence(v2)).toBe(v2.paramsHashHex);
     const v3 = evidence.slice();
     new DataView(v3.buffer).setUint16(0, 3, true);
     const parsed = parseAttestedBuildEvidence(v3);

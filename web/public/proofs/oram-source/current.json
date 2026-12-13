@@ -1,54 +1,54 @@
 {
   "schemaVersion": 2,
   "proofType": "BitcoinPIR/oram-source-binding/v2",
-  "id": "mainnet-976083-native-full-build-v2",
-  "description": "Native AMD SEV-SNP full-build evidence for the Direct ORAM regenerate-on-boot inputs at height 976083.",
+  "id": "mainnet-976083-native-full-build-v3",
+  "description": "Native AMD SEV-SNP full-build evidence (DB V3) for the Direct ORAM regenerate-on-boot inputs at height 976083.",
   "attestedBuilder": {
     "amdProduct": "Milan",
-    "measurementHex": "8d476f3f44d2cfc8ea3688e6490eaf05185e8265a164a7cc8065a0c58b97ef804c383d16364eb51bfa4b73f80e80a720",
+    "measurementHex": "adfd4bcf816dcd0498218f1b8d6ad29de6fd001b020da0dc61ec390a9f6ed330d5fbc0b355530a164e173b959b985bc9",
     "artifacts": {
       "allArtifactsManifest": {
-        "path": "/proofs/oram-source/mainnet-976083-v2/all-artifacts.manifest.sha256",
-        "sha256": "9fcefcef1f1aa5b1ab02f14f1ee9607bc47e4c78a49eb4a04a5b54868b46ffff",
-        "size": 3145
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/all-artifacts.manifest.sha256",
+        "sha256": "e9056330ff028bbfb32d0a4fe2ef2f4a8acba0ed0b65e47edb8b7ba3a88bde74",
+        "size": 2825
       },
       "arkPem": {
-        "path": "/proofs/oram-source/mainnet-976083-v2/ark.pem",
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/ark.pem",
         "sha256": "8c109952166431ffad8cb9a3d54f3d20ffbbb58164f0d54be3457bf0ece9e0d8",
         "size": 2277
       },
       "askPem": {
-        "path": "/proofs/oram-source/mainnet-976083-v2/ask.pem",
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/ask.pem",
         "sha256": "8da3a65af1cb7cb90a21fac78431a2431a9ee7811f48c36569c53fb80ad31fee",
         "size": 2325
       },
       "buildEvidence": {
-        "path": "/proofs/oram-source/mainnet-976083-v2/build-evidence.bin",
-        "sha256": "5d68c96ee10605f9f1d40cb27d945e4532a47fab971a4374c68856f18329538f",
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/build-evidence.bin",
+        "sha256": "0f96b59ecf6cb818697e1da95ad9a1480ce3a8d444b30ceab321c7cfe8a42e63",
         "size": 522
       },
       "databaseManifest": {
-        "path": "/proofs/oram-source/mainnet-976083-v2/database.manifest.sha256",
-        "sha256": "8b87595d0454f9b098b62e260649e9a2384abccf03b89c00f6b24484da94daa5",
-        "size": 3055
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/database.manifest.sha256",
+        "sha256": "3ac31a9c25123ddf2df7b5dd5dc03fa795ba583e828dbb142803e92cd5b574b7",
+        "size": 2735
       },
       "rootBundlePayload": {
-        "path": "/proofs/oram-source/mainnet-976083-v2/root-bundle-payload.bin",
-        "sha256": "5040e1db462e0b2dc154dda6e4884e94b00a2bc3ce7850fcd3aded5cc29d51ce",
-        "size": 1976
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/root-bundle-payload.bin",
+        "sha256": "654e90618cd7e6f4bc06d4536a5763a0d1d0590898330846acb38999886225b3",
+        "size": 1414
       },
       "serverDbManifest": {
-        "path": "/proofs/oram-source/mainnet-976083-v2/server-db-MANIFEST.toml",
-        "sha256": "2e4c7ac695ad026b7a9bf32cc1ee7dbff863d57763b72f328cfc0f975f3d6d37",
-        "size": 2760
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/server-db-MANIFEST.toml",
+        "sha256": "2aadf73fe60032881ccd286426638e9caf8ba1061f63401a6b63589326f9f26c",
+        "size": 2396
       },
       "sevSnpReport": {
-        "path": "/proofs/oram-source/mainnet-976083-v2/build-evidence.sev-snp-report.bin",
-        "sha256": "68c7409becfe6f32a63244729c231bae39396db463ad556f419a10b7ac44ec8d",
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/build-evidence.sev-snp-report.bin",
+        "sha256": "155bca2cc4b9735123de554ee3183d68ce19b99ead1fda5c3196fee91fd5b605",
         "size": 1184
       },
       "vcekPem": {
-        "path": "/proofs/oram-source/mainnet-976083-v2/vcek.pem",
+        "path": "/proofs/oram-source/mainnet-976083-7680-v3/vcek.pem",
         "sha256": "92c3e34efa7f1af82b46dd9633223fa221c169c58e5152932cb3784c97d97750",
         "size": 1887
       }

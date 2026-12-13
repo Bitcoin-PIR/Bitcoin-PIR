@@ -2568,7 +2568,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             if (!isCurrent()) return;
             renderOramSourceProofBadge(idElem, label, status);
             if (status.state === 'verified') {
-                log(`${label}: Direct ORAM inputs verified against AMD-signed BuildEvidence V2 and the live measured runtime`, 'success');
+                log(`${label}: Direct ORAM inputs verified against AMD-signed BuildEvidence and the live measured runtime`, 'success');
             } else if (status.state === 'unverified') {
                 log(`${label}: ORAM source binding UNVERIFIED — ${status.mismatches?.[0] || status.error || 'check failed'}`, 'error');
             } else {

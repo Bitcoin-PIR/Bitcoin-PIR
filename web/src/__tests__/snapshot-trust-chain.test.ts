@@ -14,7 +14,8 @@ import type { DatabaseCatalog } from '../server-info.js';
 
 const pin = PRODUCTION_ORAM_DB_PROOF_V2_PINS[0];
 const onionPin = PRODUCTION_ONION_DB_PROOF_V2_PINS[0];
-const manifestPath = '/proofs/trust-chain/snapshot_976083.json';
+// The Direct ORAM host's database: the DB V3 snapshot as db 0.
+const manifestPath = '/proofs/trust-chain/snapshot_976083_v3_db0.json';
 const onionManifestPath = '/proofs/trust-chain/snapshot_976083_7680.json';
 async function load(path: string): Promise<Uint8Array> {
   return new Uint8Array(await readFile(new URL(`../../public/${path.replace(/^\//, '')}`, import.meta.url)));
