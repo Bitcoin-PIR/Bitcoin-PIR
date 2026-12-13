@@ -9,7 +9,7 @@ import { K, K_CHUNK } from '../constants.js';
 import { computeTagV3, cuckooHashV3, deriveCuckooKeyGeneric, deriveGroupsV3, sha256, splitmix64 } from '../hash.js';
 import { computeParentN, ZERO_HASH } from '../merkle.js';
 import { entryLeafHash, indexLeafHash, IN_BIN_LEVELS, PATH_BYTES, superRoot } from '../onion-merkle-v3.js';
-import { OnionPirWebClient } from '../onionpir_client.js';
+import { merkleRootTrust, OnionPirWebClient } from '../onionpir_client.js';
 
 vi.mock('../sdk-bridge.js', () => ({
   requireSdkWasm: () => {
@@ -422,5 +422,14 @@ describe('OnionPirWebClient on a DB V3 database (in-bin Merkle)', () => {
       const forged = await run('not-found', tamper);
       expect(forged.results[0]?.merkleVerified, tamper).toBe(false);
     }
+  });
+});
+
+describe('what a database\'s Merkle root is worth', () => {
+  it('is proven with a verified proof, advisory without pins, unanchored with pins and no proof', () => {
+    expect(merkleRootTrust(true, true)).toBe('proven');
+    expect(merkleRootTrust(false, true)).toBe('proven');
+    expect(merkleRootTrust(false, false)).toBe('advisory');
+    expect(merkleRootTrust(true, false)).toBe('unanchored');
   });
 });

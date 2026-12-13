@@ -794,6 +794,23 @@ interface FheKeys {
   gswKeys: Uint8Array;
 }
 
+/**
+ * What the Merkle root of a database is worth to a client.
+ *
+ * - `proven`: the root of the database's verified proof, which matched a pin.
+ * - `advisory`: the client was given no proof pins; the root the server
+ *   advertises is all there is, as for every database of such a client.
+ * - `unanchored`: the client pins proofs and has none for this database.
+ *   Paths that lead to the advertised root say nothing about whose data it
+ *   is, so results are not reported as verified.
+ */
+export type MerkleRootTrust = 'proven' | 'advisory' | 'unanchored';
+
+export function merkleRootTrust(pinsProofs: boolean, proven: boolean): MerkleRootTrust {
+  if (proven) return 'proven';
+  return pinsProofs ? 'unanchored' : 'advisory';
+}
+
 export class OnionPirWebClient {
   private ws: ManagedWebSocket | null = null;
   private secureChannel: StandaloneSecureChannel | null = null;
@@ -994,6 +1011,11 @@ export class OnionPirWebClient {
    * database proof's root when there is one, else the advertised root. */
   getMerkleRootHexForDb(dbId: number): string | undefined {
     return this.provenRoots.get(dbId) ?? this.getOnionPirMerkleForDb(dbId)?.super_root;
+  }
+
+  /** What that root is worth for `dbId`; see {@link merkleRootTrust}. */
+  getMerkleRootTrust(dbId: number): MerkleRootTrust {
+    return merkleRootTrust((this.config.databaseProofPins ?? []).length > 0, this.provenRoots.has(dbId));
   }
 
   private log(message: string, level: 'info' | 'success' | 'error' = 'info'): void {
@@ -2135,12 +2157,23 @@ export class OnionPirWebClient {
       if (!dataVerdicts.get(`${leaf.pbcGroup}:${leaf.bin}`)) ok[leaf.resultIdx] = false;
     }
 
+    // The paths lead to a root. With proofs pinned and none for this
+    // database, that root is only what the server says it is.
+    const anchored = this.getMerkleRootTrust(dbId) !== 'unanchored';
+    if (!anchored) {
+      this.log(
+        `db ${dbId} has no pinned proof: its Merkle paths lead to the root the server advertises, ` +
+          'and the results are not verified',
+        'error',
+      );
+    }
+
     let verified = 0;
     let total = 0;
     results.forEach((result, i) => {
       if (!result) return;
       total++;
-      if (ok[i] && !result.indexEntryAmbiguous) {
+      if (anchored && ok[i] && !result.indexEntryAmbiguous) {
         result.merkleVerified = true;
         verified++;
       } else {
