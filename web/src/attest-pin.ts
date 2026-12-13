@@ -195,12 +195,14 @@ export const PIR2_TIER3_PIN: ServerAttestPin = {
  */
 export const PIR2_MACBOOK_PIN: ServerAttestPin = {
   // No measurementHex — no SEV on this host.
-  // unified_server of r16, built on the MacBook from main a963fbb5 (DB V3
-  // with the 8-byte keyed tag) in a clean clone, `--locked --release`, macOS
-  // arm64, rustc 1.94.1, without strip. Switched on 2026-12-12; public
-  // attest matches this build. Access policy --require-credits --access
+  // unified_server of r19, built on the MacBook from main 35f562c1 (DB V3
+  // only) in a clean clone, `--locked --release`, macOS arm64, rustc 1.94.1,
+  // without strip. The transition build is the one the MacBook runs until
+  // its switch (r16, a963fbb5). Access policy --require-credits --access
   // dpf=best-effort:2 --access harmony=best-effort:2 (unchanged).
   binarySha256Hex:
+    'dc7085856788b5150f746302913ee8da4d04c8f715c645199192a6c5e3448d73',
+  transitionBinarySha256Hex:
     '808ff895c982260d29c8975d1898571f7ab236c69b7eb2a8fff7679a42a58bfe',
   requireHybridChannel: true,
   description: 'bitcoin-pir-weikeng-laptop.chenweikeng.com (MacBook, no TEE: DPF server 1 + HarmonyPIR query, DPF and HarmonyPIR best-effort free; operator API keys)',
