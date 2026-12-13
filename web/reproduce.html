@@ -487,19 +487,19 @@
                             <table class="pin-table">
                                 <tr>
                                     <td>MEASUREMENT</td>
-                                    <td>756efce9afe4aa64014ba2389ee9f0f4efe2bf8a3635826506752c0fbd259ce3a30190a5cd79c03ff62564c903ba8d5b</td>
+                                    <td>9911f8fe30c2858e7518c3ade54bc03982ca6018fbc794c5f47bdc42e09ca55bb57b385f7cdfb980221c2d4ad39fba88</td>
                                 </tr>
                                 <tr>
                                     <td>UKI sha256</td>
-                                    <td>1f2c7dce862eeb0509618d4805acf55f3ad54b4a49135721dcdbcc29f644ad6a</td>
+                                    <td>e5b8a7d77f96c4a28f430942afc535c3fd2bed810d0a0f4e36d93778aeaae5b9</td>
                                 </tr>
                                 <tr>
                                     <td>binary sha256</td>
-                                    <td>a6474d7b1334ec506da99558ac1cd9c756877d4c6d173fe7328d42298485717f</td>
+                                    <td>0ff15e442214e6e5a637f3772ab04b3557e62de5d2aa6fb8803ec5115cd01eb7</td>
                                 </tr>
                                 <tr>
                                     <td>server git rev</td>
-                                    <td>35f562c1b1f4ce78036c54752381e9c166fdeefd</td>
+                                    <td>a015a84e608074379e416f340b3d594cabff7b0e</td>
                                 </tr>
                                 <tr>
                                     <td>OVMF sha256</td>
@@ -565,7 +565,7 @@
                                 <h3>Get or rebuild the UKI</h3>
                                 <p>
                                     The current operator-archived artifact is
-                                    <code>tier3-20261213T125018Z-1f2c7dce862e.efi</code>, the
+                                    <code>tier3-20261213T171708Z-e5b8a7d77f96.efi</code>, the
                                     ORAM-only Tier 3 UKI for the AMD Milan host
                                     (<code>oram_server</code>, direct ORAM
                                     lookups for db_id 0 at height 976083).
@@ -576,23 +576,23 @@
                                     is not a public download URL.
                                 </p>
                                 <p class="meta" style="margin-top: 6px;">
-                                    Verify: <code>sha256sum tier3-20261213T125018Z-1f2c7dce862e.efi</code> →
-                                    <code>1f2c7dce862eeb0509618d4805acf55f3ad54b4a49135721dcdbcc29f644ad6a</code>
+                                    Verify: <code>sha256sum tier3-20261213T171708Z-e5b8a7d77f96.efi</code> →
+                                    <code>e5b8a7d77f96c4a28f430942afc535c3fd2bed810d0a0f4e36d93778aeaae5b9</code>
                                 </p>
 <pre><code># Operator-only shortcut: retrieve the exact deployed bytes.
-scp pir-hetzner:/home/pir/pir2-builds/r19-35f562c1/archive/tier3/tier3-20261213T125018Z-1f2c7dce862e.efi .</code></pre>
+scp pir-hetzner:/home/pir/pir2-builds/r20-a015a84e/archive/tier3/tier3-20261213T171708Z-e5b8a7d77f96.efi .</code></pre>
                                 <p class="meta" style="margin-top: 6px;">
                                     Or perform a functional source rebuild. This is not
                                     a byte-identical reproduction of the production artifact:
                                     the production binary embeds the paths of its checkout
                                     and of its <code>CARGO_HOME</code>
-                                    (<code>/home/pir/pir2-builds/r19-35f562c1/source</code> and
+                                    (<code>/home/pir/pir2-builds/r20-a015a84e/source</code> and
                                     <code>…/cargo-home</code>), and exact output also depends on
                                     Rust 1.94.1, GCC 13.3, GNU ld 2.42, and the host's UKI inputs.
                                 </p>
 <pre><code>git clone https://github.com/Bitcoin-PIR/Bitcoin-PIR.git BitcoinPIR-runtime-repro
 cd BitcoinPIR-runtime-repro
-git checkout 35f562c1b1f4ce78036c54752381e9c166fdeefd
+git checkout a015a84e608074379e416f340b3d594cabff7b0e
 cargo build --locked --release -p oram-server --bin oram_server
 strip --strip-debug target/release/oram_server
 
@@ -624,7 +624,7 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
 	    --vcpus 4 \
 	    --vcpu-sig 0x00A00F11 \
 	    --ovmf OVMF_SEV_MEASUREDBOOT_4M.fd \
-	    --kernel tier3-20261213T125018Z-1f2c7dce862e.efi \
+	    --kernel tier3-20261213T171708Z-e5b8a7d77f96.efi \
 	    --guest-features 0x1</code></pre>
                             </li>
 
@@ -632,8 +632,8 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                                 <h3>Verify the live report and AMD chain</h3>
 	<pre><code>cargo build --locked --release --bin bpir-admin -p bpir-admin
 ./target/release/bpir-admin attest wss://weikeng2.bitcoinpir.org \
-    --expect-measurement 756efce9afe4aa64014ba2389ee9f0f4efe2bf8a3635826506752c0fbd259ce3a30190a5cd79c03ff62564c903ba8d5b \
-    --expect-binary      a6474d7b1334ec506da99558ac1cd9c756877d4c6d173fe7328d42298485717f \
+    --expect-measurement 9911f8fe30c2858e7518c3ade54bc03982ca6018fbc794c5f47bdc42e09ca55bb57b385f7cdfb980221c2d4ad39fba88 \
+    --expect-binary      0ff15e442214e6e5a637f3772ab04b3557e62de5d2aa6fb8803ec5115cd01eb7 \
     --expect-ark-fingerprint 69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd
 ./target/release/bpir-admin channel-test wss://weikeng2.bitcoinpir.org \
     --expect-ark-fingerprint 69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd</code></pre>
