@@ -744,8 +744,13 @@ impl PirClient for DpfClient {
             return Err(PirError::NotConnected);
         }
 
+        // Each server answers for its own catalog, and a query needs the
+        // database on both: the client's catalog is what the two share.
         let conn0 = self.conn0.as_mut().ok_or(PirError::NotConnected)?;
-        let catalog = request_catalog(conn0.as_mut(), &mut Vec::new()).await?;
+        let catalog0 = request_catalog(conn0.as_mut(), &mut Vec::new()).await?;
+        let conn1 = self.conn1.as_mut().ok_or(PirError::NotConnected)?;
+        let catalog1 = request_catalog(conn1.as_mut(), &mut Vec::new()).await?;
+        let catalog = catalog0.shared_with(&catalog1);
         self.verified_roots.reconcile_catalog(&catalog);
         self.verified_tree_tops
             .retain(|db_id, _| self.verified_roots.get(*db_id).is_some());
