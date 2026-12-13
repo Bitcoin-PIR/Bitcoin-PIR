@@ -24,6 +24,32 @@
 
 # shellcheck shell=sh
 
+# Keep this service's output on the data disk. The guest has no console an
+# operator can read, and a boot whose tunnel never connects leaves no other
+# trace: on 2026-12-13 one boot served on 8091 for 18 minutes behind a tunnel
+# that never came up, and nothing said why. The file sits beside the server's
+# runtime log, holds no secret (cloudflared does not print the token), and is
+# rolled over once past 1 MiB. Without the data disk the output stays on the
+# console, as before.
+CLOUDFLARED_LOG_DIR=/home/pir/data/oram-boot-logs
+CLOUDFLARED_LOG="$CLOUDFLARED_LOG_DIR/cloudflared.runtime.log"
+if mkdir -p "$CLOUDFLARED_LOG_DIR" 2>/dev/null && : >>"$CLOUDFLARED_LOG" 2>/dev/null; then
+    chmod 700 "$CLOUDFLARED_LOG_DIR" 2>/dev/null || true
+    chmod 600 "$CLOUDFLARED_LOG" 2>/dev/null || true
+    log_kib=$(du -k "$CLOUDFLARED_LOG" 2>/dev/null | awk '{ print $1 }')
+    if [ "${log_kib:-0}" -gt 1024 ]; then
+        mv -f "$CLOUDFLARED_LOG" "$CLOUDFLARED_LOG.1" 2>/dev/null || true
+        : >>"$CLOUDFLARED_LOG" 2>/dev/null || true
+        chmod 600 "$CLOUDFLARED_LOG" 2>/dev/null || true
+    fi
+    exec >>"$CLOUDFLARED_LOG" 2>&1
+    echo "[cloudflared-run] start boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    # What the tunnel has to work with: addresses, default route, resolver.
+    ip -4 addr show 2>&1 | awk '/inet /{ print "[cloudflared-run] addr " $2 " " $NF }'
+    ip -4 route show default 2>&1 | awk '{ print "[cloudflared-run] route " $0 }'
+    awk '/^nameserver/{ print "[cloudflared-run] " $0 }' /etc/resolv.conf 2>/dev/null
+fi
+
 # Source then explicitly export — `. /file` populates the shell's
 # vars but does NOT export them, so a child process (cloudflared)
 # launched via exec would not inherit TUNNEL_TOKEN unless we export.
@@ -59,6 +85,7 @@ while ! nc -w 1 127.0.0.1 8091 </dev/null >/dev/null 2>&1; do
     sleep 1
     i=$((i + 1))
 done
+echo "[cloudflared-run] starting cloudflared after ${i}s at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # Match the systemd-canonical invocation form (deploy/systemd/cloudflared.service):
 # rely on TUNNEL_TOKEN env var, NOT a `--token` CLI flag. cloudflared 2026.3.0's
