@@ -487,19 +487,19 @@
                             <table class="pin-table">
                                 <tr>
                                     <td>MEASUREMENT</td>
-                                    <td>de4feecdde66787ede469ce242f1eb5da1874c81e42d7fd5e81e9f0fa4cc63e2250ed04b6144aeda255c9e19a3b252a5</td>
+                                    <td>59131c6082c5e27c8716e42e3141d831bdc5b4f52cb3b5737bbfc7f6c361253297a2203ee13350a5ebf2bbadef4d596e</td>
                                 </tr>
                                 <tr>
                                     <td>UKI sha256</td>
-                                    <td>7557551ded2cab2116d46840e9724f62045c0d0b8440d26d0ce15c1265250f38</td>
+                                    <td>f73533e746b3bd8e9de4befd3dd3c902a1952a83cab0be03790f50e63da36736</td>
                                 </tr>
                                 <tr>
                                     <td>binary sha256</td>
-                                    <td>d6e7be3341ba2441c6e662f4074803a12d3cafe88b2aa7b0a6c4f8ddd25a8c33</td>
+                                    <td>aa8f5b38a4f9bd47025bb6a47fdddcea1f53303ecaf54afc53e749c7eeaeabf5</td>
                                 </tr>
                                 <tr>
                                     <td>server git rev</td>
-                                    <td>a963fbb526d9a5ad1d21d314866e6c32ab0d5d83</td>
+                                    <td>f726c9f009b12a48c0e9647fbb516889f1ff3e8e</td>
                                 </tr>
                                 <tr>
                                     <td>OVMF sha256</td>
@@ -565,7 +565,7 @@
                                 <h3>Get or rebuild the UKI</h3>
                                 <p>
                                     The current operator-archived artifact is
-                                    <code>tier3-20261212T030057Z-7557551ded2c.efi</code>, the
+                                    <code>tier3-20261213T060946Z-f73533e746b3.efi</code>, the
                                     ORAM-only Tier 3 UKI for the AMD Milan host
                                     (<code>oram_server</code>, direct ORAM
                                     lookups for db_id 0 at height 976083).
@@ -576,23 +576,23 @@
                                     is not a public download URL.
                                 </p>
                                 <p class="meta" style="margin-top: 6px;">
-                                    Verify: <code>sha256sum tier3-20261212T030057Z-7557551ded2c.efi</code> →
-                                    <code>7557551ded2cab2116d46840e9724f62045c0d0b8440d26d0ce15c1265250f38</code>
+                                    Verify: <code>sha256sum tier3-20261213T060946Z-f73533e746b3.efi</code> →
+                                    <code>f73533e746b3bd8e9de4befd3dd3c902a1952a83cab0be03790f50e63da36736</code>
                                 </p>
 <pre><code># Operator-only shortcut: retrieve the exact deployed bytes.
-scp pir-hetzner:/home/pir/pir2-builds/r16-a963fbb5/archive/tier3/tier3-20261212T030057Z-7557551ded2c.efi .</code></pre>
+scp pir-hetzner:/home/pir/pir2-builds/r17-f726c9f0/archive/tier3/tier3-20261213T060946Z-f73533e746b3.efi .</code></pre>
                                 <p class="meta" style="margin-top: 6px;">
                                     Or perform a functional source rebuild. This is not
                                     a byte-identical reproduction of the production artifact:
                                     the production binary embeds the paths of its checkout
                                     and of its <code>CARGO_HOME</code>
-                                    (<code>/home/pir/pir2-builds/r16-a963fbb5/source</code> and
+                                    (<code>/home/pir/pir2-builds/r17-f726c9f0/source</code> and
                                     <code>…/cargo-home</code>), and exact output also depends on
                                     Rust 1.94.1, GCC 13.3, GNU ld 2.42, and the host's UKI inputs.
                                 </p>
 <pre><code>git clone https://github.com/Bitcoin-PIR/Bitcoin-PIR.git BitcoinPIR-runtime-repro
 cd BitcoinPIR-runtime-repro
-git checkout a963fbb526d9a5ad1d21d314866e6c32ab0d5d83
+git checkout f726c9f009b12a48c0e9647fbb516889f1ff3e8e
 cargo build --locked --release -p oram-server --bin oram_server
 strip --strip-debug target/release/oram_server
 
@@ -624,7 +624,7 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
 	    --vcpus 4 \
 	    --vcpu-sig 0x00A00F11 \
 	    --ovmf OVMF_SEV_MEASUREDBOOT_4M.fd \
-	    --kernel tier3-20261212T030057Z-7557551ded2c.efi \
+	    --kernel tier3-20261213T060946Z-f73533e746b3.efi \
 	    --guest-features 0x1</code></pre>
                             </li>
 
@@ -632,8 +632,8 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                                 <h3>Verify the live report and AMD chain</h3>
 	<pre><code>cargo build --locked --release --bin bpir-admin -p bpir-admin
 ./target/release/bpir-admin attest wss://weikeng2.bitcoinpir.org \
-    --expect-measurement de4feecdde66787ede469ce242f1eb5da1874c81e42d7fd5e81e9f0fa4cc63e2250ed04b6144aeda255c9e19a3b252a5 \
-    --expect-binary      d6e7be3341ba2441c6e662f4074803a12d3cafe88b2aa7b0a6c4f8ddd25a8c33 \
+    --expect-measurement 59131c6082c5e27c8716e42e3141d831bdc5b4f52cb3b5737bbfc7f6c361253297a2203ee13350a5ebf2bbadef4d596e \
+    --expect-binary      aa8f5b38a4f9bd47025bb6a47fdddcea1f53303ecaf54afc53e749c7eeaeabf5 \
     --expect-ark-fingerprint 69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd
 ./target/release/bpir-admin channel-test wss://weikeng2.bitcoinpir.org \
     --expect-ark-fingerprint 69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd</code></pre>
@@ -746,7 +746,7 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
 
                 <section id="oram-source" class="tab-panel" role="tabpanel" aria-labelledby="tab-oram-source">
                     <section>
-                        <h2>ORAM source binding <span class="badge ok">BuildEvidence v2</span></h2>
+                        <h2>ORAM source binding <span class="badge ok">BuildEvidence v3</span></h2>
                         <p>
                             The published proof binds the production Direct ORAM startup
                             inputs to predecessor-free, AMD-attested full-build V2 database
@@ -765,27 +765,27 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                                 </tr>
                                 <tr>
                                     <td>builder MEASUREMENT</td>
-                                    <td>8d476f3f44d2cfc8ea3688e6490eaf05185e8265a164a7cc8065a0c58b97ef804c383d16364eb51bfa4b73f80e80a720</td>
+                                    <td>adfd4bcf816dcd0498218f1b8d6ad29de6fd001b020da0dc61ec390a9f6ed330d5fbc0b355530a164e173b959b985bc9</td>
                                 </tr>
                                 <tr>
                                     <td>builder commit</td>
-                                    <td>5e9fade73c01b40989204205b494dfc6dfef6efb</td>
+                                    <td>8611f3fd774429b6fbe87073b46e365aea1d9152</td>
                                 </tr>
                                 <tr>
                                     <td>builder binary</td>
-                                    <td>94143bb8c1d06bc3158e8de4f73b6bd134b827a95de60522742299f2a7ffe95b</td>
+                                    <td>b1ee513e68a57d5d7c756c4438a4326f3eafccf688c02969a6a361e8f6fa270e</td>
                                 </tr>
                                 <tr>
                                     <td>db0 index source</td>
-                                    <td>8c8aedd1e4f8948b9024bc5a979b39d92795e28b0c7dfb33642668d7bb9401d2 · 1,369,300,700 bytes</td>
+                                    <td>2d5c1ded9e8c69b614714046fd6faa3105404cb21eeea1599c083b1d4eff6409 · 2,026,565,036 bytes</td>
                                 </tr>
                                 <tr>
                                     <td>db0 chunk source</td>
-                                    <td>9c88ed8da75bc9a43f3f3659263fc7995b6f2d27c1d8533c33721887d6af111d · 3,295,625,160 bytes</td>
+                                    <td>e07e58cb51b94d2a3f271fbc1ebd20255663071507bb8f963cdb81dd2948d80f · 3,295,625,160 bytes</td>
                                 </tr>
                                 <tr>
                                     <td>db0 server manifest</td>
-                                    <td>2e4c7ac695ad026b7a9bf32cc1ee7dbff863d57763b72f328cfc0f975f3d6d37</td>
+                                    <td>2aadf73fe60032881ccd286426638e9caf8ba1061f63401a6b63589326f9f26c</td>
                                 </tr>
                                 <tr>
                                     <td>archived db1 index source</td>
@@ -822,10 +822,10 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                         <h2>Published minimum artifacts</h2>
                         <div class="panel">
                             <p><strong>db0 full snapshot</strong></p>
-                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-v2/build-evidence.bin" download>BuildEvidence V2</a></p>
-                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-v2/build-evidence.sev-snp-report.bin" download>builder SEV-SNP report</a></p>
-                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-v2/root-bundle-payload.bin" download>root bundle payload</a></p>
-                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-v2/server-db-MANIFEST.toml" target="_blank" rel="noopener">typed server manifest</a></p>
+                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v3/build-evidence.bin" download>BuildEvidence V3</a></p>
+                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v3/build-evidence.sev-snp-report.bin" download>builder SEV-SNP report</a></p>
+                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v3/root-bundle-payload.bin" download>root bundle payload</a></p>
+                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v3/server-db-MANIFEST.toml" target="_blank" rel="noopener">typed server manifest</a></p>
                             <p><strong>Archived db1 delta 940611 → 948454</strong></p>
                             <p><a class="download-link" href="/proofs/oram-source/delta-940611-948454-v2/build-evidence.bin" download>BuildEvidence V2</a></p>
                             <p><a class="download-link" href="/proofs/oram-source/delta-940611-948454-v2/build-evidence.sev-snp-report.bin" download>builder SEV-SNP report</a></p>
@@ -986,7 +986,7 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                             <li>For the Direct ORAM host, AMD signs the loaded confidential-VM runtime and channel binding.</li>
                             <li>For pir1 and pir2 (no TEE), binary-hash pinning plus the operator-signed identity detects drift but does not provide a hardware root of trust.</li>
                             <li>The database proof binds <code>delta_940611_948454</code>'s bucket and OnionPIR Merkle roots to Bitcoin Core's MuHash at block <code>948454</code>.</li>
-                            <li>The ORAM source-binding proof binds the measured regenerate-on-boot path to exact Direct ORAM inputs in AMD-attested BuildEvidence V2 for block <code>976083</code>.</li>
+                            <li>The ORAM source-binding proof binds the measured regenerate-on-boot path to exact Direct ORAM inputs in AMD-attested BuildEvidence V3 for block <code>976083</code>.</li>
                             <li>The Bitcoin anchor proof binds both delta endpoint block hashes and the latest MuHash to one blockhash-to-muhash chunk tree root signed by a separate SEV-SNP BHTM proof run.</li>
                             <li>The web client compares the runtime pins with what the server reports and shows any mismatch.</li>
                             <li>DPF, HarmonyPIR, and standalone OnionPIR verify each database proof in Rust/WASM, compare it with the production pin, install the verified bucket or Onion root, and bind the fetched tree-tops before issuing an address query.</li>
