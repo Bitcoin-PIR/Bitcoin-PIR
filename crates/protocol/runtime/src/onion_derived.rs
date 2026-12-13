@@ -1,7 +1,7 @@
 //! OnionPIR tables derived from an attested database.
 //!
 //! The attested builder produces the raw OnionPIR tables and binds them:
-//! packed entries, INDEX bins, Merkle sibling rows. An OnionPIR server reads
+//! packed entries, INDEX bins. An OnionPIR server reads
 //! their NTT form, which depends on its FHE parameters as well. That form is
 //! a deterministic function of the raw files, clients verify every answer
 //! against the attested Merkle root, and the server that uses it is not a
@@ -41,41 +41,19 @@ pub const SUPPORTED_VERSION: u32 = 1;
 pub const PACKED_ENTRIES_FILENAME: &str = "onion_packed_entries.bin";
 pub const INDEX_BINS_FILENAME: &str = "onion_index_bins.bin";
 pub const INDEX_META_FILENAME: &str = "onion_index_meta.bin";
-pub const SIB_ROWS_INDEX_FILENAME: &str = "merkle_onion_sib_rows_index.bin";
-pub const SIB_ROWS_DATA_FILENAME: &str = "merkle_onion_sib_rows_data.bin";
 
 pub const SHARED_NTT_FILENAME: &str = "onion_shared_ntt.bin";
 pub const INDEX_ALL_FILENAME: &str = "onion_index_all.bin";
-pub const SIB_INDEX_FILENAME: &str = "merkle_onion_sib_index.bin";
-pub const SIB_DATA_FILENAME: &str = "merkle_onion_sib_data.bin";
 
 /// Raw files of the database directory the derived tables are a function of.
-pub const INPUT_FILENAMES: [&str; 5] = [
-    SIB_ROWS_DATA_FILENAME,
-    SIB_ROWS_INDEX_FILENAME,
+pub const INPUT_FILENAMES: [&str; 3] = [
     INDEX_BINS_FILENAME,
     INDEX_META_FILENAME,
     PACKED_ENTRIES_FILENAME,
 ];
 
 /// The derived tables.
-pub const OUTPUT_FILENAMES: [&str; 4] = [
-    SIB_DATA_FILENAME,
-    SIB_INDEX_FILENAME,
-    INDEX_ALL_FILENAME,
-    SHARED_NTT_FILENAME,
-];
-
-/// The raw files and derived tables of a database, as `(inputs, outputs)`.
-/// A DB V3 database has no Merkle sibling rows or tables: its siblings are
-/// stored in the bins.
-pub fn file_sets(schema_v3: bool) -> (&'static [&'static str], &'static [&'static str]) {
-    if schema_v3 {
-        (&INPUT_FILENAMES[2..], &OUTPUT_FILENAMES[2..])
-    } else {
-        (&INPUT_FILENAMES, &OUTPUT_FILENAMES)
-    }
-}
+pub const OUTPUT_FILENAMES: [&str; 2] = [INDEX_ALL_FILENAME, SHARED_NTT_FILENAME];
 
 /// Default derived directory of a database directory: `<dir>.onion-derived`
 /// next to it.
@@ -108,15 +86,11 @@ pub struct DerivedMeta {
 }
 
 impl OnionDerived {
-    /// The sidecar for `params_id`, hashing the raw files in `db_dir` and
-    /// the derived files in `derived_dir` (see [`file_sets`]).
-    pub fn describe(
-        db_dir: &Path,
-        derived_dir: &Path,
-        params_id: &str,
-        schema_v3: bool,
-    ) -> Result<Self, String> {
-        let (input_names, output_names) = file_sets(schema_v3);
+    /// The sidecar for `params_id`, hashing the raw files in `db_dir`
+    /// ([`INPUT_FILENAMES`]) and the derived files in `derived_dir`
+    /// ([`OUTPUT_FILENAMES`]).
+    pub fn describe(db_dir: &Path, derived_dir: &Path, params_id: &str) -> Result<Self, String> {
+        let (input_names, output_names) = (&INPUT_FILENAMES[..], &OUTPUT_FILENAMES[..]);
         let inputs = input_names.iter().map(|name| db_dir.join(name));
         let outputs = output_names.iter().map(|name| derived_dir.join(name));
         let mut hashes = hash_files(&inputs.chain(outputs).collect::<Vec<_>>()).into_iter();
@@ -134,11 +108,6 @@ impl OnionDerived {
             inputs: section(input_names)?,
             outputs: section(output_names)?,
         })
-    }
-
-    /// Whether the tables are those of a DB V3 database: no sibling tables.
-    pub fn schema_v3(&self) -> bool {
-        !self.outputs.contains_key(SIB_INDEX_FILENAME)
     }
 
     /// The exact bytes of the sidecar: keys sorted, one per line.
@@ -168,7 +137,7 @@ impl OnionDerived {
                 parsed.derived.version
             ));
         }
-        let (input_names, output_names) = file_sets(parsed.schema_v3());
+        let (input_names, output_names) = (&INPUT_FILENAMES[..], &OUTPUT_FILENAMES[..]);
         for (section, files, names) in [
             ("inputs", &parsed.inputs, input_names),
             ("outputs", &parsed.outputs, output_names),
@@ -178,7 +147,8 @@ impl OnionDerived {
             expected.sort_unstable();
             if listed != expected {
                 return Err(format!(
-                    "{DERIVED_FILENAME} [{section}] lists {listed:?}, expected {expected:?}"
+                    "{DERIVED_FILENAME} [{section}] lists {listed:?}, expected {expected:?}: \
+                     not the tables of a DB V3 database"
                 ));
             }
             for (name, hash) in files {

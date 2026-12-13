@@ -272,7 +272,7 @@ impl ConfigStore {
 
     pub fn save_raw_catalog(&self, service: &str, raw: String) -> Result<(), String> {
         let path = self.active_catalog(service)?;
-        let _: ServerConfig = toml::from_str(&raw).map_err(|error| error.to_string())?;
+        ServerConfig::from_toml(&raw)?;
         write_atomic(&path, &raw)
     }
 
@@ -286,8 +286,8 @@ impl ConfigStore {
         };
         let raw = std::fs::read_to_string(&source)
             .map_err(|error| format!("read {}: {error}", source.display()))?;
-        let mut catalog: ServerConfig =
-            toml::from_str(&raw).map_err(|error| format!("parse {}: {error}", source.display()))?;
+        let mut catalog = ServerConfig::from_toml(&raw)
+            .map_err(|error| format!("parse {}: {error}", source.display()))?;
         let parent = source.parent().unwrap_or(Path::new("."));
         make_paths_absolute(&mut catalog, parent);
 
@@ -421,15 +421,12 @@ pub fn local_endpoint(settings: &ServiceSettings) -> String {
 fn read_catalog(path: &Path) -> Result<ServerConfig, String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|error| format!("read {}: {error}", path.display()))?;
-    toml::from_str(&raw).map_err(|error| format!("parse {}: {error}", path.display()))
+    ServerConfig::from_toml(&raw).map_err(|error| format!("parse {}: {error}", path.display()))
 }
 
 fn make_paths_absolute(catalog: &mut ServerConfig, parent: &Path) {
     for database in &mut catalog.databases {
         database.path = absolute_string(parent, Path::new(&database.path));
-        if let Some(path) = &database.proof_dir {
-            database.proof_dir = Some(PathBuf::from(absolute_string(parent, path)));
-        }
         if let Some(path) = &database.proof_v2_dir {
             database.proof_v2_dir = Some(PathBuf::from(absolute_string(parent, path)));
         }

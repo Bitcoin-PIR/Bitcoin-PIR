@@ -148,24 +148,6 @@ async fn main() {
                 chunk_params: CHUNK_PARAMS,
             };
             let mut db = load_runtime_database_v1(&db_path, descriptor);
-            if let Some(proof_dir) = db_cfg.proof_dir.as_ref() {
-                db.db_proof = Some(
-                    load_database_proof_bundle(i as u8, proof_dir).unwrap_or_else(|e| {
-                        panic!(
-                            "[config] failed to load proof_dir for db {} from {}: {}",
-                            db_cfg.name,
-                            proof_dir.display(),
-                            e
-                        )
-                    }),
-                );
-                println!(
-                    "[config] DB proof loaded for db_id={} name={} from {}",
-                    i,
-                    db_cfg.name,
-                    proof_dir.display()
-                );
-            }
             if let Some(proof_dir) = db_cfg.proof_v2_dir.as_ref() {
                 db.db_proof_v2 = Some(
                     load_database_proof_bundle(i as u8, proof_dir).unwrap_or_else(|e| {

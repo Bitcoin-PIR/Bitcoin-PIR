@@ -91,7 +91,6 @@ fn test_mapped_subtable(
     pir_runtime_core::table::MappedSubTable {
         mmap: Arc::new(mmap),
         params,
-        schema_version: 2,
         bins_per_table: 0,
         table_byte_size: 0,
         data_offset: 0,
@@ -223,7 +222,6 @@ fn generator_owns_mmaps_and_drop_joins_before_releasing_them() {
         bucket_merkle_root: None,
         manifest_root: None,
         manifest: None,
-        db_proof: None,
         db_proof_v2: None,
     };
     let index_owner = Arc::clone(&db.index.mmap);

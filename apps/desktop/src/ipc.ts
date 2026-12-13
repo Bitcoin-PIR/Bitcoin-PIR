@@ -4,7 +4,6 @@ export interface DatabaseConfig {
   name: string;
   type: string;
   path: string;
-  proof_dir: string | null;
   proof_v2_dir: string | null;
   base_height: number;
   height: number;

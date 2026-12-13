@@ -8,7 +8,7 @@ fn db_v3_layout_sizes() {
     assert_eq!(ONION_INDEX_RECORD_V3_SIZE, 39);
     assert_eq!(INDEX_SLOT_V3_SIZE, 13);
     assert_eq!(ONION_INDEX_SLOT_V3_SIZE, 15);
-    assert_eq!(INDEX_PARAMS_V3.bin_size(), 52);
+    assert_eq!(INDEX_PARAMS.bin_size(), 52);
 }
 
 /// The padding the privacy argument rests on (CLAUDE.md "Privacy

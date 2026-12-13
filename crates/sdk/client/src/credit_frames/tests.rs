@@ -135,13 +135,11 @@ fn harmony_and_oram_frames() {
             1
         ))
     );
+    // A lookup of one 20-byte key under 0x60 is not a request.
     let mut oram = vec![1u8];
     oram.extend_from_slice(&1u16.to_le_bytes());
     oram.extend_from_slice(&[0u8; 20]);
-    assert_eq!(
-        classify_frame(&frame(REQ_ORAM_LOOKUP, &oram)),
-        Some((MeteredOp::OramLookup, 1))
-    );
+    assert_eq!(classify_frame(&frame(0x60, &oram)), None);
     let mut oram_v3 = vec![2u8];
     oram_v3.extend_from_slice(&2u16.to_le_bytes());
     oram_v3.extend_from_slice(&[0u8; 64]);
@@ -172,21 +170,17 @@ fn onion_frames_and_unmetered_variants() {
         classify_frame(&frame(REQ_ONIONPIR_CHUNK_QUERY, &query)),
         Some((MeteredOp::OnionChunkQuery, 0))
     );
-    assert_eq!(
-        classify_frame(&frame(REQ_ONIONPIR_MERKLE_DATA_SIBLING, &query)),
-        Some((
-            MeteredOp::OnionSiblingQuery {
-                table: TableKind::Chunk
-            },
-            0
-        ))
-    );
+    // 0x53 and 0x55 with the body of an OnionPIR query are not requests.
+    for removed in [0x53u8, 0x55] {
+        assert_eq!(classify_frame(&frame(removed, &query)), None);
+    }
     assert_eq!(
         classify_frame(&frame(REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, &[])),
         Some((MeteredOp::OnionTreeTops, 0))
     );
     for unmetered in [
-        0x00u8, 0x01, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x12, 0x16, 0x40, 0x70, 0x80,
+        0x00u8, 0x01, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x12, 0x16, 0x40, 0x53, 0x55,
+        0x60, 0x70, 0x80,
     ] {
         assert_eq!(
             classify_frame(&frame(unmetered, &[1, 2, 3])),
@@ -221,9 +215,6 @@ fn response_estimates_cover_the_corpora() {
     // 24,576-byte answers with 4 bytes of framing each, 8 for the frame.
     assert!(expected_response_bytes(MeteredOp::OnionIndexQuery) > 150 * 24_580 + 8);
     assert!(expected_response_bytes(MeteredOp::OnionChunkQuery) > 80 * 24_580 + 8);
-    for table in [TableKind::Index, TableKind::Chunk] {
-        assert!(expected_response_bytes(MeteredOp::OnionSiblingQuery { table }) > 80 * 24_580 + 8);
-    }
     assert!(
         expected_response_bytes(MeteredOp::DpfSiblingPass {
             table: TableKind::Chunk,
@@ -240,15 +231,12 @@ fn response_estimates_cover_the_corpora() {
 }
 
 /// The OnionPIR estimates cover full frames of the linked parameter set:
-/// 150 answers per INDEX frame, 80 per CHUNK frame, at most 80 per sibling
-/// frame, each with 4 bytes of framing.
+/// 150 answers per INDEX frame and 80 per CHUNK frame, each with 4 bytes
+/// of framing.
 #[cfg(feature = "onion")]
 #[test]
 fn onion_response_estimates_cover_the_linked_parameter_set() {
     let answer = onionpir::wire_sizes().response_bytes + 4;
     assert!(expected_response_bytes(MeteredOp::OnionIndexQuery) >= 150 * answer + 8);
     assert!(expected_response_bytes(MeteredOp::OnionChunkQuery) >= 80 * answer + 8);
-    for table in [TableKind::Index, TableKind::Chunk] {
-        assert!(expected_response_bytes(MeteredOp::OnionSiblingQuery { table }) >= 80 * answer + 8);
-    }
 }

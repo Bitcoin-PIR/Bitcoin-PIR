@@ -27,11 +27,8 @@ const REQ_HARMONY_HINTS_256: u8 = 0x49;
 const REQ_REGISTER_KEYS: u8 = 0x50;
 const REQ_ONIONPIR_INDEX_QUERY: u8 = 0x51;
 const REQ_ONIONPIR_CHUNK_QUERY: u8 = 0x52;
-const REQ_ONIONPIR_MERKLE_INDEX_SIBLING: u8 = 0x53;
 const REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP: u8 = 0x54;
-const REQ_ONIONPIR_MERKLE_DATA_SIBLING: u8 = 0x55;
 const REQ_ONIONPIR_MERKLE_DATA_TREE_TOP: u8 = 0x56;
-const REQ_ORAM_LOOKUP: u8 = 0x60;
 const REQ_ORAM_LOOKUP_V2: u8 = 0x61;
 
 /// A little-endian cursor over a request body.
@@ -214,28 +211,19 @@ pub fn classify_payload(variant: u8, body: &[u8]) -> Option<(MeteredOp, u8)> {
                 db_id,
             ))
         }
-        REQ_ORAM_LOOKUP | REQ_ORAM_LOOKUP_V2 => Some((MeteredOp::OramLookup, cursor.u8()?)),
+        REQ_ORAM_LOOKUP_V2 => Some((MeteredOp::OramLookup, cursor.u8()?)),
         REQ_REGISTER_KEYS => {
             skip_u32_items(&mut cursor, 2)?; // galois keys, gsw keys
             Some((MeteredOp::OnionRegisterKeys, cursor.trailing_db_id()?))
         }
-        REQ_ONIONPIR_INDEX_QUERY
-        | REQ_ONIONPIR_CHUNK_QUERY
-        | REQ_ONIONPIR_MERKLE_INDEX_SIBLING
-        | REQ_ONIONPIR_MERKLE_DATA_SIBLING => {
+        REQ_ONIONPIR_INDEX_QUERY | REQ_ONIONPIR_CHUNK_QUERY => {
             cursor.u16()?; // round_id
             let queries = usize::from(cursor.u8()?);
             skip_u32_items(&mut cursor, queries)?;
             let db_id = cursor.trailing_db_id()?;
             let op = match variant {
                 REQ_ONIONPIR_INDEX_QUERY => MeteredOp::OnionIndexQuery,
-                REQ_ONIONPIR_CHUNK_QUERY => MeteredOp::OnionChunkQuery,
-                REQ_ONIONPIR_MERKLE_INDEX_SIBLING => MeteredOp::OnionSiblingQuery {
-                    table: TableKind::Index,
-                },
-                _ => MeteredOp::OnionSiblingQuery {
-                    table: TableKind::Chunk,
-                },
+                _ => MeteredOp::OnionChunkQuery,
             };
             Some((op, db_id))
         }
@@ -252,8 +240,8 @@ pub fn classify_payload(variant: u8, body: &[u8]) -> Option<(MeteredOp, u8)> {
 /// (docs/CREDITS.md "Measurements") with headroom; a connection replaces
 /// them with what it observed once a response of the same kind arrived.
 /// The OnionPIR query estimates are exact sizes rounded up: every answer is
-/// 24,576 bytes plus 4 of framing, 150 per INDEX frame, 80 per CHUNK frame
-/// and 75 or 80 per sibling frame.
+/// 24,576 bytes plus 4 of framing, 150 per INDEX frame and 80 per CHUNK
+/// frame.
 pub fn expected_response_bytes(op: MeteredOp) -> u64 {
     const KB: u64 = 1024;
     const MB: u64 = 1024 * 1024;
@@ -265,7 +253,6 @@ pub fn expected_response_bytes(op: MeteredOp) -> u64 {
         MeteredOp::OnionRegisterKeys => KB,
         MeteredOp::OnionIndexQuery => 4 * MB,
         MeteredOp::OnionChunkQuery => 2 * MB,
-        MeteredOp::OnionSiblingQuery { .. } => 2 * MB,
         MeteredOp::OnionTreeTops => 2 * MB,
         MeteredOp::HarmonyPoolEntry => 20 * MB,
         MeteredOp::HarmonyContinuation => 16 * MB,
@@ -299,13 +286,12 @@ pub(crate) fn op_family(op: MeteredOp) -> u32 {
         MeteredOp::OnionRegisterKeys => 0x50,
         MeteredOp::OnionIndexQuery => 0x51,
         MeteredOp::OnionChunkQuery => 0x52,
-        MeteredOp::OnionSiblingQuery { table } => 0x5300 + table_code(table),
         MeteredOp::OnionTreeTops => 0x54,
         MeteredOp::HarmonyPoolEntry => 0x44,
         MeteredOp::HarmonyContinuation => 0x46,
         MeteredOp::HarmonyHintSet { level } => 0x4100 + u32::from(level),
         MeteredOp::HarmonyQuery { level, .. } => 0x4200 + u32::from(level),
-        MeteredOp::OramLookup => 0x60,
+        MeteredOp::OramLookup => 0x61,
     }
 }
 

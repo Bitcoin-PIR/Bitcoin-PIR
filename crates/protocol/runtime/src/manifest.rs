@@ -32,8 +32,8 @@
 //!   that bound root.
 //! - The version must match `SUPPORTED_VERSION`.
 //!
-//! Back-compat: an absent `MANIFEST.toml` is `Ok(None)` so existing DBs
-//! keep loading without modification while operators retro-fit manifests.
+//! An absent `MANIFEST.toml` is `Ok(None)`: a database directory without
+//! one loads, unattested.
 
 use pir_core::merkle::{sha256, Hash256, HASH_SIZE};
 use serde::Deserialize;
@@ -71,12 +71,18 @@ pub struct ManifestMeta {
     pub generated_at: Option<String>,
 }
 
+/// `version` of a `[direct_oram]` section: the Direct ORAM source of a DB V3
+/// database, with 32-byte script keys.
+pub const DIRECT_ORAM_VERSION: u32 = 2;
+
 /// Typed `[direct_oram]` section committed by the attested builder.
 #[derive(Debug, Clone, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DirectOramManifestV1 {
     pub version: u32,
-    #[serde(default = "default_direct_oram_script_hash_len")]
+    /// Bytes of a script key. A section without it is not a DB V3 section;
+    /// [`DirectOramManifestV1::validate`] refuses it.
+    #[serde(default)]
     pub script_hash_len: u32,
     pub index_sha256: String,
     pub index_bytes: u64,
@@ -106,28 +112,22 @@ pub struct ValidatedDirectOramManifestV1 {
     pub index_seed: u64,
 }
 
-fn default_direct_oram_script_hash_len() -> u32 {
-    20
-}
-
 impl DirectOramManifestV1 {
     pub fn validate(&self) -> Result<ValidatedDirectOramManifestV1, ManifestError> {
-        let record_size = match self.script_hash_len {
-            20 => 25,
-            32 => 37,
-            other => {
-                return Err(ManifestError::InvalidDirectOram(format!(
-                    "unsupported script_hash_len {other}"
-                )));
-            }
-        };
-        let expected_version = if self.script_hash_len == 32 { 2 } else { 1 };
-        if self.version != expected_version {
+        if self.version != DIRECT_ORAM_VERSION {
             return Err(ManifestError::InvalidDirectOram(format!(
-                "unsupported direct_oram version {}",
+                "unsupported direct_oram version {}: only version {DIRECT_ORAM_VERSION} (DB V3) is served",
                 self.version
             )));
         }
+        if self.script_hash_len != pir_core::params::SCRIPT_HASH_V3_SIZE as u32 {
+            return Err(ManifestError::InvalidDirectOram(format!(
+                "unsupported script_hash_len {}: a DB V3 script key is {} bytes",
+                self.script_hash_len,
+                pir_core::params::SCRIPT_HASH_V3_SIZE
+            )));
+        }
+        let record_size = pir_core::params::INDEX_RECORD_V3_SIZE as u64;
         let index_sha256 = decode_direct_hash("direct_oram.index_sha256", &self.index_sha256)?;
         let chunk_sha256 = decode_direct_hash("direct_oram.chunk_sha256", &self.chunk_sha256)?;
         if index_sha256 == [0; 32] || chunk_sha256 == [0; 32] {
@@ -272,7 +272,7 @@ impl DbManifest {
     /// - `Ok(Some((manifest, root)))` if `MANIFEST.toml` is present and
     ///   verifies. `root` is `SHA-256(MANIFEST.toml bytes-on-disk)` and
     ///   identifies the DB content for attestation.
-    /// - `Ok(None)` if `MANIFEST.toml` is absent (back-compat).
+    /// - `Ok(None)` if `MANIFEST.toml` is absent.
     /// - `Err(_)` if `MANIFEST.toml` is present but verification fails.
     pub fn load_and_verify(
         base_dir: &Path,

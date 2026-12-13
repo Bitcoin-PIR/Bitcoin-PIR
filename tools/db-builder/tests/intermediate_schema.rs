@@ -96,7 +96,7 @@ fn a_stage_needs_inputs_marked_db_v3() {
 #[test]
 fn the_index_cuckoo_stage_checks_the_marker_and_writes_its_schema() {
     use pir_core::cuckoo::{read_cuckoo_header_with_anchor, verify_anchor_seeds};
-    use pir_core::params::{INDEX_PARAMS, INDEX_PARAMS_V3};
+    use pir_core::params::INDEX_PARAMS;
     use pir_core::seeds::{domain, ChainAnchor};
     use std::process::Command;
 
@@ -147,7 +147,7 @@ fn the_index_cuckoo_stage_checks_the_marker_and_writes_its_schema() {
     std::fs::write(&index_v2, records(20)).unwrap();
     refused(stage(&index_v2, &[]), "not marked DB V3");
 
-    let (key_len, params) = (32, INDEX_PARAMS_V3);
+    let (key_len, params) = (32, INDEX_PARAMS);
     let index = dir.path().join("index_v3.bin");
     std::fs::write(&index, records(key_len)).unwrap();
     refused(stage(&index, &[]), "not marked DB V3");
@@ -175,7 +175,8 @@ fn the_index_cuckoo_stage_checks_the_marker_and_writes_its_schema() {
     );
     let table = std::fs::read(&table_path).unwrap();
     let header = read_cuckoo_header_with_anchor(&table, &INDEX_PARAMS).unwrap();
-    assert_eq!(header.schema_version, 3);
+    // Byte 4 of the magic holds the marker: 3 for a DB V3 snapshot.
+    assert_eq!(table[4], 3);
     verify_anchor_seeds(
         &header,
         domain::INDEX_CUCKOO_MASTER,

@@ -190,9 +190,6 @@ impl Front {
                     dpf_n_index: params::compute_dpf_n(db.index.bins_per_table),
                     dpf_n_chunk: params::compute_dpf_n(db.chunk.bins_per_table),
                     has_bucket_merkle: db.has_bucket_merkle(),
-                    schema_version: db.index.schema_version,
-                    script_hash_len: if db.index.schema_version == 3 { 32 } else { 20 },
-                    tag_size: 8,
                     index_master_seed: db.index.master_seed,
                     chunk_master_seed: db.chunk.master_seed,
                     anchor: db.index.anchor,
@@ -561,9 +558,7 @@ where
         REQ_PING
             | REQ_GET_INFO
             | 0x03
-            | REQ_GET_DB_CATALOG
             | REQ_GET_DB_CATALOG_V2
-            | REQ_GET_DB_PROOF
             | REQ_GET_DB_PROOF_V2
             | REQ_CREDIT_PRESENT
             | REQ_API_KEY
@@ -596,33 +591,8 @@ where
         0x03 /* REQ_GET_INFO_JSON */ => {
             let _ = send_resp(sink, channel_session.as_mut(), encode_info_json_response(&server.info_json(), 0x03)).await;
         }
-        REQ_GET_DB_CATALOG => {
-            let _ = send_resp(sink, channel_session.as_mut(), Response::DbCatalog(front.build_catalog()).encode()).await;
-        }
         REQ_GET_DB_CATALOG_V2 => {
             let _ = send_resp(sink, channel_session.as_mut(), Response::DbCatalogV2(front.build_catalog()).encode()).await;
-        }
-        REQ_GET_DB_PROOF => {
-            if body.len() != 1 {
-                let resp = Response::Error(
-                    "malformed REQ_GET_DB_PROOF: expected one db_id byte".into(),
-                );
-                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-                return None;
-            }
-            let db_id = body[0];
-            let resp = match front
-                .state
-                .get_db(db_id)
-                .and_then(|db| db.db_proof.as_ref())
-            {
-                Some(bundle) => Response::DbProof(bundle.clone()),
-                None => Response::Error(format!(
-                    "db proof not configured for db_id {}",
-                    db_id
-                )),
-            };
-            let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
         }
         REQ_GET_DB_PROOF_V2 => {
             if body.len() != 1 {

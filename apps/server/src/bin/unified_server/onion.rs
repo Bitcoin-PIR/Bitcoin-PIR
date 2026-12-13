@@ -32,19 +32,10 @@ pub(crate) fn validate_onion_batch_query_count(
     actual: usize,
     k_index: usize,
     k_chunk: usize,
-    k_index_sib: usize,
-    k_data_sib: usize,
 ) -> Result<&'static str, String> {
     let (name, expected) = match level {
         0 => ("index", 2 * k_index),
         1 => ("chunk", k_chunk),
-        10 if k_index_sib > 0 => ("index-sibling", k_index_sib),
-        11 if k_data_sib > 0 => ("data-sibling", k_data_sib),
-        10 | 11 => {
-            return Err(format!(
-                "Merkle sibling tables not available for level {level}"
-            ))
-        }
         _ => return Err(format!("unknown OnionPIR level {level}")),
     };
     if actual != expected {
@@ -82,46 +73,31 @@ pub(crate) const ONION_INDEX_META_MAGIC: u64 = 0xBA7C_0010_0000_0002;
 pub(crate) const ONION_INDEX_ALL_MAGIC: u64 = 0xBA7C_0010_0000_0003;
 pub(crate) const ONION_INDEX_ALL_HEADER_BYTES: usize = 32;
 
-/// XOR markers re-used from pir-core::cuckoo so v1 (legacy, no anchor)
-/// vs v2 (snapshot/delta anchor appended) are discriminated by the
-/// same bit pattern across all BitcoinPIR file formats.
-pub(crate) const ONION_MAGIC_SNAPSHOT_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_SNAPSHOT_XOR;
-pub(crate) const ONION_MAGIC_DELTA_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_DELTA_XOR;
+/// XOR markers of a DB V3 header, the same as in the cuckoo file headers:
+/// a snapshot file carries a 36-byte chain anchor, a delta file a 72-byte one.
 pub(crate) const ONION_MAGIC_V3_SNAPSHOT_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_V3_SNAPSHOT_XOR;
 pub(crate) const ONION_MAGIC_V3_DELTA_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_V3_DELTA_XOR;
 
-/// Recognise legacy + v2 magics for an onion file header. Returns the
-/// matched legacy magic (for downstream offset parsing) on success.
-/// `Err` if the magic is unrecognised.
-pub(crate) fn check_onion_magic(magic: u64, legacy: u64, file_label: &str) -> u64 {
-    let snap = legacy ^ ONION_MAGIC_SNAPSHOT_XOR;
-    let delta = legacy ^ ONION_MAGIC_DELTA_XOR;
-    let v3_snap = legacy ^ ONION_MAGIC_V3_SNAPSHOT_XOR;
-    let v3_delta = legacy ^ ONION_MAGIC_V3_DELTA_XOR;
-    if magic == legacy || magic == snap || magic == delta || magic == v3_snap || magic == v3_delta {
-        legacy
+/// Bytes of the chain anchor an onion file with this magic carries, for the
+/// file's base magic `base`. Panics, naming the database, on a magic that
+/// is not a DB V3 one: tables of another schema are not served.
+pub(crate) fn onion_anchor_len(magic: u64, base: u64, db_label: &str, file_label: &str) -> usize {
+    if magic == base ^ ONION_MAGIC_V3_SNAPSHOT_XOR {
+        pir_core::seeds::CHAIN_ANCHOR_BYTES
+    } else if magic == base ^ ONION_MAGIC_V3_DELTA_XOR {
+        pir_core::seeds::DELTA_ANCHOR_BYTES
     } else {
         panic!(
-            "Bad {} magic: unsupported legacy/V2/V3 marker; got 0x{:016x} (base 0x{:016x})",
-            file_label, magic, legacy
+            "[OnionPIR:{}] Bad {} magic: not a DB V3 table; got 0x{:016x} (base 0x{:016x})",
+            db_label, file_label, magic, base
         );
-    }
-}
-
-/// DB schema recorded in an onion header magic: 3 for the V3 markers,
-/// otherwise 2 (legacy and V2 headers).
-pub(crate) fn onion_schema_version(magic: u64, legacy: u64) -> u8 {
-    if magic == legacy ^ ONION_MAGIC_V3_SNAPSHOT_XOR || magic == legacy ^ ONION_MAGIC_V3_DELTA_XOR {
-        3
-    } else {
-        2
     }
 }
 
 /// Refuse to serve OnionPIR tables that do not belong to the database's DPF
 /// tables. Clients place Onion queries with the catalog seeds, which come
-/// from the DPF headers: tables of another schema, or chain-anchored tables
-/// with other seeds, would be probed at the wrong bins.
+/// from the DPF headers: tables with other seeds would be probed at the
+/// wrong bins.
 pub(crate) fn assert_onion_matches_db(
     db_label: &str,
     index: &MappedSubTable,
@@ -130,98 +106,44 @@ pub(crate) fn assert_onion_matches_db(
     im: &OnionIndexMeta,
 ) {
     assert!(
-        ch.schema_version == index.schema_version && im.schema_version == index.schema_version,
-        "[OnionPIR:{db_label}] tables are from another DB schema: \
-         INDEX V{}, Onion INDEX V{}, Onion CHUNK V{}",
-        index.schema_version,
-        im.schema_version,
-        ch.schema_version,
-    );
-    assert!(
-        !im.anchored || (im.master_seed == index.master_seed && im.tag_seed == index.tag_seed),
+        im.master_seed == index.master_seed && im.tag_seed == index.tag_seed,
         "[OnionPIR:{db_label}] Onion INDEX seeds differ from the database's INDEX seeds",
     );
     assert!(
-        !ch.anchored || ch.master_seed == chunk.master_seed,
+        ch.master_seed == chunk.master_seed,
         "[OnionPIR:{db_label}] Onion CHUNK seed differs from the database's CHUNK seed",
     );
-}
-
-/// Parse the chain anchor appended after an onion file's `header_size`-byte
-/// legacy header, when the magic indicates a v2 (snapshot/delta) layout.
-/// `None` for a legacy (pre-anchor) file.
-pub(crate) fn parse_onion_anchor(
-    data: &[u8],
-    legacy_magic: u64,
-    header_size: usize,
-) -> Option<pir_core::cuckoo::HeaderAnchor> {
-    use pir_core::seeds::{ChainAnchor, DeltaAnchor, CHAIN_ANCHOR_BYTES, DELTA_ANCHOR_BYTES};
-    let magic = u64::from_le_bytes(data[0..8].try_into().unwrap());
-    if magic == legacy_magic ^ ONION_MAGIC_SNAPSHOT_XOR
-        || magic == legacy_magic ^ ONION_MAGIC_V3_SNAPSHOT_XOR
-    {
-        let end = header_size + CHAIN_ANCHOR_BYTES;
-        ChainAnchor::from_bytes(data.get(header_size..end)?)
-            .ok()
-            .map(pir_core::cuckoo::HeaderAnchor::Snapshot)
-    } else if magic == legacy_magic ^ ONION_MAGIC_DELTA_XOR
-        || magic == legacy_magic ^ ONION_MAGIC_V3_DELTA_XOR
-    {
-        let end = header_size + DELTA_ANCHOR_BYTES;
-        DeltaAnchor::from_bytes(data.get(header_size..end)?)
-            .ok()
-            .map(pir_core::cuckoo::HeaderAnchor::Delta)
-    } else {
-        None
-    }
 }
 
 pub(crate) struct OnionChunkHeader {
     pub(crate) k_chunk: usize,
     pub(crate) bins_per_table: usize,
     pub(crate) num_packed_entries: usize,
-    /// CHUNK cuckoo master seed (chain-derived for v2 DBs). Layout:
+    /// CHUNK cuckoo master seed, derived from the chain anchor. Layout:
     /// magic(8) k_chunk(4) cuckoo_hashes(4) bins(4) master_seed(8) ...
     pub(crate) master_seed: u64,
-    /// Byte offset where the per-group bin→entry-id tables begin. For a
-    /// v2 (chain-anchored) file the anchor is written BETWEEN the 36-byte
-    /// header and the tables (same convention as the DPF cuckoo files),
-    /// so the tables shift by the anchor length. The table reader MUST use
-    /// this — a hardcoded 36 reads the anchor bytes as entry-ids, which
-    /// then index out-of-bounds into the NTT store and segfault the query.
+    /// Byte offset where the per-group bin→entry-id tables begin. The
+    /// chain anchor is written BETWEEN the 36-byte header and the tables
+    /// (same convention as the DPF cuckoo files), so the tables shift by
+    /// the anchor length. The table reader MUST use this — a hardcoded 36
+    /// reads the anchor bytes as entry-ids, which then index out-of-bounds
+    /// into the NTT store and segfault the query.
     pub(crate) data_offset: usize,
-    /// DB schema of the header magic, and whether it is chain-anchored.
-    pub(crate) schema_version: u8,
-    pub(crate) anchored: bool,
 }
 
-/// Legacy onion chunk-cuckoo header size (before any v2 anchor).
+/// Onion chunk-cuckoo header size, before the chain anchor.
 pub(crate) const ONION_CHUNK_HEADER_BYTES: usize = 36;
 
-pub(crate) fn read_onion_chunk_header(data: &[u8]) -> OnionChunkHeader {
+pub(crate) fn read_onion_chunk_header(data: &[u8], db_label: &str) -> OnionChunkHeader {
     let magic = u64::from_le_bytes(data[0..8].try_into().unwrap());
-    let _ = check_onion_magic(magic, ONION_CHUNK_MAGIC, "onion chunk cuckoo");
-    // The v2 anchor (if any) sits between the legacy header and the
-    // per-group tables — so the table data offset must skip it too.
-    let anchor_len = if magic == ONION_CHUNK_MAGIC ^ ONION_MAGIC_SNAPSHOT_XOR
-        || magic == ONION_CHUNK_MAGIC ^ ONION_MAGIC_V3_SNAPSHOT_XOR
-    {
-        pir_core::seeds::CHAIN_ANCHOR_BYTES
-    } else if magic == ONION_CHUNK_MAGIC ^ ONION_MAGIC_DELTA_XOR
-        || magic == ONION_CHUNK_MAGIC ^ ONION_MAGIC_V3_DELTA_XOR
-    {
-        pir_core::seeds::DELTA_ANCHOR_BYTES
-    } else {
-        0
-    };
+    // The anchor sits between the header and the per-group tables.
+    let anchor_len = onion_anchor_len(magic, ONION_CHUNK_MAGIC, db_label, "onion chunk cuckoo");
     OnionChunkHeader {
         k_chunk: u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize,
         bins_per_table: u32::from_le_bytes(data[16..20].try_into().unwrap()) as usize,
         master_seed: u64::from_le_bytes(data[20..28].try_into().unwrap()),
         num_packed_entries: u32::from_le_bytes(data[28..32].try_into().unwrap()) as usize,
         data_offset: ONION_CHUNK_HEADER_BYTES + anchor_len,
-        schema_version: onion_schema_version(magic, ONION_CHUNK_MAGIC),
-        anchored: magic != ONION_CHUNK_MAGIC,
     }
 }
 
@@ -231,20 +153,16 @@ pub(crate) struct OnionIndexMeta {
     pub(crate) slots_per_bin: usize,
     pub(crate) tag_seed: u64,
     pub(crate) slot_size: usize,
-    /// INDEX cuckoo master seed (chain-derived for v2 DBs). Layout:
+    /// INDEX cuckoo master seed, derived from the chain anchor. Layout:
     /// magic(8) k(4) cuckoo_hashes(4) slots_per_bin(4) bins(4) master_seed(8) tag_seed(8) slot_size(4)
     pub(crate) master_seed: u64,
-    /// DB schema of the header magic, and whether it is chain-anchored.
-    pub(crate) schema_version: u8,
-    pub(crate) anchored: bool,
 }
 
-pub(crate) fn read_onion_index_meta(data: &[u8]) -> OnionIndexMeta {
+pub(crate) fn read_onion_index_meta(data: &[u8], db_label: &str) -> OnionIndexMeta {
     let magic = u64::from_le_bytes(data[0..8].try_into().unwrap());
-    let _ = check_onion_magic(magic, ONION_INDEX_META_MAGIC, "onion index meta");
+    let _ = onion_anchor_len(magic, ONION_INDEX_META_MAGIC, db_label, "onion index meta");
     let slot_size = u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize;
-    let schema_version = onion_schema_version(magic, ONION_INDEX_META_MAGIC);
-    // Both schemas: 8-byte tag, entry id, byte offset, entry count.
+    // 8-byte tag, entry id, byte offset, entry count.
     assert_eq!(slot_size, 15, "unexpected Onion INDEX slot size");
     OnionIndexMeta {
         k: u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize,
@@ -253,29 +171,24 @@ pub(crate) fn read_onion_index_meta(data: &[u8]) -> OnionIndexMeta {
         master_seed: u64::from_le_bytes(data[24..32].try_into().unwrap()),
         tag_seed: u64::from_le_bytes(data[32..40].try_into().unwrap()),
         slot_size,
-        schema_version,
-        anchored: magic != ONION_INDEX_META_MAGIC,
     }
 }
 
+/// The OnionPIR Merkle trees of a database: binary trees, 75 for INDEX and
+/// one for CHUNK, whose bottom levels of siblings are stored in every bin.
 pub(crate) struct OnionPirMerkleInfo {
     pub(crate) arity: usize,
-    /// Sibling levels stored in every bin: 8 for a DB V3 database, which has
-    /// binary trees (75 INDEX, 1 CHUNK) and no sibling tables; 0 for DB V2.
+    /// Sibling levels stored in every bin.
     pub(crate) in_bin_levels: usize,
-    /// SHA256 of the concatenated 155 per-group roots — the §2f trust anchor.
+    /// SHA256 of the concatenated per-tree roots — the §2f trust anchor.
     pub(crate) super_root_hex: String,
-    /// `merkle_onion_tree_tops.bin` verbatim (75 INDEX + 80 DATA per-group
-    /// tree-tops); served whole on either INDEX/DATA TREE_TOP request.
+    /// `merkle_onion_tree_tops.bin` verbatim; served whole on either
+    /// INDEX/DATA TREE_TOP request.
     pub(crate) tree_tops: Vec<u8>,
-    /// Number of INDEX per-group sibling trees (= INDEX PBC group count).
+    /// Number of INDEX trees (= INDEX PBC group count).
     pub(crate) index_k: usize,
-    /// Plaintexts in each INDEX per-group sibling DB.
-    pub(crate) index_num_pt: usize,
-    /// Number of DATA per-group sibling trees (= CHUNK PBC group count).
+    /// Number of DATA trees.
     pub(crate) data_k: usize,
-    /// Plaintexts in each DATA per-group sibling DB.
-    pub(crate) data_num_pt: usize,
 }
 
 #[derive(Clone)]
@@ -289,9 +202,9 @@ pub(crate) struct OnionPirInfo {
     pub(crate) index_slots_per_bin: u16,
     pub(crate) index_slot_size: u8,
     pub(crate) chunk_slot_size: u32,
-    /// INDEX/CHUNK cuckoo master seeds (chain-derived for v2 DBs),
+    /// INDEX/CHUNK cuckoo master seeds, derived from the chain anchor and
     /// delivered to the standalone OnionPIR TS client so it computes
-    /// placements with the server's seed instead of a hardcoded const.
+    /// placements with the server's seed.
     pub(crate) index_master_seed: u64,
     pub(crate) chunk_master_seed: u64,
     /// Bytes of NTT-form INDEX data (`onion_index_all.bin`) and of the
@@ -299,19 +212,14 @@ pub(crate) struct OnionPirInfo {
     /// hence what its gas is proportional to (docs/CREDITS.md).
     pub(crate) index_ntt_bytes: u64,
     pub(crate) chunk_ntt_bytes: u64,
-    /// A per-group Merkle sibling table is loaded, so the worker answers
-    /// sibling queries. A DB V3 database ships none.
-    pub(crate) sibling_tables: bool,
 }
 
 impl OnionPirInfo {
-    /// What an INDEX / CHUNK query streams through and whether sibling
-    /// queries are served, for the gas table.
+    /// What an INDEX / CHUNK query streams through, for the gas table.
     pub(crate) fn geometry(&self) -> pir_credit::gas::OnionGeometry {
         pir_credit::gas::OnionGeometry {
             index_ntt_bytes: self.index_ntt_bytes,
             chunk_ntt_bytes: self.chunk_ntt_bytes,
-            sibling_tables: self.sibling_tables,
         }
     }
 }
@@ -341,70 +249,6 @@ pub(crate) fn setup_onionpir_workers(
     let mut onionpir_infos: Vec<Option<OnionPirInfo>> = (0..num_total_dbs).map(|_| None).collect();
     let mut onionpir_merkle_per_db: Vec<Option<OnionPirMerkleInfo>> =
         (0..num_total_dbs).map(|_| None).collect();
-
-    // Per-group OnionPIR Merkle (Phase 3): one consolidated sibling file
-    // per kind, loaded per-DB alongside the OnionPIR worker setup.
-    struct OnionSibFile {
-        /// Number of per-group sibling DBs (= PBC group count).
-        k: usize,
-        /// Plaintexts per per-group sibling DB.
-        num_pt: usize,
-        /// Byte length of one per-group `save_db` blob.
-        blob_len: usize,
-        /// `merkle_onion_sib_{index,data}.bin` mmap: `[24B header][K blobs]`.
-        mmap: Mmap,
-    }
-
-    /// Load one consolidated per-group sibling file (Phase 3). Returns
-    /// `None` if the file is absent (DB has no per-group OnionPIR Merkle).
-    fn load_onion_sib_file(
-        data_dir: &std::path::Path,
-        db_label: &str,
-        tree_kind: &str,
-    ) -> Option<OnionSibFile> {
-        let path = data_dir.join(format!("merkle_onion_sib_{}.bin", tree_kind));
-        if !path.exists() {
-            return None;
-        }
-        let file = std::fs::File::open(&path).expect("open onion sibling file");
-        let mmap = unsafe { Mmap::map(&file) }.expect("mmap onion sibling file");
-        assert!(
-            mmap.len() >= 24,
-            "{}: too small ({} B) for the 24-byte header",
-            path.display(),
-            mmap.len(),
-        );
-        // Header: [8B magic][4B K][4B arity][4B num_pt][4B blob_len].
-        let k = u32::from_le_bytes(mmap[8..12].try_into().unwrap()) as usize;
-        let num_pt = u32::from_le_bytes(mmap[16..20].try_into().unwrap()) as usize;
-        let blob_len = u32::from_le_bytes(mmap[20..24].try_into().unwrap()) as usize;
-        let expected = 24 + k * blob_len;
-        assert_eq!(
-            mmap.len(),
-            expected,
-            "{}: size mismatch (header K={} blob_len={} → {} B, file is {} B)",
-            path.display(),
-            k,
-            blob_len,
-            expected,
-            mmap.len(),
-        );
-        println!(
-            "  [{}] onion sibling '{}': K={}, num_pt={}, blob={:.2} MB, total={:.2} MB",
-            db_label,
-            tree_kind,
-            k,
-            num_pt,
-            blob_len as f64 / 1e6,
-            mmap.len() as f64 / 1e6,
-        );
-        Some(OnionSibFile {
-            k,
-            num_pt,
-            blob_len,
-            mmap,
-        })
-    }
 
     if args.role == ServerRole::Primary {
         // Every parameter the derived tables depend on. Also the first use of
@@ -439,20 +283,19 @@ pub(crate) fn setup_onionpir_workers(
             // and to this build: serving stale tables would fail every
             // client's Merkle check.
             let t_check = Instant::now();
-            let derived = match pir_runtime_core::onion_derived::OnionDerived::load_and_check(
+            if let Err(e) = pir_runtime_core::onion_derived::OnionDerived::load_and_check(
                 db_dir,
                 derived_dir,
                 &params_id,
                 !args.onion_skip_table_hashes,
             ) {
-                Ok(derived) => derived,
-                Err(e) => panic!(
+                panic!(
                     "[OnionPIR:{db_label}] {e}\nRemove {} and run `onion_prepare {} {}`.",
                     derived_dir.display(),
                     db_dir.display(),
                     derived_dir.display()
-                ),
-            };
+                );
+            }
             println!(
                 "  Derived tables: {} ({}, {:.1?})",
                 derived_dir.display(),
@@ -467,49 +310,24 @@ pub(crate) fn setup_onionpir_workers(
             let ntt_path = derived_dir.join(ONION_NTT_FILE);
             let index_all_path = derived_dir.join(ONION_INDEX_ALL_FILE);
 
-            // The per-group Merkle sibling tables. A tree over a single bin
-            // has no sibling level and so no table (a header with zero
-            // rows); clients fetch one sibling row per proof, so such a
-            // database, a toy fixture, is not served.
-            let index_sib_file = load_onion_sib_file(derived_dir, db_label, "index");
-            let data_sib_file = load_onion_sib_file(derived_dir, db_label, "data");
-            if [&index_sib_file, &data_sib_file]
-                .iter()
-                .any(|file| file.as_ref().is_some_and(|sib| sib.num_pt == 0))
-            {
-                println!(
-                    "[OnionPIR:{}] Not available: its Merkle trees have a single bin per group, so there is no sibling table to serve",
-                    db_label
-                );
-                continue;
-            }
-
             // Read OnionPIR-specific headers
             let cuckoo_data = std::fs::read(&chunk_cuckoo_path).expect("read onion chunk cuckoo");
-            let ch = read_onion_chunk_header(&cuckoo_data);
+            let ch = read_onion_chunk_header(&cuckoo_data, db_label);
             let meta_data = std::fs::read(&index_meta_path).expect("read onion index meta");
-            let im = read_onion_index_meta(&meta_data);
+            let im = read_onion_index_meta(&meta_data, db_label);
             let db = &databases[*db_id as usize];
             assert_onion_matches_db(db_label, &db.index, &db.chunk, &ch, &im);
-            // A DB V3 database carries its Merkle siblings in the last 256
-            // bytes of every bin and has no sibling tables.
-            let schema_v3 = im.schema_version == 3;
+            // A bin carries its Merkle siblings in its last 256 bytes; the
+            // slots fill the rest.
+            let payload = pir_core::onion_merkle_v3::payload_bytes(
+                onionpir::params_info(0).entry_size as usize,
+            )
+            .expect("OnionPIR entry too small for the DB V3 Merkle path");
             assert_eq!(
-                derived.schema_v3(),
-                schema_v3,
-                "[OnionPIR:{db_label}] derived tables are of another DB schema than the database",
+                im.slots_per_bin,
+                payload / im.slot_size,
+                "[OnionPIR:{db_label}] INDEX slots do not fill the DB V3 bin payload",
             );
-            if schema_v3 {
-                let payload = pir_core::onion_merkle_v3::payload_bytes(
-                    onionpir::params_info(0).entry_size as usize,
-                )
-                .expect("OnionPIR entry too small for the DB V3 Merkle path");
-                assert_eq!(
-                    im.slots_per_bin,
-                    payload / im.slot_size,
-                    "[OnionPIR:{db_label}] INDEX slots do not fill the DB V3 bin payload",
-                );
-            }
 
             println!(
                 "  Chunk: K={}, bins={}, packed={}",
@@ -536,13 +354,11 @@ pub(crate) fn setup_onionpir_workers(
                     .map(|m| m.len())
                     .unwrap_or(0),
                 chunk_ntt_bytes: std::fs::metadata(&ntt_path).map(|m| m.len()).unwrap_or(0),
-                sibling_tables: index_sib_file.is_some() || data_sib_file.is_some(),
             });
 
-            // Parse chunk cuckoo tables. ch.data_offset accounts for the v2
-            // chain-anchor that sits between the header and the tables —
-            // hardcoding 36 here read the anchor bytes as entry-ids and
-            // segfaulted the onion query path (see OnionChunkHeader).
+            // Parse chunk cuckoo tables. ch.data_offset accounts for the
+            // chain anchor that sits between the header and the tables
+            // (see OnionChunkHeader).
             let header_size = ch.data_offset;
             let mut chunk_tables: Vec<Vec<u32>> = Vec::with_capacity(ch.k_chunk);
             for g in 0..ch.k_chunk {
@@ -590,8 +406,12 @@ pub(crate) fn setup_onionpir_workers(
                 let file_k = u64::from_le_bytes(index_all_mmap[8..16].try_into().unwrap()) as usize;
                 let file_per_group =
                     u64::from_le_bytes(index_all_mmap[16..24].try_into().unwrap()) as usize;
-                // Accept legacy + v2 (anchor trailer) magic.
-                let _ = check_onion_magic(magic, ONION_INDEX_ALL_MAGIC, "onion index-all master");
+                let anchor_len = onion_anchor_len(
+                    magic,
+                    ONION_INDEX_ALL_MAGIC,
+                    db_label,
+                    "onion index-all master",
+                );
                 assert_eq!(
                     file_k,
                     im.k,
@@ -601,20 +421,9 @@ pub(crate) fn setup_onionpir_workers(
                     im.k,
                 );
                 // The K per-group payloads occupy [HEADER .. HEADER + K*per_group);
-                // a v2 file then appends the chain anchor as a trailer.
+                // the chain anchor follows as a trailer.
                 let data_len = ONION_INDEX_ALL_HEADER_BYTES + file_k * file_per_group;
-                let all_anchor =
-                    parse_onion_anchor(&index_all_mmap, ONION_INDEX_ALL_MAGIC, data_len);
-                let expected_len = data_len
-                    + match all_anchor {
-                        None => 0,
-                        Some(pir_core::cuckoo::HeaderAnchor::Snapshot(_)) => {
-                            pir_core::seeds::CHAIN_ANCHOR_BYTES
-                        }
-                        Some(pir_core::cuckoo::HeaderAnchor::Delta(_)) => {
-                            pir_core::seeds::DELTA_ANCHOR_BYTES
-                        }
-                    };
+                let expected_len = data_len + anchor_len;
                 assert_eq!(
                     index_all_mmap.len(),
                     expected_len,
@@ -650,38 +459,19 @@ pub(crate) fn setup_onionpir_workers(
                 }
             };
 
-            // A DB V2 database has OnionPIR Merkle iff the full per-group set
-            // is on disk: both consolidated sibling files plus the tree-top
-            // blob. A DB V3 database needs the tree-top blob only.
+            // A database has OnionPIR Merkle iff its tree-top blob is on disk.
             let super_root_hex = merkle_super_root
                 .as_ref()
                 .map(|r| r.iter().map(|b| format!("{:02x}", b)).collect::<String>())
                 .unwrap_or_default();
-            if schema_v3 {
-                if let Some(tree_tops) = merkle_tree_tops {
-                    onionpir_merkle_per_db[*db_id as usize] = Some(OnionPirMerkleInfo {
-                        arity: 2,
-                        in_bin_levels: pir_core::onion_merkle_v3::IN_BIN_LEVELS,
-                        super_root_hex,
-                        tree_tops,
-                        index_k: im.k,
-                        index_num_pt: 0,
-                        data_k: 1,
-                        data_num_pt: 0,
-                    });
-                }
-            } else if let (Some(idx), Some(dat), Some(tree_tops)) =
-                (&index_sib_file, &data_sib_file, merkle_tree_tops)
-            {
+            if let Some(tree_tops) = merkle_tree_tops {
                 onionpir_merkle_per_db[*db_id as usize] = Some(OnionPirMerkleInfo {
-                    arity: onionpir::params_info(0).entry_size as usize / 32,
-                    in_bin_levels: 0,
+                    arity: 2,
+                    in_bin_levels: pir_core::onion_merkle_v3::IN_BIN_LEVELS,
                     super_root_hex,
                     tree_tops,
-                    index_k: idx.k,
-                    index_num_pt: idx.num_pt,
-                    data_k: dat.k,
-                    data_num_pt: dat.num_pt,
+                    index_k: im.k,
+                    data_k: 1,
                 });
             }
 
@@ -806,49 +596,6 @@ pub(crate) fn setup_onionpir_workers(
                     worker_label, k_index
                 );
 
-                // Set up per-group OnionPIR Merkle sibling servers — one
-                // PirServer per group, each zero-copy aliasing its
-                // 24-byte-header sub-slice of merkle_onion_sib_*.bin.
-                // Mirrors the index_servers block above.
-                let build_sib_servers = |sib: &OnionSibFile, kind: &str| -> Vec<PirServer> {
-                    let mut servers = Vec::with_capacity(sib.k);
-                    for g in 0..sib.k {
-                        let off = 24 + g * sib.blob_len;
-                        let slice = &sib.mmap[off..off + sib.blob_len];
-                        let mut server = PirServer::new(sib.num_pt as u64);
-                        // SAFETY: `sib.mmap` is owned by this worker thread
-                        // (moved into the closure) and outlives `server`.
-                        assert!(
-                            unsafe { server.load_db_from_borrowed(slice) },
-                            "[OnionPIR:{}] load_db_from_borrowed failed for {} \
-                             sibling group {} (offset {}, len {})",
-                            worker_label,
-                            kind,
-                            g,
-                            off,
-                            slice.len(),
-                        );
-                        // OnionPIRv2 port: `set_key_store` takes Option now.
-                        unsafe {
-                            server.set_key_store(Some(&key_store));
-                        }
-                        servers.push(server);
-                    }
-                    println!(
-                        "  [OnionPIR:{}] {} sibling servers ready ({} groups, num_pt={})",
-                        worker_label, kind, sib.k, sib.num_pt,
-                    );
-                    servers
-                };
-                let mut index_sib_servers: Vec<PirServer> = match &index_sib_file {
-                    Some(sib) => build_sib_servers(sib, "index"),
-                    None => Vec::new(),
-                };
-                let mut data_sib_servers: Vec<PirServer> = match &data_sib_file {
-                    Some(sib) => build_sib_servers(sib, "data"),
-                    None => Vec::new(),
-                };
-
                 // Event loop
                 while let Some(cmd) = pir_rx.blocking_recv() {
                     match cmd {
@@ -910,8 +657,6 @@ pub(crate) fn setup_onionpir_workers(
                                 queries_ref.len(),
                                 index_servers.len(),
                                 chunk_servers.len(),
-                                index_sib_servers.len(),
-                                data_sib_servers.len(),
                             ) {
                                 Ok(name) => name,
                                 Err(reason) => {
@@ -926,6 +671,8 @@ pub(crate) fn setup_onionpir_workers(
                                     continue;
                                 }
                             };
+                            // `validate_onion_batch_query_count` admits levels
+                            // 0 (INDEX) and 1 (CHUNK) only.
                             let results: Vec<Vec<u8>> = if level == 0 {
                                 index_servers
                                     .par_iter_mut()
@@ -941,7 +688,7 @@ pub(crate) fn setup_onionpir_workers(
                                         std::iter::once(r0).chain(std::iter::once(r1))
                                     })
                                     .collect()
-                            } else if level == 1 {
+                            } else {
                                 // Every CHUNK group gathers from the one shared NTT
                                 // store, so a single pass over it answers all groups:
                                 // RAM stays at the per-group results and the store is
@@ -969,21 +716,6 @@ pub(crate) fn setup_onionpir_workers(
                                     }
                                     _ => vec![Vec::new(); chunk_servers.len()],
                                 }
-                            } else {
-                                // Per-group OnionPIR Merkle siblings:
-                                // level 10 = INDEX trees, level 11 = DATA trees.
-                                let servers: &mut Vec<PirServer> = if level == 10 {
-                                    &mut index_sib_servers
-                                } else {
-                                    &mut data_sib_servers
-                                };
-                                servers
-                                    .par_iter_mut()
-                                    .enumerate()
-                                    .map(|(b, server)| {
-                                        server.answer_query(client_id, &queries_ref[b])
-                                    })
-                                    .collect()
                             };
                             // OnionPIRv2 port: report empty/nonempty result split
                             // alongside the existing wall-clock log so a future
@@ -1028,44 +760,24 @@ mod batch_validation_tests {
     #[test]
     fn batch_query_counts_reject_short_oversized_and_unknown_levels() {
         assert_eq!(
-            validate_onion_batch_query_count(0, 150, 75, 80, 75, 80),
+            validate_onion_batch_query_count(0, 150, 75, 80),
             Ok("index")
         );
-        assert_eq!(
-            validate_onion_batch_query_count(1, 80, 75, 80, 75, 80),
-            Ok("chunk")
-        );
-        assert_eq!(
-            validate_onion_batch_query_count(10, 75, 75, 80, 75, 80),
-            Ok("index-sibling")
-        );
-        assert_eq!(
-            validate_onion_batch_query_count(11, 80, 75, 80, 75, 80),
-            Ok("data-sibling")
-        );
+        assert_eq!(validate_onion_batch_query_count(1, 80, 75, 80), Ok("chunk"));
 
-        for (level, count) in [
-            (0, 0),
-            (0, 75),
-            (0, 149),
-            (0, 151),
-            (1, 0),
-            (1, 79),
-            (10, 0),
-            (11, 75),
-        ] {
+        for (level, count) in [(0, 0), (0, 75), (0, 149), (0, 151), (1, 0), (1, 79)] {
             assert!(
-                validate_onion_batch_query_count(level, count, 75, 80, 75, 80)
+                validate_onion_batch_query_count(level, count, 75, 80)
                     .unwrap_err()
                     .contains("expected"),
                 "level={level} count={count} must be rejected"
             );
         }
-        assert!(validate_onion_batch_query_count(10, 75, 75, 80, 0, 0)
-            .unwrap_err()
-            .contains("not available"));
-        assert!(validate_onion_batch_query_count(99, 1, 75, 80, 75, 80)
-            .unwrap_err()
-            .contains("unknown"));
+        // INDEX and CHUNK are the only levels.
+        for level in [2u8, 10, 11, 99] {
+            assert!(validate_onion_batch_query_count(level, 75, 75, 80)
+                .unwrap_err()
+                .contains("unknown"));
+        }
     }
 }

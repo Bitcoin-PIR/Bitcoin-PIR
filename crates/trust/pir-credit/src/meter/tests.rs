@@ -42,7 +42,7 @@ fn reports_means_per_opcode_once_per_interval_then_resets() {
 fn samples_never_carry_per_request_identity() {
     // The sample type is the whole interface: opcode, database, and
     // four numbers. No peer, connection id, or query field exists.
-    let s = sample(0x60, 22, 3, 100, 1);
+    let s = sample(0x61, 22, 3, 100, 1);
     let rendered = format!("{s:?}");
     assert!(!rendered.contains("peer"));
     assert!(!rendered.contains("client"));

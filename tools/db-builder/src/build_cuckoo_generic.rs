@@ -180,7 +180,7 @@ fn main() {
 // ─── INDEX-level cuckoo builder ─────────────────────────────────────────────
 
 fn build_index_cuckoo(index_file: &str, output_file: &str, seeds: &ResolvedAnchor) {
-    let params = INDEX_PARAMS_V3.with_master_seed(seeds.index_master);
+    let params = INDEX_PARAMS.with_master_seed(seeds.index_master);
     let params = &params;
     let tag_seed = seeds.index_tag;
     let script_hash_size = SCRIPT_HASH_V3_SIZE;

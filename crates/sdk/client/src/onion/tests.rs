@@ -150,9 +150,12 @@ fn roots_install_only_over_matching_in_bin_merkle_metadata() {
 
     // A proof whose layout has no sibling levels in the bins.
     let mut other_layout = roots.clone();
-    other_layout.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2::current(
-        1_000, 10_273, 20_547, 7_680,
-    ));
+    other_layout.onion_layout_v2 = Some(pir_db_attest::OnionQueryLayoutV2 {
+        index_slots_per_bin: 512,
+        merkle_arity: 240,
+        in_bin_merkle_levels: 0,
+        ..pir_db_attest::OnionQueryLayoutV2::v3(1_000, 10_273, 20_547, 7_680)
+    });
     let err = install(IN_BIN_SHAPE, &other_layout).unwrap_err();
     assert!(
         err.to_string().contains("Merkle geometry disagrees"),

@@ -23,8 +23,7 @@ use pir_credit::gas::{
 use pir_credit::{Calibration, GasParams, MeterSample, MeterWindow};
 use pir_runtime_core::onionpir::{
     OnionPirBatchQuery, RegisterKeysMsg, REQ_ONIONPIR_CHUNK_QUERY, REQ_ONIONPIR_INDEX_QUERY,
-    REQ_ONIONPIR_MERKLE_DATA_SIBLING, REQ_ONIONPIR_MERKLE_DATA_TREE_TOP,
-    REQ_ONIONPIR_MERKLE_INDEX_SIBLING, REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, REQ_REGISTER_KEYS,
+    REQ_ONIONPIR_MERKLE_DATA_TREE_TOP, REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, REQ_REGISTER_KEYS,
 };
 use pir_runtime_core::protocol::*;
 use pir_runtime_core::table::{MappedDatabase, MappedSubTable, ServerState};
@@ -106,7 +105,6 @@ pub fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(MeteredOp, u
         | REQ_HARMONY_HINTS_V3_HALF
         | REQ_HARMONY_HINTS_256
         | REQ_HARMONY_BATCH_QUERY
-        | REQ_ORAM_LOOKUP
         | REQ_ORAM_LOOKUP_V2 => match Request::decode(payload).ok()? {
             Request::IndexBatch(q) => Some((MeteredOp::DpfIndexRound, q.db_id)),
             Request::ChunkBatch(q) => Some((MeteredOp::DpfChunkRound, q.db_id)),
@@ -131,7 +129,6 @@ pub fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(MeteredOp, u
                 },
                 q.db_id,
             )),
-            Request::OramLookup(q) => Some((MeteredOp::OramLookup, q.db_id)),
             Request::OramLookupV3(q) => Some((MeteredOp::OramLookup, q.db_id)),
             _ => None,
         },
@@ -154,15 +151,6 @@ pub fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(MeteredOp, u
         REQ_ONIONPIR_CHUNK_QUERY => {
             let q = OnionPirBatchQuery::decode(payload.get(1..)?).ok()?;
             Some((MeteredOp::OnionChunkQuery, q.db_id))
-        }
-        REQ_ONIONPIR_MERKLE_INDEX_SIBLING | REQ_ONIONPIR_MERKLE_DATA_SIBLING => {
-            let q = OnionPirBatchQuery::decode(payload.get(1..)?).ok()?;
-            let table = if variant == REQ_ONIONPIR_MERKLE_INDEX_SIBLING {
-                TableKind::Index
-            } else {
-                TableKind::Chunk
-            };
-            Some((MeteredOp::OnionSiblingQuery { table }, q.db_id))
         }
         _ => None,
     }
@@ -355,13 +343,6 @@ impl CreditMeterV1 {
             (
                 "onion_chunk_query",
                 gas(MeteredOp::OnionChunkQuery).map(|g| g.to_string()),
-            ),
-            (
-                "onion_sibling_query",
-                gas(MeteredOp::OnionSiblingQuery {
-                    table: TableKind::Index,
-                })
-                .map(|g| g.to_string()),
             ),
             (
                 "harmony_pool_entry",

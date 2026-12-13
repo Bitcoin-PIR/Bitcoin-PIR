@@ -27,7 +27,6 @@ fn checkpoint_948454() -> DatabaseGeometry {
         onion: Some(OnionGeometry {
             index_ntt_bytes: 12_580_000_000,
             chunk_ntt_bytes: 15_510_000_000,
-            sibling_tables: true,
         }),
         oram: None,
     }
@@ -154,14 +153,14 @@ fn classifies_harmony_oram_and_onion_frames() {
         metered_op_for_frame(REQ_HARMONY_HINTS_V3_HALF, &hints_v3_half[4..]),
         Some((MeteredOp::HarmonyContinuation, 0))
     );
-    let oram = Request::OramLookup(OramLookupRequest {
+    let oram = Request::OramLookupV3(OramLookupRequestV3 {
         db_id: 1,
-        script_hashes: vec![[0u8; 20]],
+        script_hashes: vec![[0u8; 32]],
         slot_present: vec![true],
     })
     .encode();
     assert_eq!(
-        metered_op_for_frame(REQ_ORAM_LOOKUP, &oram[4..]),
+        metered_op_for_frame(REQ_ORAM_LOOKUP_V2, &oram[4..]),
         Some((MeteredOp::OramLookup, 1))
     );
     let keys = RegisterKeysMsg {
@@ -184,21 +183,22 @@ fn classifies_harmony_oram_and_onion_frames() {
         metered_op_for_frame(REQ_ONIONPIR_CHUNK_QUERY, &onion_query[4..]),
         Some((MeteredOp::OnionChunkQuery, 0))
     );
-    let sibling = OnionPirBatchQuery {
-        round_id: 0,
-        queries: vec![vec![9u8; 4]],
-        db_id: 0,
+    // The variants of removed requests are unmetered, like any byte no
+    // request has: an OnionPIR Merkle sibling query (0x53, 0x55), a Direct
+    // ORAM lookup of 20-byte keys (0x60).
+    for removed in [0x53u8, 0x55] {
+        let sibling = OnionPirBatchQuery {
+            round_id: 0,
+            queries: vec![vec![9u8; 4]],
+            db_id: 0,
+        }
+        .encode(removed);
+        assert_eq!(metered_op_for_frame(removed, &sibling[4..]), None);
     }
-    .encode(REQ_ONIONPIR_MERKLE_DATA_SIBLING);
-    assert_eq!(
-        metered_op_for_frame(REQ_ONIONPIR_MERKLE_DATA_SIBLING, &sibling[4..]),
-        Some((
-            MeteredOp::OnionSiblingQuery {
-                table: TableKind::Chunk
-            },
-            0
-        ))
-    );
+    let mut old_oram = oram[4..].to_vec();
+    old_oram[0] = 0x60;
+    assert_eq!(metered_op_for_frame(0x60, &old_oram), None);
+    assert_eq!(metered_op_for_frame(0x60, &[0x60, 1, 1, 0, 7]), None);
     assert_eq!(
         metered_op_for_frame(
             REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP,
@@ -231,7 +231,8 @@ fn startup_lines_and_info_json_list_only_served_backends() {
     assert!(lines[0].starts_with("Gas meter: unit=cpu_ms_pir1 credit_sat=10 gas_per_credit=72000"));
     assert!(lines[1].starts_with("[gas db=0] dpf_index_round="));
     assert!(lines[1].contains("onion_index_query="));
-    assert!(lines[1].contains("onion_sibling_query="));
+    assert!(lines[1].contains("onion_chunk_query="));
+    assert!(!lines[1].contains("onion_sibling_query="));
     assert!(!lines[1].contains("oram_lookup="));
     assert!(lines[2].contains("oram_lookup=512"));
     assert!(!lines[2].contains("onion_"));
@@ -239,30 +240,12 @@ fn startup_lines_and_info_json_list_only_served_backends() {
     assert!(json.starts_with(r#","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":"#));
     assert!(json.contains(r#""dpf_index_sibling_pass":["#));
     assert!(json.contains(r#""1":{"#));
+    assert!(!json.contains("onion_sibling_query"));
     assert!(json.ends_with("}}"));
     // The fragment must splice into an object: balanced braces overall.
     let opens = json.matches('{').count();
     let closes = json.matches('}').count();
     assert_eq!(opens, closes);
-}
-
-#[test]
-fn a_db_v3_onion_database_lists_no_sibling_query() {
-    let mut v3 = checkpoint_948454();
-    v3.onion.as_mut().unwrap().sibling_tables = false;
-    let mut databases = BTreeMap::new();
-    databases.insert(0, v3);
-    let m = CreditMeterV1::new(GasParams::PRODUCTION_2026_09, databases);
-    let lines = m.startup_lines();
-    assert!(lines[1].contains("onion_index_query="));
-    assert!(lines[1].contains("onion_chunk_query="));
-    assert!(!lines[1].contains("onion_sibling_query="));
-    assert!(!m.info_json_fragment().contains("onion_sibling_query"));
-    let sibling = MeteredOp::OnionSiblingQuery {
-        table: TableKind::Index,
-    };
-    assert_eq!(m.admission_gas(Some((sibling, 0))), None);
-    assert_eq!(m.frame_gas(Some((sibling, 0)), 1_000_000), 0);
 }
 
 #[test]
@@ -366,9 +349,9 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
             db_id: 0,
         })
         .encode(),
-        Request::OramLookup(OramLookupRequest {
+        Request::OramLookupV3(OramLookupRequestV3 {
             db_id: 1,
-            script_hashes: vec![[1u8; 20], [2u8; 20]],
+            script_hashes: vec![[1u8; 32], [2u8; 32]],
             slot_present: vec![true, false],
         })
         .encode(),
@@ -379,11 +362,13 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
         }
         .encode(),
     ];
+    // 0x53 and 0x55 carry the body of an OnionPIR query and are requests
+    // of neither side.
     for variant in [
         REQ_ONIONPIR_INDEX_QUERY,
         REQ_ONIONPIR_CHUNK_QUERY,
-        REQ_ONIONPIR_MERKLE_INDEX_SIBLING,
-        REQ_ONIONPIR_MERKLE_DATA_SIBLING,
+        0x53,
+        0x55,
     ] {
         frames.push(
             OnionPirBatchQuery {
@@ -408,6 +393,12 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
     frames.push(Request::GetInfo.encode());
     frames.push(Request::HarmonyGetInfo.encode());
     frames.push(Request::Announce.encode());
+    frames.push(Request::GetDbCatalogV2.encode());
+    frames.push(Request::GetDbProofV2 { db_id: 0 }.encode());
+    // The variants of the removed catalog, proof and ORAM requests.
+    frames.push(vec![1, 0, 0, 0, 0x02]);
+    frames.push(vec![2, 0, 0, 0, 0x0a, 0]);
+    frames.push(vec![5, 0, 0, 0, 0x60, 1, 1, 0, 7]);
     frames.push(
         Request::CreditPresent {
             kind: 2,
@@ -427,7 +418,7 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
             .iter()
             .filter(|frame| classify_frame(frame).is_some())
             .count(),
-        22
+        20
     );
 }
 

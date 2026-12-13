@@ -8,7 +8,7 @@ mod direct_oram_tests {
         circuit_meta_page_bytes, circuit_payload_page_bytes, CircuitOram, CircuitOramState,
         CircuitStoreAuthState, DirectChunkPackedBlockReader, DirectIndexPackedBlockReader,
         DirectLevel, DirectTableInfo, DirectTableMetadata, FilePageStore, OramParams, PageStore,
-        TieredMerklePageStore, DIRECT_CHUNK_RECORD_SIZE, DIRECT_INDEX_INPUT_RECORD_SIZE,
+        TieredMerklePageStore, DIRECT_CHUNK_RECORD_SIZE, DIRECT_INDEX_INPUT_RECORD_V3_SIZE,
     };
 
     static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -33,9 +33,9 @@ mod direct_oram_tests {
     }
 
     struct DirectLookupFixture {
-        found_sh: [u8; pir_core::params::SCRIPT_HASH_SIZE],
-        whale_sh: [u8; pir_core::params::SCRIPT_HASH_SIZE],
-        missing_sh: [u8; pir_core::params::SCRIPT_HASH_SIZE],
+        found_sh: [u8; SCRIPT_HASH_LEN],
+        whale_sh: [u8; SCRIPT_HASH_LEN],
+        missing_sh: [u8; SCRIPT_HASH_LEN],
         chunks: Vec<Vec<u8>>,
     }
 
@@ -74,9 +74,9 @@ mod direct_oram_tests {
     fn write_direct_lookup_files(db_dir: &std::path::Path) -> DirectLookupFixture {
         std::fs::create_dir_all(db_dir).unwrap();
 
-        let found_sh = [0x51u8; pir_core::params::SCRIPT_HASH_SIZE];
-        let whale_sh = [0x52u8; pir_core::params::SCRIPT_HASH_SIZE];
-        let missing_sh = [0x53u8; pir_core::params::SCRIPT_HASH_SIZE];
+        let found_sh = [0x51u8; SCRIPT_HASH_LEN];
+        let whale_sh = [0x52u8; SCRIPT_HASH_LEN];
+        let missing_sh = [0x53u8; SCRIPT_HASH_LEN];
 
         let mut index_bytes = Vec::new();
         index_bytes.extend_from_slice(&found_sh);
@@ -85,7 +85,7 @@ mod direct_oram_tests {
         index_bytes.extend_from_slice(&whale_sh);
         index_bytes.extend_from_slice(&1u32.to_le_bytes());
         index_bytes.push(0);
-        assert_eq!(index_bytes.len(), 2 * DIRECT_INDEX_INPUT_RECORD_SIZE);
+        assert_eq!(index_bytes.len(), 2 * DIRECT_INDEX_INPUT_RECORD_V3_SIZE);
 
         let chunks = vec![
             vec![0u8; DIRECT_CHUNK_RECORD_SIZE],
@@ -119,7 +119,7 @@ mod direct_oram_tests {
     ) {
         match level {
             DirectLevel::Index => {
-                let info = DirectTableInfo::from_index_file(
+                let info = DirectTableInfo::from_index_file_v3(
                     db_dir.join("utxo_chunks_index_nodust.bin"),
                     4,
                     2,
@@ -132,8 +132,9 @@ mod direct_oram_tests {
                 build_test_direct_oram_from_source(oram_dir, level, metadata, source);
             }
             DirectLevel::Chunk => {
-                let info = DirectTableInfo::from_chunks_file(db_dir.join("utxo_chunks_nodust.bin"))
-                    .unwrap();
+                let info =
+                    DirectTableInfo::from_chunks_file_v3(db_dir.join("utxo_chunks_nodust.bin"))
+                        .unwrap();
                 let source = DirectChunkPackedBlockReader::open(info, pack).unwrap();
                 let metadata = source.metadata().clone();
                 build_test_direct_oram_from_source(oram_dir, level, metadata, source);
@@ -340,11 +341,7 @@ mod direct_oram_tests {
             DirectOramTables::open(&oram_dir, 2, 8, false, None, None, 0, false, true).unwrap();
         let got = tables
             .lookup_batch(
-                &[
-                    fixture.found_sh,
-                    [0u8; pir_core::params::SCRIPT_HASH_SIZE],
-                    fixture.missing_sh,
-                ],
+                &[fixture.found_sh, [0u8; SCRIPT_HASH_LEN], fixture.missing_sh],
                 &[true, false, true],
             )
             .unwrap();
@@ -543,22 +540,14 @@ mod oram_only_tests {
     use super::*;
     use pir_core::cuckoo::HeaderAnchor;
     use pir_core::seeds::{DeltaSeeds, SnapshotSeeds};
+    use pir_db_attest::{BuildEvidence, BuildKind, EvidenceMode, OnionQueryLayoutV2};
     use std::path::Path;
 
-    /// The evidence version fixes the DB schema; a manifest whose
-    /// `[direct_oram]` key width belongs to the other schema is refused.
-    #[test]
-    fn direct_manifest_key_width_must_match_the_schema() {
-        use crate::oram::check_direct_key_width;
-        check_direct_key_width(20, 2).unwrap();
-        check_direct_key_width(32, 3).unwrap();
-        for (key_len, schema) in [(32, 2), (20, 3), (20, 4), (32, 1)] {
-            assert!(check_direct_key_width(key_len, schema).is_err());
-        }
-    }
+    /// The published proof of the production DB V3 snapshot.
+    const SNAPSHOT: &str = "mainnet-976083-7680-v3";
 
-    /// Lay a committed V2 proof out the way `load_database_proof_bundle`
-    /// reads it (the web copy flattens `server-db/MANIFEST.toml`).
+    /// Lay a committed proof out the way `load_database_proof_bundle` reads
+    /// it (the web copy flattens `server-db/MANIFEST.toml`).
     fn proof_dir(name: &str) -> tempfile::TempDir {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../web/public/proofs/oram-source")
@@ -593,29 +582,102 @@ mod oram_only_tests {
         }
     }
 
+    /// A `server-db` manifest with a `[direct_oram]` section of the given
+    /// version and script-key width.
+    fn manifest(direct_version: u32, key_len: u64) -> String {
+        format!(
+            "[manifest]\nversion = 1\n\n[direct_oram]\nversion = {direct_version}\n\
+             script_hash_len = {key_len}\n\
+             index_sha256 = \"{}\"\nindex_bytes = {}\nindex_records = 2\n\
+             chunk_sha256 = \"{}\"\nchunk_bytes = 120\nchunk_records = 3\n\
+             index_slots_per_bin = 4\nindex_hash_fns = 2\n\
+             index_load_factor_ppb = 950000000\nindex_seed = 7\n\n[files]\n",
+            "11".repeat(32),
+            2 * (key_len + 5),
+            "22".repeat(32),
+        )
+    }
+
+    /// A delta proof directory 976083 → 977000 with version 3 evidence that
+    /// binds `manifest`. `load_oram_only_database_v1` reads the evidence
+    /// and the manifest; clients verify the rest of a proof.
+    fn delta_proof_dir(manifest: &str) -> tempfile::TempDir {
+        let layout = OnionQueryLayoutV2::v3(1_000, 965, 4_792, 7_680);
+        let evidence = BuildEvidence {
+            version: pir_db_attest::EVIDENCE_VERSION_V3,
+            builder_git_commit: "abc123".into(),
+            builder_binary_sha256: [1; 32],
+            tee_platform: "sev-snp".into(),
+            tee_image_measurement: Vec::new(),
+            core_version: "Bitcoin Core v31.0.0".into(),
+            snapshot_sha256: [2; 32],
+            snapshot_bytes: 42,
+            network_magic: [0xf9, 0xbe, 0xb4, 0xd9],
+            build_kind: BuildKind::Delta,
+            from_anchor: pir_db_attest::ChainAnchor {
+                block_hash: [3; 32],
+                height: 976_083,
+            },
+            anchor: pir_db_attest::ChainAnchor {
+                block_hash: [4; 32],
+                height: 977_000,
+            },
+            utxo_muhash: [5; 32],
+            dust_threshold_sats: 576,
+            max_utxos_per_spk: 100,
+            params_hash: [6; 32],
+            index_bins_per_table: 53_282,
+            chunk_bins_per_table: 112_332,
+            onion_entry_size: 7_680,
+            bucket_super_root: [7; 32],
+            onion_super_root: [8; 32],
+            root_bundle_payload_sha256: [9; 32],
+            signed_root_bundle_sha256: None,
+            database_manifest_sha256: [10; 32],
+            all_artifacts_manifest_sha256: [11; 32],
+            server_db_manifest_sha256: pir_core::merkle::sha256(manifest.as_bytes()),
+            evidence_mode: EvidenceMode::FullBuild,
+            predecessor_evidence_sha256: None,
+            predecessor_report_sha256: None,
+            onion_layout_v2: Some(layout),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let write =
+            |name: &str, bytes: &[u8]| std::fs::write(dir.path().join(name), bytes).unwrap();
+        write("build-evidence.bin", &evidence.encode().unwrap());
+        write("root-bundle-payload.bin", b"payload");
+        write("build-evidence.sev-snp-report.bin", b"report");
+        write("database.manifest.sha256", b"database\n");
+        write("all-artifacts.manifest.sha256", b"all\n");
+        std::fs::create_dir(dir.path().join("server-db")).unwrap();
+        write("server-db/MANIFEST.toml", manifest.as_bytes());
+        dir
+    }
+
     #[test]
-    fn oram_only_databases_take_geometry_anchor_and_manifest_from_the_v2_evidence() {
-        let snapshot = proof_dir("mainnet-948454-v2");
+    fn oram_only_databases_take_geometry_anchor_and_manifest_from_the_evidence() {
+        let snapshot = proof_dir(SNAPSHOT);
         let db = load_oram_only_database_v1(
             0,
             snapshot.path(),
-            descriptor(DatabaseType::Full, 0, 948_454),
+            descriptor(DatabaseType::Full, 0, 976_083),
         )
         .unwrap();
         assert_eq!(
             hex::encode(db.manifest_root.unwrap()),
-            "91421138ba94e44665bef2617af296b1c1847dea13c4df29b565012d1e0b74a6"
+            "2aadf73fe60032881ccd286426638e9caf8ba1061f63401a6b63589326f9f26c"
         );
-        assert!(db.manifest.as_ref().unwrap().direct_oram.is_some());
+        let direct = db.manifest.as_ref().unwrap().direct_oram.as_ref().unwrap();
+        assert_eq!((direct.version, direct.script_hash_len), (2, 32));
         assert_eq!(
             (db.index.bins_per_table, db.chunk.bins_per_table),
-            (567_558, 1_066_928)
+            (577_384, 1_085_476)
         );
         let Some(HeaderAnchor::Snapshot(anchor)) = db.index.anchor else {
             panic!("snapshot anchor expected");
         };
-        assert_eq!(anchor.block_height, 948_454);
-        let seeds = SnapshotSeeds::derive(&anchor);
+        assert_eq!(anchor.block_height, 976_083);
+        let seeds = SnapshotSeeds::derive_v3(&anchor);
         assert_eq!(
             (
                 db.index.master_seed,
@@ -627,16 +689,16 @@ mod oram_only_tests {
         assert!(db.db_proof_v2.is_some());
         assert!(db.index.try_group_bytes(0).is_none());
 
-        let delta = proof_dir("delta-940611-948454-v2");
+        let delta = delta_proof_dir(&manifest(2, 32));
         let db = load_oram_only_database_v1(
             1,
             delta.path(),
-            descriptor(DatabaseType::Delta, 940_611, 948_454),
+            descriptor(DatabaseType::Delta, 976_083, 977_000),
         )
         .unwrap();
         assert_eq!(
-            hex::encode(db.manifest_root.unwrap()),
-            "047a5b6713bf0df29d9de308fb47ff757243e365a9818cf746f399bea457d00c"
+            db.manifest_root.unwrap(),
+            pir_core::merkle::sha256(manifest(2, 32).as_bytes())
         );
         assert_eq!(
             (db.index.bins_per_table, db.chunk.bins_per_table),
@@ -647,25 +709,44 @@ mod oram_only_tests {
         };
         assert_eq!(
             (anchor.from.block_height, anchor.to.block_height),
-            (940_611, 948_454)
+            (976_083, 977_000)
         );
-        let seeds = DeltaSeeds::derive(&anchor);
+        assert_eq!(
+            (anchor.from.block_hash, anchor.to.block_hash),
+            ([3; 32], [4; 32])
+        );
+        let seeds = DeltaSeeds::derive_v3(&anchor);
         assert_eq!(db.chunk.master_seed, seeds.chunk_master);
+        assert_eq!(
+            (db.index.master_seed, db.index.tag_seed),
+            (seeds.index_master, seeds.index_tag)
+        );
     }
 
     #[test]
     fn oram_only_refuses_a_configuration_the_evidence_does_not_describe() {
-        let snapshot = proof_dir("mainnet-948454-v2");
+        let snapshot = proof_dir(SNAPSHOT);
         for wrong in [
-            descriptor(DatabaseType::Full, 0, 948_453),
-            descriptor(DatabaseType::Delta, 940_611, 948_454),
+            descriptor(DatabaseType::Full, 0, 976_082),
+            descriptor(DatabaseType::Delta, 948_454, 976_083),
         ] {
             let Err(error) = load_oram_only_database_v1(0, snapshot.path(), wrong) else {
                 panic!("a configuration the evidence does not describe was accepted");
             };
             assert!(error.contains("does not match"), "{error}");
         }
-        let tampered = proof_dir("mainnet-948454-v2");
+        let delta = delta_proof_dir(&manifest(2, 32));
+        for wrong in [
+            descriptor(DatabaseType::Delta, 976_082, 977_000),
+            descriptor(DatabaseType::Delta, 976_083, 977_001),
+            descriptor(DatabaseType::Full, 0, 977_000),
+        ] {
+            let Err(error) = load_oram_only_database_v1(1, delta.path(), wrong) else {
+                panic!("a configuration the evidence does not describe was accepted");
+            };
+            assert!(error.contains("does not match"), "{error}");
+        }
+        let tampered = proof_dir(SNAPSHOT);
         let manifest = tampered.path().join("server-db/MANIFEST.toml");
         let mut bytes = std::fs::read(&manifest).unwrap();
         bytes.push(b'\n');
@@ -673,20 +754,69 @@ mod oram_only_tests {
         let Err(error) = load_oram_only_database_v1(
             0,
             tampered.path(),
-            descriptor(DatabaseType::Full, 0, 948_454),
+            descriptor(DatabaseType::Full, 0, 976_083),
         ) else {
             panic!("a manifest the evidence does not bind was accepted");
         };
         assert!(error.contains("the build evidence binds"), "{error}");
     }
 
+    /// A database with 20-byte script keys is not loaded: evidence of
+    /// version 1 or 2, or a `[direct_oram]` section of version 1 or with
+    /// 20-byte keys under version 3 evidence. The error names the database.
+    #[test]
+    fn oram_only_refuses_a_database_that_is_not_db_v3() {
+        let delta = || descriptor(DatabaseType::Delta, 976_083, 977_000);
+        let refused = |dir: &tempfile::TempDir| -> String {
+            match load_oram_only_database_v1(1, dir.path(), delta()) {
+                Ok(_) => panic!("a database that is not DB V3 was loaded"),
+                Err(error) => {
+                    assert!(error.starts_with("[DB:test]"), "{error}");
+                    error
+                }
+            }
+        };
+
+        // Evidence whose version field (its first two bytes) is 2.
+        let version_2 = delta_proof_dir(&manifest(1, 20));
+        let evidence = version_2.path().join("build-evidence.bin");
+        let mut bytes = std::fs::read(&evidence).unwrap();
+        assert_eq!(bytes[..2], [3, 0]);
+        bytes[0] = 2;
+        std::fs::write(&evidence, &bytes).unwrap();
+        let error = refused(&version_2);
+        assert!(
+            error.contains("is build evidence version 2, not version 3 (DB V3)"),
+            "{error}"
+        );
+        // The same as version 1, which ends 15 bytes earlier.
+        bytes[0] = 1;
+        bytes.truncate(bytes.len() - 15);
+        std::fs::write(&evidence, bytes).unwrap();
+        let error = refused(&version_2);
+        assert!(
+            error.contains("is build evidence version 1, not version 3 (DB V3)"),
+            "{error}"
+        );
+
+        for (direct_version, key_len, expected) in [
+            (1, 20, "unsupported direct_oram version 1"),
+            (1, 32, "unsupported direct_oram version 1"),
+            (2, 20, "unsupported script_hash_len 20"),
+        ] {
+            let dir = delta_proof_dir(&manifest(direct_version, key_len));
+            let error = refused(&dir);
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
     #[test]
     fn oram_only_servers_attest_the_tagged_root_of_each_manifest() {
-        let snapshot = proof_dir("mainnet-948454-v2");
+        let snapshot = proof_dir(SNAPSHOT);
         let db = load_oram_only_database_v1(
             0,
             snapshot.path(),
-            descriptor(DatabaseType::Full, 0, 948_454),
+            descriptor(DatabaseType::Full, 0, 976_083),
         )
         .unwrap();
         let root = db.manifest_root.unwrap();
@@ -698,6 +828,143 @@ mod oram_only_tests {
         assert_eq!(
             front::attested_manifest_roots(&databases, true),
             vec![pir_core::attest::oram_only_manifest_root(&root)]
+        );
+    }
+
+    /// Collects the WebSocket messages a handler writes.
+    #[derive(Default)]
+    struct Outbox(Vec<Vec<u8>>);
+
+    impl futures_util::Sink<Message> for Outbox {
+        type Error = tokio_tungstenite::tungstenite::Error;
+
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn start_send(
+            mut self: std::pin::Pin<&mut Self>,
+            item: Message,
+        ) -> Result<(), Self::Error> {
+            self.0.push(item.into_data());
+            Ok(())
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// What the server writes for `request`: the shared front first, then
+    /// the Direct ORAM engine, as the connection loop runs them.
+    async fn answer(server: &Arc<OramServerData>, request: &[u8], encrypted: bool) -> String {
+        let mut outbox = Outbox::default();
+        let mut session = None;
+        let mut gas = pir_server_common::credit_gate::GasBalanceV1::new();
+        let frame = Frame {
+            payload: request,
+            sink: &mut outbox,
+            channel_session: &mut session,
+            request_was_encrypted: encrypted,
+            role_name: "primary",
+            client_id: 1,
+            peer: "127.0.0.1:1".parse().unwrap(),
+            gas_balance: &mut gas,
+            client_supports_chunks: false,
+            free_pool: None,
+        };
+        if let Some(frame) = front::handle_shared(server, frame).await {
+            Arc::clone(server).handle(frame).await;
+        }
+        assert_eq!(outbox.0.len(), 1, "one response message");
+        match Response::decode(&outbox.0[0][4..]).unwrap() {
+            Response::Error(message) => message,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A Direct ORAM lookup of 20-byte script keys (`0x60`) and the other
+    /// removed requests are answered as any variant byte no request has.
+    #[tokio::test]
+    async fn removed_requests_get_the_unknown_request_error() {
+        let snapshot = proof_dir(SNAPSHOT);
+        let db = load_oram_only_database_v1(
+            0,
+            snapshot.path(),
+            descriptor(DatabaseType::Full, 0, 976_083),
+        )
+        .unwrap();
+        let args = pir_server_common::cli::parse_args_from(vec![
+            "oram_server".into(),
+            "--serve-queries".into(),
+        ]);
+        let keypair = pir_runtime_core::channel::ChannelKeypair::generate();
+        let (state, identity) =
+            front::build_server_state(&args, vec![db], keypair.public_bytes(), true);
+        let front = Front::new(&args, state, identity, keypair, &[], &BTreeMap::new(), true).await;
+        let server = Arc::new(OramServerData {
+            front,
+            direct_oram: HashMap::new(),
+        });
+        let unsupported =
+            |variant: u8| format!("unsupported request 0x{variant:02x} for primary role");
+
+        assert_eq!(answer(&server, &[0x99], true).await, unsupported(0x99));
+
+        // One 20-byte script key of database 0.
+        let mut old_lookup = vec![0x60u8, 0, 1, 0];
+        old_lookup.extend_from_slice(&[7u8; 20]);
+        for encrypted in [false, true] {
+            assert_eq!(
+                answer(&server, &old_lookup, encrypted).await,
+                unsupported(0x60)
+            );
+            assert_eq!(answer(&server, &[0x60], encrypted).await, unsupported(0x60));
+        }
+        for request in [
+            &[0x02u8][..],
+            &[0x0a, 0],
+            &[0x53, 0, 0, 0],
+            &[0x55, 0, 0, 0],
+        ] {
+            assert!(!serve::is_query_bearing_variant(request[0]));
+            assert_eq!(
+                answer(&server, request, true).await,
+                unsupported(request[0])
+            );
+        }
+
+        // The lookup of 32-byte script keys is the request of this server:
+        // refused in cleartext, and answered inside the channel (here by
+        // saying that no Direct ORAM image is open).
+        let mut lookup = vec![0x61u8, 0, 1, 0];
+        lookup.extend_from_slice(&[7u8; 32]);
+        assert_eq!(
+            answer(&server, &lookup, false).await,
+            "REQ_ORAM_LOOKUP must be sent inside the encrypted channel"
+        );
+        assert_eq!(
+            answer(&server, &lookup, true).await,
+            "Direct ORAM not configured for db_id 0; start with --direct-oram-db 0=<dir>"
+        );
+        // 20-byte keys under that variant do not decode.
+        old_lookup[0] = 0x61;
+        assert_eq!(
+            answer(&server, &old_lookup, true).await,
+            "ORAM lookup decode error: truncated ORAM scripthash list"
         );
     }
 }

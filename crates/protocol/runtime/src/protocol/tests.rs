@@ -122,9 +122,6 @@ mod attest_wire_tests {
             dpf_n_index: 20,
             dpf_n_chunk: 21,
             has_bucket_merkle: true,
-            schema_version: 2,
-            script_hash_len: 20,
-            tag_size: 8,
             index_master_seed: 0x1111_2222_3333_4444,
             chunk_master_seed: 0x5555_6666_7777_8888,
             anchor,
@@ -132,21 +129,33 @@ mod attest_wire_tests {
     }
 
     #[test]
-    fn db_catalog_ext_roundtrip_mixed_snapshot_and_legacy() {
+    fn db_catalog_roundtrip_snapshot_and_delta() {
         use pir_core::cuckoo::HeaderAnchor;
-        use pir_core::seeds::ChainAnchor;
-        let snap = HeaderAnchor::Snapshot(ChainAnchor {
+        use pir_core::seeds::{ChainAnchor, DeltaAnchor};
+        let anchor = ChainAnchor {
             block_hash: [0x42; 32],
             block_height: 850_000,
+        };
+        let snap = HeaderAnchor::Snapshot(anchor);
+        let delta = HeaderAnchor::Delta(DeltaAnchor {
+            from: anchor,
+            to: ChainAnchor {
+                block_hash: [0x43; 32],
+                block_height: 851_000,
+            },
         });
         let cat = DatabaseCatalog {
-            databases: vec![sample_entry(0, Some(snap)), sample_entry(1, None)],
+            databases: vec![
+                sample_entry(0, Some(snap)),
+                sample_entry(1, Some(delta)),
+                sample_entry(2, None),
+            ],
         };
         let mut buf = Vec::new();
         encode_db_catalog(&mut buf, &cat);
         let decoded = decode_db_catalog(&buf).unwrap();
-        assert_eq!(decoded.databases.len(), 2);
-        // Anchored entry: seeds + anchor survive.
+        assert_eq!(decoded.databases.len(), 3);
+        // Seeds and anchors survive.
         assert_eq!(
             decoded.databases[0].index_master_seed,
             0x1111_2222_3333_4444
@@ -156,73 +165,70 @@ mod attest_wire_tests {
             0x5555_6666_7777_8888
         );
         assert_eq!(decoded.databases[0].anchor, Some(snap));
-        // Legacy-anchor entry: seeds survive, anchor is None.
+        assert_eq!(decoded.databases[1].anchor, Some(delta));
+        // An entry without an anchor: seeds survive, anchor is None.
         assert_eq!(
-            decoded.databases[1].index_master_seed,
+            decoded.databases[2].index_master_seed,
             0x1111_2222_3333_4444
         );
-        assert_eq!(decoded.databases[1].anchor, None);
+        assert_eq!(decoded.databases[2].anchor, None);
     }
 
+    /// The catalog ends in the schema block: its marker, then the DB V3
+    /// tuple `[3][32][8]` per database. A catalog with another tuple, or
+    /// without the block, lists databases this code does not read.
     #[test]
-    fn db_catalog_v3_schema_ext_roundtrip_and_validation() {
-        let mut v3 = sample_entry(1, None);
-        v3.schema_version = 3;
-        v3.script_hash_len = 32;
-        v3.tag_size = 8;
+    fn db_catalog_schema_block_is_db_v3_only() {
         let cat = DatabaseCatalog {
-            databases: vec![sample_entry(0, None), v3],
+            databases: vec![sample_entry(0, None), sample_entry(1, None)],
         };
         let mut buf = Vec::new();
         encode_db_catalog(&mut buf, &cat);
-        let decoded = decode_db_catalog(&buf).unwrap();
-        assert_eq!(decoded.databases[0].schema_version, 2);
-        assert_eq!(decoded.databases[0].script_hash_len, 20);
-        assert_eq!(decoded.databases[0].tag_size, 8);
-        assert_eq!(decoded.databases[1].schema_version, 3);
-        assert_eq!(decoded.databases[1].script_hash_len, 32);
-        assert_eq!(decoded.databases[1].tag_size, 8);
+        assert!(buf.ends_with(&[0x02, 3, 32, 8, 3, 32, 8]));
+        decode_db_catalog(&buf).unwrap();
 
+        // The tuple of a database with 20-byte script keys.
+        let len = buf.len();
+        let mut v2_first = buf.clone();
+        v2_first[len - 6..len - 3].copy_from_slice(&[2, 20, 8]);
+        let err = decode_db_catalog(&v2_first).unwrap_err();
+        assert!(
+            err.to_string().contains("database 0 has schema tuple"),
+            "{err}"
+        );
+        let mut v2_second = buf.clone();
+        v2_second[len - 3..].copy_from_slice(&[2, 20, 8]);
+        let err = decode_db_catalog(&v2_second).unwrap_err();
+        assert!(
+            err.to_string().contains("database 1 has schema tuple"),
+            "{err}"
+        );
         let mut invalid = buf.clone();
         *invalid.last_mut().unwrap() = 15;
         assert!(decode_db_catalog(&invalid).is_err());
-        assert!(decode_db_catalog(&buf[..buf.len() - 1]).is_err());
+        assert!(decode_db_catalog(&buf[..len - 1]).is_err());
+
+        // No schema block at all: what a server of databases with 20-byte
+        // script keys sends.
+        let err = decode_db_catalog(&buf[..len - 7]).unwrap_err();
+        assert!(err.to_string().contains("no schema block"), "{err}");
     }
 
-    /// A client that predates DB V3 validates every legacy-catalog entry with
-    /// DB V2 rules and rejects the whole catalog on a V3 entry, so the legacy
-    /// response carries neither V3 entries nor the schema extension.
     #[test]
-    fn legacy_catalog_response_carries_v2_entries_only() {
-        let mut v3 = sample_entry(1, None);
-        v3.schema_version = 3;
-        v3.script_hash_len = 32;
-        v3.tag_size = 8;
-        let v2_only = DatabaseCatalog {
+    fn db_catalog_request_and_response_variants() {
+        let cat = DatabaseCatalog {
             databases: vec![sample_entry(0, None), sample_entry(2, None)],
         };
-        let mixed = DatabaseCatalog {
-            databases: vec![sample_entry(0, None), v3, sample_entry(2, None)],
-        };
-        let schemas = |cat: &DatabaseCatalog| -> Vec<(u8, u8)> {
-            cat.databases
-                .iter()
-                .map(|entry| (entry.db_id, entry.schema_version))
-                .collect()
-        };
-
-        let legacy = Response::DbCatalog(mixed.clone()).encode();
-        assert_eq!(legacy[4], RESP_DB_CATALOG);
-        assert_eq!(legacy, Response::DbCatalog(v2_only).encode());
-        match Response::decode(&legacy[4..]).unwrap() {
-            Response::DbCatalog(cat) => assert_eq!(schemas(&cat), [(0, 2), (2, 2)]),
-            _ => panic!("wrong response variant"),
-        }
-
-        let full = Response::DbCatalogV2(mixed).encode();
+        let full = Response::DbCatalogV2(cat).encode();
         assert_eq!(full[4], RESP_DB_CATALOG_V2);
         match Response::decode(&full[4..]).unwrap() {
-            Response::DbCatalogV2(cat) => assert_eq!(schemas(&cat), [(0, 2), (1, 3), (2, 2)]),
+            Response::DbCatalogV2(cat) => assert_eq!(
+                cat.databases
+                    .iter()
+                    .map(|entry| entry.db_id)
+                    .collect::<Vec<_>>(),
+                [0, 2]
+            ),
             _ => panic!("wrong response variant"),
         }
 
@@ -235,9 +241,7 @@ mod attest_wire_tests {
     }
 
     #[test]
-    fn db_catalog_without_ext_decodes_with_defaults() {
-        // A pre-ext server stops after the entries; the decoder must
-        // tolerate the absence and default the seeds/anchor.
+    fn db_catalog_without_seed_block_is_refused() {
         let mut buf = Vec::new();
         encode_db_catalog(
             &mut buf,
@@ -245,26 +249,44 @@ mod attest_wire_tests {
                 databases: vec![sample_entry(0, None)],
             },
         );
-        // Truncate the trailing ext section (everything from CATALOG_EXT_V1 on).
-        // The legacy entry is fixed-shape: 1 num + (1+1+1+name + 28 + 1).
+        // Cut everything from CATALOG_EXT_V1 on. One entry is
+        // 1 num + (1+1+1+name + 28 + 1).
         let name_len = 3; // "db0"
-        let legacy_len = 1 + (1 + 1 + 1 + name_len + 4 + 4 + 4 + 4 + 1 + 1 + 8 + 1 + 1 + 1);
-        let decoded = decode_db_catalog(&buf[..legacy_len]).unwrap();
-        assert_eq!(decoded.databases.len(), 1);
-        assert_eq!(decoded.databases[0].index_master_seed, 0);
-        assert_eq!(decoded.databases[0].anchor, None);
+        let entries_len = 1 + (1 + 1 + 1 + name_len + 4 + 4 + 4 + 4 + 1 + 1 + 8 + 1 + 1 + 1);
+        assert_eq!(buf[entries_len], 0x01);
+        let err = decode_db_catalog(&buf[..entries_len]).unwrap_err();
+        assert!(err.to_string().contains("no seed block"), "{err}");
+        assert!(decode_db_catalog(&buf[..entries_len - 1]).is_err());
+    }
+
+    /// The requests and responses of databases with 20-byte script keys
+    /// (catalog `0x02`, proof bundle version 1 `0x0a`, Direct ORAM lookup
+    /// `0x60`) and the OnionPIR Merkle sibling queries (`0x53`, `0x55`) are
+    /// unknown variants.
+    #[test]
+    fn removed_requests_and_responses_are_unknown_variants() {
+        for variant in [0x02u8, 0x0a, 0x53, 0x55, 0x60] {
+            for body in [&[][..], &[0], &[0; 23], &[0; 64]] {
+                let mut frame = vec![variant];
+                frame.extend_from_slice(body);
+                let err = Request::decode(&frame).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!("unknown request variant: 0x{variant:02x}")
+                );
+            }
+        }
+        for variant in [0x02u8, 0x0a, 0x60] {
+            let err = Response::decode(&[variant, 0, 0, 0]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("unknown response variant: 0x{variant:02x}")
+            );
+        }
     }
 
     #[test]
     fn db_proof_request_and_response_roundtrip() {
-        let req = Request::GetDbProof { db_id: 9 };
-        let encoded = req.encode();
-        assert_eq!(encoded, vec![2, 0, 0, 0, REQ_GET_DB_PROOF, 9]);
-        match Request::decode(&encoded[4..]).unwrap() {
-            Request::GetDbProof { db_id } => assert_eq!(db_id, 9),
-            other => panic!("wrong request variant: {:?}", other),
-        }
-
         let bundle = DatabaseProofBundle {
             db_id: 9,
             build_evidence: b"evidence".to_vec(),
@@ -274,13 +296,6 @@ mod attest_wire_tests {
             all_artifacts_manifest_sha256: b"allmanifest".to_vec(),
             server_db_manifest_toml: b"manifest toml".to_vec(),
         };
-        let encoded = Response::DbProof(bundle.clone()).encode();
-        assert_eq!(encoded[4], RESP_DB_PROOF);
-        match Response::decode(&encoded[4..]).unwrap() {
-            Response::DbProof(decoded) => assert_eq!(decoded, bundle),
-            other => panic!("wrong response variant: {:?}", other),
-        }
-
         let req = Request::GetDbProofV2 { db_id: 9 };
         let encoded = req.encode();
         assert_eq!(encoded, vec![2, 0, 0, 0, REQ_GET_DB_PROOF_V2, 9]);
@@ -294,6 +309,17 @@ mod attest_wire_tests {
             Response::DbProofV2(decoded) => assert_eq!(decoded, bundle),
             other => panic!("wrong v2 response variant: {:?}", other),
         }
+        // The bundle carries its version, 2, after the variant byte; a
+        // bundle of version 1 is not decoded.
+        assert_eq!(encoded[5..7], [2, 0]);
+        let mut version_1 = encoded[4..].to_vec();
+        version_1[1] = 1;
+        let err = Response::decode(&version_1).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("unsupported db proof bundle version: 1"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -327,17 +353,17 @@ mod attest_wire_tests {
 
     #[test]
     fn oram_lookup_request_and_response_roundtrip() {
-        let req = OramLookupRequest::compact(
+        let req = OramLookupRequestV3::compact(
             7,
             vec![
-                [0x11; pir_core::params::SCRIPT_HASH_SIZE],
-                [0x22; pir_core::params::SCRIPT_HASH_SIZE],
+                [0x11; pir_core::params::SCRIPT_HASH_V3_SIZE],
+                [0x22; pir_core::params::SCRIPT_HASH_V3_SIZE],
             ],
         );
-        let encoded = Request::OramLookup(req.clone()).encode();
-        assert_eq!(encoded[4], REQ_ORAM_LOOKUP);
+        let encoded = Request::OramLookupV3(req.clone()).encode();
+        assert_eq!(encoded[4], REQ_ORAM_LOOKUP_V2);
         match Request::decode(&encoded[4..]).unwrap() {
-            Request::OramLookup(decoded) => {
+            Request::OramLookupV3(decoded) => {
                 assert_eq!(decoded.db_id, req.db_id);
                 assert_eq!(decoded.script_hashes, req.script_hashes);
                 assert_eq!(decoded.slot_present, vec![true, true]);
@@ -365,16 +391,16 @@ mod attest_wire_tests {
             ],
             trailing_padding_bytes: 0,
         };
-        let encoded = Response::OramLookupResult(result.clone()).encode();
-        assert_eq!(encoded[4], RESP_ORAM_LOOKUP);
+        let encoded = Response::OramLookupResultV3(result.clone()).encode();
+        assert_eq!(encoded[4], RESP_ORAM_LOOKUP_V2);
         match Response::decode(&encoded[4..]).unwrap() {
-            Response::OramLookupResult(decoded) => assert_eq!(decoded, result),
+            Response::OramLookupResultV3(decoded) => assert_eq!(decoded, result),
             other => panic!("wrong variant: {:?}", other),
         }
     }
 
     #[test]
-    fn oram_lookup_v3_roundtrip_and_cross_schema_rejection() {
+    fn oram_lookup_empty_slots_roundtrip_and_other_key_widths_are_rejected() {
         let req = OramLookupRequestV3 {
             db_id: 2,
             script_hashes: vec![[0x11; 32], [0; 32], [0x22; 32]],
@@ -390,9 +416,22 @@ mod attest_wire_tests {
             }
             other => panic!("wrong variant: {other:?}"),
         }
+        // The same body under the variant of 20-byte keys is not a request.
         let mut wrong_schema = encoded[4..].to_vec();
-        wrong_schema[0] = REQ_ORAM_LOOKUP;
+        wrong_schema[0] = 0x60;
         assert!(Request::decode(&wrong_schema).is_err());
+        // Nor are 20-byte keys under this variant: two of them are 40 bytes,
+        // neither one nor two 32-byte keys.
+        let mut short_keys = vec![REQ_ORAM_LOOKUP_V2, 2, 2, 0];
+        short_keys.extend_from_slice(&[0x11; 40]);
+        let err = Request::decode(&short_keys).unwrap_err();
+        assert!(
+            err.to_string().contains("truncated ORAM scripthash list"),
+            "{err}"
+        );
+        let mut one_short_key = vec![REQ_ORAM_LOOKUP_V2, 2, 1, 0];
+        one_short_key.extend_from_slice(&[0x11; 20]);
+        assert!(Request::decode(&one_short_key).is_err());
 
         let result = OramLookupResult {
             db_id: 2,
@@ -423,39 +462,42 @@ mod attest_wire_tests {
         let mut expected = padded.clone();
         expected.trailing_padding_bytes = 0;
 
-        let encoded = Response::OramLookupResult(padded).encode();
+        let encoded = Response::OramLookupResultV3(padded).encode();
         let payload_len = u32::from_le_bytes(encoded[0..4].try_into().unwrap()) as usize;
         assert_eq!(payload_len, encoded.len() - 4);
         assert_eq!(
             encoded.len(),
-            Response::OramLookupResult(expected.clone()).encode().len() + 17
+            Response::OramLookupResultV3(expected.clone())
+                .encode()
+                .len()
+                + 17
         );
 
         match Response::decode(&encoded[4..]).unwrap() {
-            Response::OramLookupResult(decoded) => assert_eq!(decoded, expected),
+            Response::OramLookupResultV3(decoded) => assert_eq!(decoded, expected),
             other => panic!("wrong variant: {:?}", other),
         }
     }
 
     #[test]
     fn padded_oram_lookup_request_roundtrip() {
-        let req = OramLookupRequest {
+        let req = OramLookupRequestV3 {
             db_id: 8,
             script_hashes: vec![
-                [0x11; pir_core::params::SCRIPT_HASH_SIZE],
-                [0x00; pir_core::params::SCRIPT_HASH_SIZE],
-                [0x22; pir_core::params::SCRIPT_HASH_SIZE],
+                [0x11; pir_core::params::SCRIPT_HASH_V3_SIZE],
+                [0x00; pir_core::params::SCRIPT_HASH_V3_SIZE],
+                [0x22; pir_core::params::SCRIPT_HASH_V3_SIZE],
             ],
             slot_present: vec![true, false, true],
         };
-        let encoded = Request::OramLookup(req.clone()).encode();
-        assert_eq!(encoded[4], REQ_ORAM_LOOKUP);
+        let encoded = Request::OramLookupV3(req.clone()).encode();
+        assert_eq!(encoded[4], REQ_ORAM_LOOKUP_V2);
         assert_eq!(&encoded[6..8], &ORAM_LOOKUP_PADDED_MARKER.to_le_bytes());
         assert_eq!(&encoded[8..10], &3u16.to_le_bytes());
         assert_eq!(&encoded[10..13], &[1, 0, 1]);
 
         match Request::decode(&encoded[4..]).unwrap() {
-            Request::OramLookup(decoded) => {
+            Request::OramLookupV3(decoded) => {
                 assert_eq!(decoded.db_id, req.db_id);
                 assert_eq!(decoded.script_hashes, req.script_hashes);
                 assert_eq!(decoded.slot_present, req.slot_present);
@@ -467,7 +509,7 @@ mod attest_wire_tests {
 
     #[test]
     fn oram_lookup_rejects_oversized_batch() {
-        let mut payload = vec![REQ_ORAM_LOOKUP, 0];
+        let mut payload = vec![REQ_ORAM_LOOKUP_V2, 0];
         payload.extend_from_slice(&((MAX_ORAM_LOOKUP_SCRIPTHASHES as u16 + 1).to_le_bytes()));
         let err = Request::decode(&payload).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);

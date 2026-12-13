@@ -64,7 +64,7 @@ pub(crate) struct UnifiedServerData {
     pub(crate) onionpir_infos: Vec<Option<OnionPirInfo>>,
     /// OnionPIR per-bin Merkle info indexed by db_id.
     /// Each entry is `None` if that DB has no OnionPIR Merkle data (no
-    /// `merkle_onion_*` sibling / root / tree-top files on disk).
+    /// `merkle_onion_tree_tops.bin` on disk).
     /// Length matches `state.databases.len()`.
     pub(crate) onionpir_merkle: Vec<Option<OnionPirMerkleInfo>>,
     /// Pre-computed HarmonyPIR V2 hint pools indexed by exact database ID.
@@ -154,11 +154,8 @@ impl UnifiedServerData {
 
 impl UnifiedServerData {
     /// Append a single `OnionPirMerkleInfo` object to `json` preceded by
-    /// `prefix`. Per-group schema (Phase 3): `arity`, `super_root`, the
-    /// shared 155-tree tree-top blob's hash/size, and per-kind `{k,num_pt}`
-    /// for the INDEX and DATA per-group sibling DBs. A DB V3 database has
-    /// `in_bin_levels` instead of sibling DBs: per kind, `k` is its number
-    /// of trees.
+    /// `prefix`: `arity`, `super_root`, the tree-top blob's hash and size,
+    /// `in_bin_levels`, and per kind `k`, its number of trees.
     pub(crate) fn append_onionpir_merkle_json(
         json: &mut String,
         prefix: &str,
@@ -176,16 +173,9 @@ impl UnifiedServerData {
                 .collect::<String>(),
             om.tree_tops.len(),
         ));
-        if om.in_bin_levels > 0 {
-            json.push_str(&format!(
-                r#","in_bin_levels":{},"index":{{"k":{}}},"data":{{"k":{}}}}}"#,
-                om.in_bin_levels, om.index_k, om.data_k,
-            ));
-            return;
-        }
         json.push_str(&format!(
-            r#","index":{{"k":{},"num_pt":{}}},"data":{{"k":{},"num_pt":{}}}}}"#,
-            om.index_k, om.index_num_pt, om.data_k, om.data_num_pt,
+            r#","in_bin_levels":{},"index":{{"k":{}}},"data":{{"k":{}}}}}"#,
+            om.in_bin_levels, om.index_k, om.data_k,
         ));
     }
 
@@ -234,10 +224,9 @@ impl UnifiedServerData {
     /// Build a JSON server info string covering all protocols.
     pub(crate) fn server_info_json(&self) -> String {
         let mut json = self.front.info_json_head();
-        // `info_json_head` already carries the main DB's `index_slot_size`.
-        if self.main_db().index.schema_version >= 3 {
-            json.push_str(r#","schema_version":3,"script_hash_len":32,"tag_size":8"#);
-        }
+        // The script-key schema of the main DB: DB V3. `info_json_head`
+        // already carries its `index_slot_size`.
+        json.push_str(r#","schema_version":3,"script_hash_len":32,"tag_size":8"#);
 
         if let Some(Some(ref opi)) = self.onionpir_infos.first() {
             json.push_str(&format!(
@@ -279,9 +268,9 @@ impl UnifiedServerData {
                     i, db.has_bucket_merkle(), has_onionpir, has_onionpir_merkle
                 ));
 
-                if db.index.schema_version >= 3 {
-                    json.push_str(r#","schema_version":3,"script_hash_len":32,"tag_size":8,"index_slot_size":13"#);
-                }
+                json.push_str(
+                    r#","schema_version":3,"script_hash_len":32,"tag_size":8,"index_slot_size":13"#,
+                );
 
                 // Per-DB OnionPIR parameters (so the web client can switch BFV
                 // params when querying a delta with different bins_per_table).

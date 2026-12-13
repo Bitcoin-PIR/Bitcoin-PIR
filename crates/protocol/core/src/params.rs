@@ -48,7 +48,7 @@ impl TableParams {
     /// Return a copy of these params with `master_seed` replaced.
     ///
     /// Used at build time to overlay a chain-derived seed
-    /// (`pir_core::seeds::SnapshotSeeds::derive(&anchor).index_master`,
+    /// (`pir_core::seeds::SnapshotSeeds::derive_v3(&anchor).index_master`,
     /// etc.) onto the layout-only constants `INDEX_PARAMS` /
     /// `CHUNK_PARAMS`.
     pub const fn with_master_seed(mut self, master_seed: u64) -> Self {
@@ -76,63 +76,47 @@ pub fn compute_dpf_n(bins_per_table: usize) -> u8 {
 
 // ─── Known configurations ───────────────────────────────────────────────────
 
-/// Size of a DB V2 script hash (HASH160 output).
-pub const SCRIPT_HASH_SIZE: usize = 20;
-/// Size of a DB V3 script hash (SHA-256 output).
+/// Size of a script hash: the SHA-256 of the scriptPubKey.
 pub const SCRIPT_HASH_V3_SIZE: usize = 32;
 
-/// Size of a DB V2 fingerprint tag in INDEX slots.
-pub const TAG_SIZE: usize = 8;
-/// Size of a DB V3 keyed SHA-256 fingerprint tag in INDEX slots. As wide as
-/// the DB V2 tag: what DB V3 changes is that the seed is hashed with the
-/// script key, so a tag cannot be matched before the seed's anchor block
-/// exists (docs/DB_V3_DESIGN.md, "Tag width").
+/// Size of the fingerprint tag in INDEX slots: the first 8 bytes of a
+/// keyed SHA-256 of the script hash. The seed is hashed with the script
+/// key, so a tag cannot be matched before the seed's anchor block exists
+/// (docs/DB_V3_DESIGN.md, "Tag width").
 pub const TAG_V3_SIZE: usize = 8;
 
 /// Size of one chunk of UTXO data.
 pub const CHUNK_SIZE: usize = 40;
 
-/// DB V2 INDEX slot: 8B tag + 4B start_chunk_id + 1B num_chunks.
-pub const INDEX_SLOT_SIZE: usize = TAG_SIZE + 4 + 1; // 13
-/// DB V3 INDEX slot: 8B tag + 4B start_chunk_id + 1B num_chunks.
+/// INDEX slot: 8B tag + 4B start_chunk_id + 1B num_chunks.
 pub const INDEX_SLOT_V3_SIZE: usize = TAG_V3_SIZE + 4 + 1; // 13
 
 /// CHUNK-level slot size: 4B chunk_id + 40B data.
 pub const CHUNK_SLOT_SIZE: usize = 4 + CHUNK_SIZE; // 44
 
-/// DB V2 intermediate INDEX record: script hash + start chunk + chunk count.
-pub const INDEX_RECORD_SIZE: usize = SCRIPT_HASH_SIZE + 4 + 1; // 25
-/// DB V3 intermediate INDEX record.
+/// Intermediate INDEX record: script hash + start chunk + chunk count.
 pub const INDEX_RECORD_V3_SIZE: usize = SCRIPT_HASH_V3_SIZE + 4 + 1; // 37
-/// OnionPIR INDEX slot (both schemas include a 2-byte entry offset).
+/// OnionPIR INDEX record and slot: the above with a 2-byte entry offset.
 pub const ONION_INDEX_RECORD_V3_SIZE: usize = INDEX_RECORD_V3_SIZE + 2; // 39
 pub const ONION_INDEX_SLOT_V3_SIZE: usize = INDEX_SLOT_V3_SIZE + 2; // 15
 
 /// Standard INDEX-level parameters for the main UTXO database.
 ///
-/// `master_seed: 0` is a sentinel — production callers must overlay
-/// the chain-derived value via [`TableParams::with_master_seed`] using
-/// [`pir_core::seeds::SnapshotSeeds::derive(&anchor).index_master`]
-/// (Phase B+). Build sites that read the seed from a cuckoo file
-/// header use the header value, not this constant.
+/// `master_seed: 0` is a sentinel: a builder overlays the chain-derived
+/// value via [`TableParams::with_master_seed`] with
+/// `SnapshotSeeds::derive_v3(&anchor).index_master`, and a reader takes
+/// the seed from the cuckoo file header.
 pub const INDEX_PARAMS: TableParams = TableParams {
     k: 75,
     num_hashes: 3,
     master_seed: 0,
     slots_per_bin: 4,
     cuckoo_num_hashes: 2,
-    slot_size: INDEX_SLOT_SIZE,
+    slot_size: INDEX_SLOT_V3_SIZE,
     dpf_n: 20,
     magic: 0xBA7C_C000_C000_0004,
     header_size: 40,
     has_tag_seed: true,
-};
-
-/// DB V3 INDEX-level parameters: the DB V2 geometry. The tables differ in
-/// their keys, tags, seeds and header magic, not in their shape.
-pub const INDEX_PARAMS_V3: TableParams = TableParams {
-    slot_size: INDEX_SLOT_V3_SIZE,
-    ..INDEX_PARAMS
 };
 
 /// Standard CHUNK-level parameters for the main UTXO database.
@@ -151,41 +135,23 @@ pub const CHUNK_PARAMS: TableParams = TableParams {
     has_tag_seed: false,
 };
 
-// ─── File path constants (kept for backward compatibility) ──────────────────
-
-/// Path to the UTXO chunks index file (intermediate).
-pub const INDEX_FILE: &str = "/Volumes/Bitcoin/data/intermediate/utxo_chunks_index_nodust.bin";
-
-/// Path to the CHUNK-level cuckoo tables (server).
-pub const CHUNK_CUCKOO_FILE: &str = "/Volumes/Bitcoin/data/chunk_pir_cuckoo.bin";
-
 /// Number of consecutive 40-byte chunks grouped into one PIR query unit.
 pub const CHUNKS_PER_UNIT: usize = 1;
 
 /// Byte size of one unit's payload.
 pub const UNIT_DATA_SIZE: usize = CHUNKS_PER_UNIT * CHUNK_SIZE;
 
-// ─── Legacy constant aliases ────────────────────────────────────────────────
-// Kept so legacy callers that take the build-time master seed implicitly
-// via `use common::*;` keep compiling. They are NOT used by the production
-// build pipeline after Phase B — gen_0_extract_utxo_set / build_cuckoo_generic
-// / gen_2_onion / gen_3_onion all derive their cuckoo + tag seeds from
-// the chain anchor (see [`crate::seeds`]).
-//
-// `MASTER_SEED` and `CHUNK_MASTER_SEED` will be zeroed (or removed) in
-// Phase C step 2, blocked on migrating those callers to read the seed
-// from the cuckoo file header instead of importing the const.
+// ─── Constant aliases ───────────────────────────────────────────────────────
+// The layout fields of `INDEX_PARAMS` / `CHUNK_PARAMS` under short names.
 
 pub const K: usize = INDEX_PARAMS.k;
 pub const NUM_HASHES: usize = INDEX_PARAMS.num_hashes;
-pub const MASTER_SEED: u64 = INDEX_PARAMS.master_seed;
 pub const INDEX_SLOTS_PER_BIN: usize = INDEX_PARAMS.slots_per_bin;
 pub const INDEX_CUCKOO_NUM_HASHES: usize = INDEX_PARAMS.cuckoo_num_hashes;
 pub const MAGIC: u64 = INDEX_PARAMS.magic;
 pub const HEADER_SIZE: usize = INDEX_PARAMS.header_size;
 
 pub const K_CHUNK: usize = CHUNK_PARAMS.k;
-pub const CHUNK_MASTER_SEED: u64 = CHUNK_PARAMS.master_seed;
 pub const CHUNK_SLOTS_PER_BIN: usize = CHUNK_PARAMS.slots_per_bin;
 pub const CHUNK_CUCKOO_NUM_HASHES: usize = CHUNK_PARAMS.cuckoo_num_hashes;
 pub const CHUNK_MAGIC: u64 = CHUNK_PARAMS.magic;

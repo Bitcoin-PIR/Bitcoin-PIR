@@ -215,8 +215,8 @@ fn direct_oram_section_preserves_exact_u64_binding() {
     fs::write(
         dir.path().join(MANIFEST_FILENAME),
         format!(
-            "[manifest]\nversion = 1\n\n[direct_oram]\nversion = 1\n\
-                 index_sha256 = \"{}\"\nindex_bytes = 50\nindex_records = 2\n\
+            "[manifest]\nversion = 1\n\n[direct_oram]\nversion = 2\nscript_hash_len = 32\n\
+                 index_sha256 = \"{}\"\nindex_bytes = 74\nindex_records = 2\n\
                  chunk_sha256 = \"{}\"\nchunk_bytes = 120\nchunk_records = 3\n\
                  index_slots_per_bin = 4\nindex_hash_fns = 2\n\
                  index_load_factor_ppb = 950000000\nindex_seed = {}\n\n[files]\n",
@@ -229,6 +229,7 @@ fn direct_oram_section_preserves_exact_u64_binding() {
 
     let (manifest, _) = DbManifest::load_and_verify(dir.path()).unwrap().unwrap();
     let binding = manifest.direct_oram.unwrap().validate().unwrap();
+    assert_eq!(binding.script_hash_len, 32);
     assert_eq!(binding.index_records, 2);
     assert_eq!(binding.chunk_records, 3);
     assert_eq!(binding.index_seed, i64::MAX as u64);
@@ -238,7 +239,7 @@ fn direct_oram_section_preserves_exact_u64_binding() {
 fn direct_oram_section_rejects_unknown_fields_and_bad_record_math() {
     let render = |extra: &str, index_bytes: u64| {
         format!(
-            "[manifest]\nversion = 1\n\n[direct_oram]\nversion = 1\n\
+            "[manifest]\nversion = 1\n\n[direct_oram]\nversion = 2\nscript_hash_len = 32\n\
                  index_sha256 = \"{}\"\nindex_bytes = {index_bytes}\nindex_records = 2\n\
                  chunk_sha256 = \"{}\"\nchunk_bytes = 120\nchunk_records = 3\n\
                  index_slots_per_bin = 4\nindex_hash_fns = 2\n\
@@ -251,7 +252,7 @@ fn direct_oram_section_rejects_unknown_fields_and_bad_record_math() {
     let unknown = tempfile::tempdir().unwrap();
     fs::write(
         unknown.path().join(MANIFEST_FILENAME),
-        render("unexpected = 1", 50),
+        render("unexpected = 1", 74),
     )
     .unwrap();
     assert!(matches!(
@@ -260,9 +261,54 @@ fn direct_oram_section_rejects_unknown_fields_and_bad_record_math() {
     ));
 
     let bad_math = tempfile::tempdir().unwrap();
-    fs::write(bad_math.path().join(MANIFEST_FILENAME), render("", 51)).unwrap();
+    // 50 bytes is two 25-byte records, the width of a 20-byte script key.
+    fs::write(bad_math.path().join(MANIFEST_FILENAME), render("", 50)).unwrap();
     assert!(matches!(
         DbManifest::load_and_verify(bad_math.path()).unwrap_err(),
         ManifestError::InvalidDirectOram(_)
     ));
+}
+
+/// A `[direct_oram]` section of a database with 20-byte script keys:
+/// version 1, with or without `script_hash_len = 20`.
+#[test]
+fn direct_oram_section_of_another_schema_is_refused() {
+    let render = |version: u32, key_len: Option<u32>, index_bytes: u64| {
+        format!(
+            "[manifest]\nversion = 1\n\n[direct_oram]\nversion = {version}\n{}\
+             index_sha256 = \"{}\"\nindex_bytes = {index_bytes}\nindex_records = 2\n\
+             chunk_sha256 = \"{}\"\nchunk_bytes = 120\nchunk_records = 3\n\
+             index_slots_per_bin = 4\nindex_hash_fns = 2\n\
+             index_load_factor_ppb = 950000000\nindex_seed = 7\n\n[files]\n",
+            key_len.map_or(String::new(), |len| format!("script_hash_len = {len}\n")),
+            "11".repeat(32),
+            "22".repeat(32),
+        )
+    };
+    let refused = |text: String| -> String {
+        match DbManifest::parse(text.as_bytes(), "MANIFEST.toml").unwrap_err() {
+            ManifestError::InvalidDirectOram(message) => message,
+            other => panic!("unexpected error: {other}"),
+        }
+    };
+    DbManifest::parse(render(2, Some(32), 74).as_bytes(), "MANIFEST.toml").unwrap();
+
+    for text in [
+        render(1, None, 50),
+        render(1, Some(20), 50),
+        render(1, Some(32), 74),
+    ] {
+        let message = refused(text);
+        assert!(
+            message.contains("unsupported direct_oram version 1"),
+            "{message}"
+        );
+    }
+    for (key_len, shown) in [(None, 0), (Some(20), 20), (Some(33), 33)] {
+        let message = refused(render(2, key_len, 74));
+        assert!(
+            message.contains(&format!("unsupported script_hash_len {shown}")),
+            "{message}"
+        );
+    }
 }

@@ -4,7 +4,7 @@
 use build::merkle_bucket_builder::build_bucket_merkle;
 use pir_core::cuckoo::{write_header_with_anchor_v3, HeaderAnchor};
 use pir_core::merkle::{compute_bin_leaf_hash, compute_parent_n, Hash256, ZERO_HASH};
-use pir_core::params::{TableParams, CHUNK_PARAMS, INDEX_PARAMS, INDEX_PARAMS_V3};
+use pir_core::params::{TableParams, CHUNK_PARAMS, INDEX_PARAMS};
 use pir_core::seeds::ChainAnchor;
 use std::path::Path;
 
@@ -52,7 +52,7 @@ fn group_root(body: &[u8], group: usize, bin_size: usize) -> Hash256 {
 
 #[test]
 fn leaves_cover_the_full_bin() {
-    let index_params = INDEX_PARAMS_V3;
+    let index_params = INDEX_PARAMS;
     let dir = tempfile::tempdir().unwrap();
     let index = body(&index_params);
     let chunk = body(&CHUNK_PARAMS);
@@ -91,7 +91,7 @@ fn leaves_cover_the_full_bin() {
 #[should_panic(expected = "for DB schema V3 (52-byte bins)")]
 fn a_table_that_is_not_whole_bins_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let index = body(&INDEX_PARAMS_V3);
+    let index = body(&INDEX_PARAMS);
     write_table(
         dir.path(),
         "batch_pir_cuckoo.bin",
@@ -108,14 +108,16 @@ fn a_table_that_is_not_whole_bins_is_refused() {
 }
 
 #[test]
-#[should_panic(expected = "batch_pir_cuckoo.bin is not a DB V3 table")]
+#[should_panic(
+    expected = "batch_pir_cuckoo.bin: cuckoo header: not a DB V3 table: magic 0xba7cc001c0000004"
+)]
 fn a_db_v2_index_table_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     write_table(
         dir.path(),
         "batch_pir_cuckoo.bin",
         &header_v2(&INDEX_PARAMS),
-        &body(&INDEX_PARAMS_V3),
+        &body(&INDEX_PARAMS),
     );
     write_table(
         dir.path(),
@@ -127,14 +129,16 @@ fn a_db_v2_index_table_is_refused() {
 }
 
 #[test]
-#[should_panic(expected = "chunk_pir_cuckoo.bin is not a DB V3 table")]
+#[should_panic(
+    expected = "chunk_pir_cuckoo.bin: cuckoo header: not a DB V3 table: magic 0xba7cc001c0000002"
+)]
 fn a_db_v2_chunk_table_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     write_table(
         dir.path(),
         "batch_pir_cuckoo.bin",
         &header(&INDEX_PARAMS),
-        &body(&INDEX_PARAMS_V3),
+        &body(&INDEX_PARAMS),
     );
     write_table(
         dir.path(),
