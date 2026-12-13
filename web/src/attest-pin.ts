@@ -197,13 +197,11 @@ export const PIR2_MACBOOK_PIN: ServerAttestPin = {
   // No measurementHex — no SEV on this host.
   // unified_server of r19, built on the MacBook from main 35f562c1 (DB V3
   // only) in a clean clone, `--locked --release`, macOS arm64, rustc 1.94.1,
-  // without strip. The transition build is the one the MacBook runs until
-  // its switch (r16, a963fbb5). Access policy --require-credits --access
-  // dpf=best-effort:2 --access harmony=best-effort:2 (unchanged).
+  // without strip. Switched on 2026-12-13; public attest matches this build.
+  // Access policy --require-credits --access dpf=best-effort:2 --access
+  // harmony=best-effort:2 (unchanged).
   binarySha256Hex:
     'dc7085856788b5150f746302913ee8da4d04c8f715c645199192a6c5e3448d73',
-  transitionBinarySha256Hex:
-    '808ff895c982260d29c8975d1898571f7ab236c69b7eb2a8fff7679a42a58bfe',
   requireHybridChannel: true,
   description: 'bitcoin-pir-weikeng-laptop.chenweikeng.com (MacBook, no TEE: DPF server 1 + HarmonyPIR query, DPF and HarmonyPIR best-effort free; operator API keys)',
 };
@@ -221,12 +219,10 @@ export const PIR1_PIN: ServerAttestPin = {
   // unified_server of r19 from the pir1 Flow D build of 35f562c1 (OnionPIR D2
   // N=4096 7680-byte bins, Intel HEXL 1.2.6 statically linked, host-derived NTT
   // tables, DB V3 only, PIR1_2026_12 gas calibration),
-  // `--locked --release` + strip --strip-debug, rustc 1.94.1. The transition
-  // build is the one pir1 runs until its switch (r16, a963fbb5).
+  // `--locked --release` + strip --strip-debug, rustc 1.94.1. Switched on
+  // 2026-12-13.
   binarySha256Hex:
     'dc110924e489ccc26f7768808d762b01bd0543a7780c45fc072d1b145e3cd5c9',
-  transitionBinarySha256Hex:
-    'd628ac6bf00e38c2b8a4bbc45dc938ecffcdb8cf513fc19f29c993410e12c123',
   requireHybridChannel: true,
   description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server 35f562c1 + Intel HEXL 1.2.6: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
 };
