@@ -69,9 +69,11 @@ DIRECT_INDEX_HASH_FNS=2
 DIRECT_INDEX_LOAD_FACTOR=0.95
 DIRECT_INDEX_SEED=8030603977422561841
 
+# The DB V3 snapshot of mainnet 976,083 (attested-builder 8611f3fd): 32-byte
+# SHA-256 script keys, 37-byte INDEX records.
 MAINNET_EXPECTED_MUHASH=0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f
-MAINNET_EXPECTED_INDEX_SHA256=8c8aedd1e4f8948b9024bc5a979b39d92795e28b0c7dfb33642668d7bb9401d2
-MAINNET_EXPECTED_CHUNKS_SHA256=9c88ed8da75bc9a43f3f3659263fc7995b6f2d27c1d8533c33721887d6af111d
+MAINNET_EXPECTED_INDEX_SHA256=2d5c1ded9e8c69b614714046fd6faa3105404cb21eeea1599c083b1d4eff6409
+MAINNET_EXPECTED_CHUNKS_SHA256=e07e58cb51b94d2a3f271fbc1ebd20255663071507bb8f963cdb81dd2948d80f
 
 fatal() {
     if [ -n "${ORAM_STATUS_STARTED_AT_EPOCH:-}" ] && [ -d "$ORAM_STATUS_HTTP_ROOT" ]; then
@@ -469,6 +471,7 @@ build_direct_oram() {
         "$out_dir" "$log_file" "$ORAM_SERVER" build-direct \
         --index-file "$index_file" \
         --chunks-file "$chunks_file" \
+        --schema-v3 \
         --out-dir "$out_dir" \
         --trusted-state-dir "$trusted_state_dir" \
         --level all \
