@@ -27,9 +27,9 @@
 // See `tests/common/mod.rs`.
 mod common;
 
+use pir_sdk::{compute_sync_plan_for_schema, DbSchema, DualSchemaPirClient, ScriptKey};
 use pir_sdk_client::{
-    DatabaseProofPolicy, DpfClient, HarmonyClient, PirClient, PirError, ScriptHash, SyncResult,
-    WsConnection,
+    DatabaseProofPolicy, DpfClient, HarmonyClient, PirClient, PirError, SyncResult, WsConnection,
 };
 
 /// Default to the public deployment so CI — and contributors who haven't
@@ -72,13 +72,19 @@ fn onion_url() -> String {
     std::env::var("PIR_ONION_URL").unwrap_or_else(|_| DEFAULT_ONION_URL.into())
 }
 
-/// A known test script hash (can be replaced with actual test data).
-fn test_script_hash() -> ScriptHash {
-    // All-zero hash: extremely unlikely to be a real scripthash, so the
-    // query will exercise the "not found" Merkle verification path. That
-    // is the more important path to test — it proves that per-bucket
-    // Merkle verification across both cuckoo positions is working.
-    [0u8; 20]
+/// A script key that is not in the database: 32 zero bytes (the production
+/// databases are DB V3, keyed by SHA-256 of the scriptPubKey). The query
+/// exercises the "not found" Merkle verification path, the more important
+/// one: it proves that per-bucket Merkle verification across both cuckoo
+/// positions is working.
+fn test_script_key() -> ScriptKey {
+    ScriptKey::Sha256([0u8; 32])
+}
+
+/// The id of the database the tests query: the catalog's DB V3 database.
+async fn main_db_id(client: &mut DpfClient) -> u8 {
+    let catalog = client.fetch_catalog().await.expect("fetch_catalog failed");
+    common::main_db(&catalog).expect("no DB V3 database").db_id
 }
 
 #[tokio::test]
@@ -125,12 +131,8 @@ async fn test_dpf_client_sync_empty() {
     let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
     client.connect().await.expect("connect failed");
 
-    // Sync with empty script hashes
-    let script_hashes: Vec<ScriptHash> = vec![];
-    let result = client
-        .sync(&script_hashes, None)
-        .await
-        .expect("sync failed");
+    // Sync with no script keys
+    let result = client.sync_keys(&[], None).await.expect("sync failed");
 
     assert!(result.results.is_empty());
     assert!(result.synced_height > 0);
@@ -145,14 +147,15 @@ async fn test_dpf_client_sync_single() {
     let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
     client.connect().await.expect("connect failed");
 
-    // Attest, open the secure channel and install db0's proof.
-    common::admit_dpf_live(&mut client, 0, &DatabaseProofPolicy::mainnet())
+    // Attest, open the secure channel and install the database's proof.
+    let db_id = main_db_id(&mut client).await;
+    common::admit_dpf_live(&mut client, db_id, &DatabaseProofPolicy::mainnet())
         .await
         .expect("live DPF session setup failed");
 
-    let script_hashes = vec![test_script_hash()];
+    let script_keys = vec![test_script_key()];
     let result = client
-        .sync(&script_hashes, None)
+        .sync_keys(&script_keys, None)
         .await
         .expect("sync failed");
 
@@ -172,26 +175,27 @@ async fn test_dpf_client_query_batch() {
     client.connect().await.expect("connect failed");
     client.fetch_catalog().await.expect("fetch_catalog failed");
 
-    // Attest, open the secure channel and install db0's proof.
-    common::admit_dpf_live(&mut client, 0, &DatabaseProofPolicy::mainnet())
+    // Attest, open the secure channel and install the database's proof.
+    let db_id = main_db_id(&mut client).await;
+    common::admit_dpf_live(&mut client, db_id, &DatabaseProofPolicy::mainnet())
         .await
         .expect("live DPF session setup failed");
 
-    let script_hashes = vec![test_script_hash()];
+    let script_keys = vec![test_script_key()];
     let results = client
-        .query_batch(&script_hashes, 0)
+        .query_keys(&script_keys, db_id)
         .await
         .expect("query_batch failed");
 
     assert_eq!(results.len(), 1);
 
-    // The all-zero scripthash should be `None` (not found). This exercises
+    // The all-zero script key should be `None` (not found). This exercises
     // the full INDEX round + per-bucket Merkle verification path end-to-end.
     match &results[0] {
-        None => println!("All-zero scripthash correctly not found"),
+        None => println!("All-zero script key correctly not found"),
         Some(r) => {
             println!(
-                "All-zero scripthash unexpectedly found: merkle_verified={}, entries={}",
+                "All-zero script key unexpectedly found: merkle_verified={}, entries={}",
                 r.merkle_verified,
                 r.entries.len()
             );
@@ -207,24 +211,25 @@ async fn test_dpf_client_multiple_queries() {
     let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
     client.connect().await.expect("connect failed");
 
-    // Attest, open the secure channel and install db0's proof.
-    common::admit_dpf_live(&mut client, 0, &DatabaseProofPolicy::mainnet())
+    // Attest, open the secure channel and install the database's proof.
+    let db_id = main_db_id(&mut client).await;
+    common::admit_dpf_live(&mut client, db_id, &DatabaseProofPolicy::mainnet())
         .await
         .expect("live DPF session setup failed");
 
-    // Create multiple distinct script hashes
-    let script_hashes: Vec<ScriptHash> = (0..5)
+    // Create multiple distinct script keys
+    let script_keys: Vec<ScriptKey> = (0..5)
         .map(|i| {
-            let mut hash = [0u8; 20];
+            let mut hash = [0u8; 32];
             hash[0] = i as u8;
             hash[1] = (i * 17) as u8;
             hash[2] = (i * 31) as u8;
-            hash
+            ScriptKey::Sha256(hash)
         })
         .collect();
 
     let result = client
-        .sync(&script_hashes, None)
+        .sync_keys(&script_keys, None)
         .await
         .expect("sync failed");
 
@@ -239,16 +244,17 @@ async fn test_dpf_client_sync_with_cached_height() {
     let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
     client.connect().await.expect("connect failed");
 
-    // Attest, open the secure channel and install db0's proof.
-    common::admit_dpf_live(&mut client, 0, &DatabaseProofPolicy::mainnet())
+    // Attest, open the secure channel and install the database's proof.
+    let db_id = main_db_id(&mut client).await;
+    common::admit_dpf_live(&mut client, db_id, &DatabaseProofPolicy::mainnet())
         .await
         .expect("live DPF session setup failed");
 
-    let script_hashes = vec![test_script_hash()];
+    let script_keys = vec![test_script_key()];
 
     // First sync
     let result1 = client
-        .sync(&script_hashes, None)
+        .sync_keys(&script_keys, None)
         .await
         .expect("sync failed");
     let height = result1.synced_height;
@@ -259,11 +265,10 @@ async fn test_dpf_client_sync_with_cached_height() {
         Some(catalog) => catalog.clone(),
         None => client.fetch_catalog().await.expect("fetch_catalog failed"),
     };
-    let plan = client
-        .compute_sync_plan(&catalog, Some(height))
+    let plan = compute_sync_plan_for_schema(&catalog, DbSchema::V3, Some(height))
         .expect("compute_sync_plan failed");
     let result2 = client
-        .sync_with_plan(&script_hashes, &plan, Some(&result1.results))
+        .sync_keys_with_plan(&script_keys, &plan, Some(&result1.results))
         .await
         .expect("sync failed");
 
@@ -292,8 +297,7 @@ async fn test_dpf_client_compute_sync_plan() {
     let catalog = client.fetch_catalog().await.expect("fetch_catalog failed");
 
     // Fresh sync (no prior height)
-    let plan = client
-        .compute_sync_plan(&catalog, None)
+    let plan = compute_sync_plan_for_schema(&catalog, DbSchema::V3, None)
         .expect("compute_sync_plan failed");
     assert!(!plan.is_empty());
     assert!(plan.is_fresh_sync);
@@ -301,8 +305,7 @@ async fn test_dpf_client_compute_sync_plan() {
     // Delta sync (with prior height)
     let latest = catalog.latest_tip().unwrap_or(0);
     if latest > 1000 {
-        let plan = client
-            .compute_sync_plan(&catalog, Some(latest - 1000))
+        let plan = compute_sync_plan_for_schema(&catalog, DbSchema::V3, Some(latest - 1000))
             .expect("compute_sync_plan failed");
         println!("Delta plan: {:?}", plan);
     }
@@ -352,10 +355,10 @@ async fn test_harmony_client_fetch_catalog() {
 // ─── WsConnection Resilience Tests ───────────────────────────────────────
 
 /// End-to-end test that `WsConnection::reconnect` actually yields a working
-/// transport — after reconnecting, we send a fresh `REQ_GET_DB_CATALOG`
+/// transport — after reconnecting, we send a fresh `REQ_GET_DB_CATALOG_V2`
 /// and verify the response parses. The wire-format constants come from
 /// `crate::protocol`, which isn't exposed, so we reconstruct the request
-/// inline: `[4B len LE][0x02]`.
+/// inline: `[4B len LE][0x16]`.
 #[tokio::test]
 #[ignore = "requires running PIR servers"]
 async fn test_wsconnection_reconnect_roundtrip() {
@@ -368,12 +371,12 @@ async fn test_wsconnection_reconnect_roundtrip() {
     let req = {
         let mut buf = Vec::with_capacity(5);
         buf.extend_from_slice(&1u32.to_le_bytes()); // len=1 (just variant byte)
-        buf.push(0x02); // REQ_GET_DB_CATALOG
+        buf.push(0x16); // REQ_GET_DB_CATALOG_V2
         buf
     };
     let resp1 = conn.roundtrip(&req).await.expect("first roundtrip failed");
     assert!(!resp1.is_empty(), "first response empty");
-    assert_eq!(resp1[0], 0x02, "expected RESP_DB_CATALOG");
+    assert_eq!(resp1[0], 0x16, "expected RESP_DB_CATALOG_V2");
 
     // Now force a reconnect — drops the existing TCP + WebSocket state
     // and re-handshakes. The new transport should still work.
@@ -384,7 +387,10 @@ async fn test_wsconnection_reconnect_roundtrip() {
         .await
         .expect("post-reconnect roundtrip failed");
     assert!(!resp2.is_empty(), "post-reconnect response empty");
-    assert_eq!(resp2[0], 0x02, "expected RESP_DB_CATALOG after reconnect");
+    assert_eq!(
+        resp2[0], 0x16,
+        "expected RESP_DB_CATALOG_V2 after reconnect"
+    );
 
     conn.close().await.unwrap();
 }

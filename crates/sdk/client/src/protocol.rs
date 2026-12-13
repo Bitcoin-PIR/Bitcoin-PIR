@@ -43,9 +43,10 @@ pub(crate) fn validate_script_keys(db: &DatabaseInfo, keys: &[ScriptKey]) -> Pir
     Ok(())
 }
 
-/// The one schema of a key batch. An empty batch plans as DB V2.
+/// The one schema of a key batch. An empty batch plans as DB V3, the schema
+/// of the production databases.
 pub(crate) fn batch_schema(keys: &[ScriptKey]) -> PirResult<DbSchema> {
-    let schema = keys.first().map_or(DbSchema::V2, ScriptKey::schema);
+    let schema = keys.first().map_or(DbSchema::V3, ScriptKey::schema);
     match keys.iter().position(|key| key.schema() != schema) {
         Some(index) => Err(PirError::InvalidScriptHash(format!(
             "script key {index} has schema {}, but key 0 has schema {}",

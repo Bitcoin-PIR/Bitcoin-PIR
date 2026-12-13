@@ -335,4 +335,4 @@ jobs:
             --expect-ark-fingerprint "$(pin oram_ark)"
           cargo run --locked -q -p pir-sdk-client --example oram_local_smoke -- \
             --server "$server" --db-id 0 \
-            --padded-slots 25 4242424242424242424242424242424242424242
+            --padded-slots 25

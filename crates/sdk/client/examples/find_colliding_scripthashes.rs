@@ -1,7 +1,7 @@
 //! Curation helper for `dpf_simulator_property_multi_query_collision`.
 //!
-//! Generates `N` candidate 20-byte scripthashes deterministically from
-//! a fixed seed, buckets them by `derive_groups_3(sh, K)[0]` (the same
+//! Generates `N` candidate 32-byte script keys (DB V3) deterministically from
+//! a fixed seed, buckets them by `derive_groups_3_v3(sh, K)[0]` (the same
 //! assigned-group function the DPF and Harmony INDEX query path uses
 //! at `crates/sdk/client/src/dpf.rs::query_index_level` and
 //! `crates/sdk/client/src/harmony/mod.rs::query_single`), and prints six
@@ -27,7 +27,7 @@
 //! The seed and N are fixed so re-running prints the same six values;
 //! re-curate (and re-pin in the test) only when `K` changes.
 
-use pir_core::hash::derive_groups_3;
+use pir_core::hash::derive_groups_3_v3;
 use pir_core::params::INDEX_PARAMS;
 use std::collections::HashMap;
 
@@ -51,8 +51,8 @@ fn splitmix64(mut x: u64) -> u64 {
 }
 
 /// Generate the i-th candidate scripthash from `seed`. Deterministic.
-fn random_scripthash(seed: u64, idx: u64) -> [u8; 20] {
-    let mut out = [0u8; 20];
+fn random_scripthash(seed: u64, idx: u64) -> [u8; 32] {
+    let mut out = [0u8; 32];
     let mut s = seed.wrapping_add(idx);
     for (chunk_idx, chunk) in out.chunks_mut(8).enumerate() {
         s = splitmix64(s.wrapping_add(chunk_idx as u64));
@@ -71,10 +71,10 @@ fn main() {
     println!();
 
     // Bucket N candidate scripthashes by their assigned_group[0].
-    let mut buckets: HashMap<usize, Vec<[u8; 20]>> = HashMap::new();
+    let mut buckets: HashMap<usize, Vec<[u8; 32]>> = HashMap::new();
     for i in 0..N {
         let sh = random_scripthash(SEED, i);
-        let g = derive_groups_3(&sh, k)[0];
+        let g = derive_groups_3_v3(&sh, k)[0];
         buckets.entry(g).or_default().push(sh);
     }
 
@@ -87,11 +87,11 @@ fn main() {
         .map(|(&g, _)| g)
         .min()
         .expect("need >=4 candidate scripthashes in some bucket; increase N");
-    let collide_hashes: Vec<[u8; 20]> = buckets[&g_collide].iter().take(4).copied().collect();
+    let collide_hashes: Vec<[u8; 32]> = buckets[&g_collide].iter().take(4).copied().collect();
 
     // Pick two scripthashes from DIFFERENT buckets (and ≠ g_collide), again
     // ordered by bucket id for determinism.
-    let mut other_buckets: Vec<(usize, [u8; 20])> = buckets
+    let mut other_buckets: Vec<(usize, [u8; 32])> = buckets
         .iter()
         .filter_map(|(&g, hashes)| {
             if g == g_collide {
@@ -102,14 +102,14 @@ fn main() {
         })
         .collect();
     other_buckets.sort_by_key(|(g, _)| *g);
-    let non_collide_pair: Vec<[u8; 20]> = other_buckets.iter().take(2).map(|(_, h)| *h).collect();
+    let non_collide_pair: Vec<[u8; 32]> = other_buckets.iter().take(2).map(|(_, h)| *h).collect();
     assert_eq!(
         non_collide_pair.len(),
         2,
         "need 2 distinct non-colliding buckets"
     );
-    let g_c1 = derive_groups_3(&non_collide_pair[0], k)[0];
-    let g_c2 = derive_groups_3(&non_collide_pair[1], k)[0];
+    let g_c1 = derive_groups_3_v3(&non_collide_pair[0], k)[0];
+    let g_c2 = derive_groups_3_v3(&non_collide_pair[1], k)[0];
 
     println!(
         "# === COLLIDING (batch_A, batch_B share assigned_group = {}) ===",
@@ -117,7 +117,7 @@ fn main() {
     );
     let labels_collide = ["sh_a1", "sh_a2", "sh_b1", "sh_b2"];
     for (i, sh) in collide_hashes.iter().enumerate() {
-        let g = derive_groups_3(sh, k)[0];
+        let g = derive_groups_3_v3(sh, k)[0];
         println!(
             "const {}_HEX: &str = \"{}\"; // assigned_group = {}",
             labels_collide[i].to_uppercase(),
@@ -132,7 +132,7 @@ fn main() {
     );
     let labels_nc = ["sh_c1", "sh_c2"];
     for (i, sh) in non_collide_pair.iter().enumerate() {
-        let g = derive_groups_3(sh, k)[0];
+        let g = derive_groups_3_v3(sh, k)[0];
         println!(
             "const {}_HEX: &str = \"{}\"; // assigned_group = {}",
             labels_nc[i].to_uppercase(),
@@ -145,7 +145,7 @@ fn main() {
     // hex constants printed above are stale and must not be pinned.
     let groups_collide: Vec<usize> = collide_hashes
         .iter()
-        .map(|sh| derive_groups_3(sh, k)[0])
+        .map(|sh| derive_groups_3_v3(sh, k)[0])
         .collect();
     assert!(
         groups_collide.iter().all(|&g| g == g_collide),
