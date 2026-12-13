@@ -457,6 +457,63 @@ async fn fetch_catalog_and_v2_proof_over_transport() {
     assert_eq!(legacy_transport.requests.len(), 1);
 }
 
+fn error_response(message: &str) -> Vec<u8> {
+    let mut response = vec![RESP_ERROR];
+    response.extend_from_slice(&(message.len() as u32).to_le_bytes());
+    response.extend_from_slice(message.as_bytes());
+    response
+}
+
+#[tokio::test]
+async fn fetch_any_asks_for_v2_first_and_v1_only_after_a_server_error() {
+    // A v2 proof: one request.
+    let (v2, _) = sample_bundle_v2();
+    let v2_response =
+        encode_proof_response_version(&v2, DATABASE_PROOF_BUNDLE_VERSION_V2, RESP_DB_PROOF_V2);
+    let mut transport = CannedTransport::new(vec![v2_response]);
+    assert_eq!(
+        fetch_database_proof_any(&mut transport, 1).await.unwrap(),
+        v2
+    );
+    assert_eq!(transport.requests.len(), 1);
+    assert_eq!(transport.requests[0][4], REQ_GET_DB_PROOF_V2);
+
+    // No v2 proof on the server: the v1 request follows.
+    let (v1, _) = sample_bundle();
+    let mut transport = CannedTransport::new(vec![
+        error_response("db proof v2 not configured for db_id 1"),
+        encode_proof_response(&v1),
+    ]);
+    assert_eq!(
+        fetch_database_proof_any(&mut transport, 1).await.unwrap(),
+        v1
+    );
+    assert_eq!(transport.requests.len(), 2);
+    assert_eq!(transport.requests[1][4], REQ_GET_DB_PROOF);
+
+    // Neither: both answers are in the error.
+    let mut transport = CannedTransport::new(vec![
+        error_response("no v2 proof"),
+        error_response("no v1 proof"),
+    ]);
+    let error = fetch_database_proof_any(&mut transport, 1)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("no v2 proof") && error.contains("no v1 proof"),
+        "{error}"
+    );
+
+    // Anything but a server error ends the attempt: no second request.
+    let mut transport = CannedTransport::new(vec![vec![0x7f]]);
+    assert!(matches!(
+        fetch_database_proof_any(&mut transport, 1).await,
+        Err(PirError::UnexpectedResponse { .. })
+    ));
+    assert_eq!(transport.requests.len(), 1);
+}
+
 #[test]
 fn verify_database_proof_checks_catalog_and_policy() {
     let (bundle, db_info) = sample_bundle();

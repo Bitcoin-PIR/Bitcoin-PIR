@@ -124,6 +124,28 @@ pub async fn fetch_database_proof_v2(
     decode_database_proof_v2_response(&response)
 }
 
+/// Fetch a database's proof with the v2 request, and with the v1 request where
+/// the server answers the v2 one with an error: a database served from a v1
+/// proof directory has no v2 proof. For tools that inspect a server of either
+/// generation; the query clients ask for the version they require.
+pub async fn fetch_database_proof_any(
+    transport: &mut dyn PirTransport,
+    db_id: u8,
+) -> PirResult<DatabaseProofBundle> {
+    let v2_error = match fetch_database_proof_v2(transport, db_id).await {
+        Err(PirError::ServerError(message)) => message,
+        other => return other,
+    };
+    fetch_database_proof(transport, db_id)
+        .await
+        .map_err(|error| match error {
+            PirError::ServerError(v1_error) => PirError::ServerError(format!(
+                "v2 proof request: {v2_error}; v1 proof request: {v1_error}"
+            )),
+            other => other,
+        })
+}
+
 pub async fn fetch_database_catalog(
     transport: &mut dyn PirTransport,
 ) -> PirResult<DatabaseCatalog> {
