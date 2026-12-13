@@ -22,6 +22,7 @@ import {
   type DatabaseProofStatus,
   type VerifiedDatabaseProof,
 } from './db-proof.js';
+import { catalogSchemaVersion, type DatabaseCatalog } from './server-info.js';
 import {
   requireSdkWasm,
   type WasmAnnounceVerification,
@@ -506,6 +507,23 @@ export interface DatabaseProofClient {
   installVerifiedDatabaseProof(proof: WasmDatabaseProof): void;
   /** Checks the server's Merkle tree-tops against the installed root. */
   preflightDatabase?(dbId: number): Promise<void>;
+}
+
+/** The pins that apply to a server: for each database it lists, the pin of
+ * that `dbId` and of that database's schema (a DB V3 database has a version 3
+ * proof). A pin for a database the server does not list, or lists in the
+ * other schema, has nothing to check there. Without a catalog every pin
+ * applies. */
+export function pinsForCatalog(
+  pins: readonly DatabaseProofPin[],
+  catalog: DatabaseCatalog | null | undefined,
+): DatabaseProofPin[] {
+  if (!catalog) return [...pins];
+  return pins.filter(pin =>
+    catalog.databases.some(
+      db => db.dbId === pin.dbId && catalogSchemaVersion(db) === (pin.proofVersion === 3 ? 3 : 2),
+    ),
+  );
 }
 
 /** Verify each pinned database proof. A proof that matches its pin becomes the

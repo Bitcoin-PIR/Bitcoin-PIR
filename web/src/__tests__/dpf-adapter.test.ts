@@ -17,6 +17,7 @@ vi.mock('../verification.js', () => ({
   arkFingerprint: vi.fn(),
   attestPair: mocks.attestPair,
   gateOperatorIdentity: vi.fn(),
+  pinsForCatalog: (pins: unknown[]) => pins,
   verifyDatabaseProofs: mocks.verifyDatabaseProofs,
 }));
 

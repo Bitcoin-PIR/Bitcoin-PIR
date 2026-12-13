@@ -32,6 +32,7 @@ import {
   attestPreferringHybrid,
   checkOperatorIdentity,
   summariseAttestation,
+  pinsForCatalog,
   verifyDatabaseProofs,
   type OperatorIdentity,
   type ServerAttestation,
@@ -147,7 +148,8 @@ export class OramPirClientAdapter {
       } finally {
         catalog.free();
       }
-      await verifyDatabaseProofs(client, this.config.databaseProofPins ?? [], (dbId, status) => {
+      const pins = pinsForCatalog(this.config.databaseProofPins ?? [], this.catalog);
+      await verifyDatabaseProofs(client, pins, (dbId, status) => {
         const error = status.state === 'verified' ? this.manifestBindingError(dbId, status) : null;
         const reported: DatabaseProofStatus = error ? { ...status, state: 'unverified', error } : status;
         this.databaseProofs.set(dbId, reported);

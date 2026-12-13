@@ -9,6 +9,8 @@ import {
   PRODUCTION_ORAM_DB_PROOF_V2_PINS,
 } from '../attest-pin.js';
 import { trustChainManifestPathForDatabase, verifyProductionTrustChain } from '../trust-chain-proof.js';
+import { pinsForCatalog } from '../verification.js';
+import type { DatabaseCatalog } from '../server-info.js';
 
 const pin = PRODUCTION_ORAM_DB_PROOF_V2_PINS[0];
 const onionPin = PRODUCTION_ONION_DB_PROOF_V2_PINS[0];
@@ -79,6 +81,42 @@ describe('published snapshot Bitcoin anchor', () => {
       manifestPath: v3ManifestPath,
       artifactLoader: load,
       expectedDbPin: onionPin,
+    });
+    expect(crossed.state).toBe('unverified');
+  });
+
+  it('picks, for each listed database, the pin of its db id and schema', async () => {
+    const entry = (dbId: number, schemaVersion: 2 | 3) =>
+      ({ dbId, dbType: 0, schemaVersion }) as unknown as DatabaseCatalog['databases'][number];
+    const ids = (pins: readonly { dbId: number; proofVersion?: number }[]) =>
+      pins.map(pin => `${pin.dbId}/v${pin.proofVersion}`);
+    const both = { databases: [entry(0, 2), entry(1, 3)] } as DatabaseCatalog;
+    const v3Only = { databases: [entry(0, 3)] } as DatabaseCatalog;
+    // pir1 with the DB V2 and the DB V3 snapshot, and with the DB V3 one alone.
+    expect(ids(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, both))).toEqual(['0/v2', '1/v3']);
+    expect(ids(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, v3Only))).toEqual(['0/v3']);
+    expect(ids(pinsForCatalog(PRODUCTION_ONION_DB_PROOF_V2_PINS, both))).toEqual(['0/v2']);
+    expect(ids(pinsForCatalog(PRODUCTION_ONION_DB_PROOF_V2_PINS, v3Only))).toEqual(['0/v3']);
+    // Never two pins for one database; without a catalog, every pin.
+    expect(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, null)).toHaveLength(3);
+
+    // The DB V3 snapshot as db 0 has its own trust-chain manifest.
+    const db0Pin = pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, v3Only)[0];
+    const db0ManifestPath = '/proofs/trust-chain/snapshot_976083_v3_db0.json';
+    expect(trustChainManifestPathForDatabase(db0Pin)).toBe(db0ManifestPath);
+    expect(trustChainManifestPathForDatabase(onionPin)).toBe(onionManifestPath);
+    const status = await verifyProductionTrustChain({
+      manifestPath: db0ManifestPath,
+      artifactLoader: load,
+      expectedDbPin: db0Pin,
+    });
+    expect(status.mismatches).toEqual([]);
+    expect(status.state).toBe('verified');
+    // The db 1 manifest does not stand in for db 0.
+    const crossed = await verifyProductionTrustChain({
+      manifestPath: '/proofs/trust-chain/snapshot_976083_v3.json',
+      artifactLoader: load,
+      expectedDbPin: db0Pin,
     });
     expect(crossed.state).toBe('unverified');
   });
