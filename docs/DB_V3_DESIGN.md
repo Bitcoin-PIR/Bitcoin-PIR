@@ -191,13 +191,13 @@ Since 2026-12-13, 08:25 UTC, every production host lists one database: `db 0`, t
 
 | Host | Serves | Release |
 | --- | --- | --- |
-| `pir1` (no TEE) | DPF, the HarmonyPIR hint pool, OnionPIR | `unified_server` r16 (`a963fbb5`) |
-| The MacBook node (no TEE) | the second DPF server, HarmonyPIR queries | `unified_server` r16 (`a963fbb5`) |
-| The Direct ORAM host (SEV-SNP) | Direct ORAM, rebuilt at boot from the DB V3 inputs | `oram_server` r18 (`38fe1091`) |
+| `pir1` (no TEE) | DPF, the HarmonyPIR hint pool, OnionPIR | `unified_server` r19 (`35f562c1`) |
+| The MacBook node (no TEE) | the second DPF server, HarmonyPIR queries | `unified_server` r19 (`35f562c1`) |
+| The Direct ORAM host (SEV-SNP) | Direct ORAM, rebuilt at boot from the DB V3 inputs | `oram_server` r19 (`35f562c1`) |
 
 - **HarmonyPIR** is served from `pir1`'s hint pool, which is computed for `db 0`. While the DB V3 snapshot was `db 1` (§5.3, phase 2) a free connection could not reach it with HarmonyPIR; with DB V3 as `db 0` that limitation is gone.
-- **The releases in production were built before the DB V2 code was removed** (§5.4, `#574`). Those binaries still answer the removed requests, but they list no DB V2 database to answer them from. A server built from the current tree answers `0x02`, `0x0a`, `0x53`, `0x55` and `0x60` with its ordinary error for an unknown request (`unsupported request 0x..`) and refuses, at startup and by name, to load a database that is not DB V3.
-- **The web client** pins the proof of this database for every engine (`MAINNET_976083_V3_DB_PROOF_PIN` in `web/src/attest-pin.ts`, `dbId: 0`) and publishes the evidence under `web/public/proofs/oram-source/mainnet-976083-7680-v3` with the trust-chain manifest `snapshot_976083_v3_db0.json`. The pin of the Direct ORAM host (`PIR2_TIER3_PIN`) carries the `MEASUREMENT` of the r18 runtime image.
+- **r19 is the first release built without the DB V2 code** (§5.4). The Direct ORAM host switched to it at 13:20 UTC on 2026-12-13, `pir1` at 13:21 and the MacBook node at 14:36. A server of this release answers `0x02`, `0x0a`, `0x53`, `0x55` and `0x60` with its ordinary error for an unknown request (`unsupported request 0x..`) and refuses, at startup and by name, to load a database that is not DB V3.
+- **The web client** pins the proof of this database for every engine (`MAINNET_976083_V3_DB_PROOF_PIN` in `web/src/attest-pin.ts`, `dbId: 0`) and publishes the evidence under `web/public/proofs/oram-source/mainnet-976083-7680-v3` with the trust-chain manifest `snapshot_976083_v3_db0.json`. The pin of the Direct ORAM host (`PIR2_TIER3_PIN`) carries the `MEASUREMENT` of the r19 runtime image.
 
 ### 5.2 Attested Build of Mainnet `976,083`
 - **Attested builder**: the attested builder (outside this repository) is its own implementation of every stage and does not run `tools/db-builder`. It has the `BuildParamsV3` encoding (`rootbundle-v0.2.0`), and `attested-builder#16` added `DB_SCHEMA=3` snapshot and delta builds with BuildEvidence version 3. A mainnet `976,083` build from that branch has the `onion_super_root` and the seven OnionPIR files of §3.4 byte for byte; `unified_server` served it and `pir-sdk-client` queried it with OnionPIR and DPF-PIR; `pir-db-attest` accepts its evidence. `gen_1_build_utxo_chunks` used to write chunks in the order of a randomly seeded `HashMap`, so two runs of `tools/db-builder` gave different DPF tables; it now writes groups in script-key order within a partition, as the attested builder does, and on mainnet `976,083` the chunk and INDEX files, both DPF cuckoo tables, the bucket Merkle files, `top100_addresses.bin` and `whale_addresses.txt` of the two implementations are byte-identical as well (15 files).
@@ -243,5 +243,4 @@ The removal was made in seven changes on 2026-12-13: the live tests (`#569`), th
 
 ### 5.5 Still Open
 - A DB V3 delta mode of the measured runner, and a mainnet DB V3 delta. The attested-builder repository supports DB V3 deltas, but no mainnet DB V3 delta has been built and none is planned for now.
-- Deploying a server release built without the DB V2 code. On the Direct ORAM host this is a new runtime image, hence a new `MEASUREMENT` to pin.
 - The attested-builder repository still defaults to DB V2 and contains its code.
