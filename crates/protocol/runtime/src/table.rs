@@ -68,12 +68,6 @@ impl MappedSubTable {
     }
 
     /// Load and memory-map the INDEX or CHUNK cuckoo table file of a DB V3
-    /// database. Panics with [`Self::try_load`]'s error.
-    pub fn load(path: &Path, params: TableParams) -> Self {
-        Self::try_load(path, params).unwrap_or_else(|error| panic!("{error}"))
-    }
-
-    /// Load and memory-map the INDEX or CHUNK cuckoo table file of a DB V3
     /// database: `[header][chain anchor][k × table_byte_size]`. A table of
     /// any other schema, or of another size than its header gives, is an
     /// error.
@@ -276,8 +270,8 @@ pub struct MappedDatabase {
     /// Super-root: SHA256 of all 155 roots concatenated.
     pub bucket_merkle_root: Option<Vec<u8>>,
 
-    /// SHA-256 of `MANIFEST.toml` if one was present and verified, `None`
-    /// for a directory without one.
+    /// SHA-256 of the verified `MANIFEST.toml`. `None` only for a database
+    /// built in memory by tests; every loaded database has one.
     /// Folded into REPORT_DATA when the server signs an attestation report.
     pub manifest_root: Option<Hash256>,
     /// The parsed manifest (kept around so `/attest` can return per-file
@@ -360,20 +354,21 @@ impl MappedDatabase {
         })
     }
 
-    /// Load a DB V3 database from a directory containing cuckoo table files.
-    /// A directory whose tables are of another schema is refused: the
-    /// process stops with an error that names the database.
+    /// Load a DB V3 database from a directory containing cuckoo table files
+    /// and a `MANIFEST.toml` that verifies against them. A directory without
+    /// a manifest, with a manifest that does not verify, or whose tables are
+    /// missing or of another schema is an error that names the database.
     ///
     /// Automatically detects and loads Merkle sub-tables if present.
-    pub fn load(base_dir: &Path, descriptor: DatabaseDescriptor) -> Self {
+    pub fn try_load(base_dir: &Path, descriptor: DatabaseDescriptor) -> Result<Self, String> {
         println!(
             "[DB:{}] Loading from {}",
             descriptor.name,
             base_dir.display()
         );
 
-        // Verify MANIFEST.toml first if present and abort on a mismatch: the
-        // attested manifest_root must describe the files this server serves.
+        // Verify MANIFEST.toml before opening any table: the attested
+        // manifest_root must describe the files this server serves.
         let (manifest, manifest_root) = match DbManifest::load_and_verify(base_dir) {
             Ok(Some((m, root))) => {
                 println!(
@@ -381,36 +376,36 @@ impl MappedDatabase {
                     m.files.len(),
                     &hex_encode(&root)[..16]
                 );
-                (Some(m), Some(root))
+                (m, root)
             }
             Ok(None) => {
-                eprintln!(
-                    "[DB:{}] WARN: no MANIFEST.toml in {} — manifest verification SKIPPED. \
-                     Generate one with scripts/build_db_manifest.sh to enable attestation coverage.",
+                return Err(format!(
+                    "[DB:{}] no MANIFEST.toml in {}: generate one with \
+                     scripts/build_db_manifest.sh. Refusing to load.",
                     descriptor.name,
                     base_dir.display()
-                );
-                (None, None)
+                ))
             }
-            Err(e) => panic!(
-                "[DB:{}] manifest verification failed: {}. Refusing to load.",
-                descriptor.name, e
-            ),
+            Err(e) => {
+                return Err(format!(
+                    "[DB:{}] manifest verification failed: {}. Refusing to load.",
+                    descriptor.name, e
+                ))
+            }
         };
 
-        let refuse = |error: String| -> MappedSubTable {
-            panic!("[DB:{}] {}. Refusing to load.", descriptor.name, error)
-        };
+        let refuse =
+            |error: String| format!("[DB:{}] {}. Refusing to load.", descriptor.name, error);
         let index = MappedSubTable::try_load(
             &base_dir.join("batch_pir_cuckoo.bin"),
             descriptor.index_params.clone(),
         )
-        .unwrap_or_else(refuse);
+        .map_err(refuse)?;
         let chunk = MappedSubTable::try_load(
             &base_dir.join("chunk_pir_cuckoo.bin"),
             descriptor.chunk_params.clone(),
         )
-        .unwrap_or_else(refuse);
+        .map_err(refuse)?;
 
         // ── Load per-bucket bin Merkle files ──────────────────────────────
         let mut bucket_merkle_index_siblings = Vec::new();
@@ -440,7 +435,7 @@ impl MappedDatabase {
                 level
             );
             bucket_merkle_index_siblings
-                .push(MappedSubTable::try_load_sibling(&path, params).unwrap_or_else(refuse));
+                .push(MappedSubTable::try_load_sibling(&path, params).map_err(refuse)?);
         }
 
         // CHUNK sibling tables: merkle_bucket_chunk_sib_L0.bin, L1.bin, ...
@@ -467,7 +462,7 @@ impl MappedDatabase {
                 level
             );
             bucket_merkle_chunk_siblings
-                .push(MappedSubTable::try_load_sibling(&path, params).unwrap_or_else(refuse));
+                .push(MappedSubTable::try_load_sibling(&path, params).map_err(refuse)?);
         }
 
         // A missing or unreadable file means no bucket Merkle. Clients check
@@ -479,14 +474,14 @@ impl MappedDatabase {
         // Requests slice one 32-byte root per group out of this list.
         if let Some(roots) = &bucket_merkle_roots {
             let expected = (descriptor.index_params.k + descriptor.chunk_params.k) * 32;
-            assert_eq!(
-                roots.len(),
-                expected,
-                "[DB:{}] merkle_bucket_roots.bin has {} bytes, expected {}",
-                descriptor.name,
-                roots.len(),
-                expected
-            );
+            if roots.len() != expected {
+                return Err(format!(
+                    "[DB:{}] merkle_bucket_roots.bin has {} bytes, expected {}. Refusing to load.",
+                    descriptor.name,
+                    roots.len(),
+                    expected
+                ));
+            }
         }
         if bucket_merkle_tree_tops.is_some() {
             println!(
@@ -498,7 +493,7 @@ impl MappedDatabase {
             );
         }
 
-        MappedDatabase {
+        Ok(MappedDatabase {
             descriptor,
             index,
             chunk,
@@ -507,10 +502,10 @@ impl MappedDatabase {
             bucket_merkle_tree_tops,
             bucket_merkle_roots,
             bucket_merkle_root,
-            manifest,
-            manifest_root,
+            manifest: Some(manifest),
+            manifest_root: Some(manifest_root),
             db_proof_v2: None,
-        }
+        })
     }
 
     /// Whether this database has per-bucket bin Merkle verification data.

@@ -79,18 +79,23 @@ pub(crate) const ONION_MAGIC_V3_SNAPSHOT_XOR: u64 = pir_core::cuckoo::ANCHOR_MAG
 pub(crate) const ONION_MAGIC_V3_DELTA_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_V3_DELTA_XOR;
 
 /// Bytes of the chain anchor an onion file with this magic carries, for the
-/// file's base magic `base`. Panics, naming the database, on a magic that
-/// is not a DB V3 one: tables of another schema are not served.
-pub(crate) fn onion_anchor_len(magic: u64, base: u64, db_label: &str, file_label: &str) -> usize {
+/// file's base magic `base`. A magic that is not a DB V3 one is an error
+/// naming the database: tables of another schema are not served.
+pub(crate) fn onion_anchor_len(
+    magic: u64,
+    base: u64,
+    db_label: &str,
+    file_label: &str,
+) -> Result<usize, String> {
     if magic == base ^ ONION_MAGIC_V3_SNAPSHOT_XOR {
-        pir_core::seeds::CHAIN_ANCHOR_BYTES
+        Ok(pir_core::seeds::CHAIN_ANCHOR_BYTES)
     } else if magic == base ^ ONION_MAGIC_V3_DELTA_XOR {
-        pir_core::seeds::DELTA_ANCHOR_BYTES
+        Ok(pir_core::seeds::DELTA_ANCHOR_BYTES)
     } else {
-        panic!(
+        Err(format!(
             "[OnionPIR:{}] Bad {} magic: not a DB V3 table; got 0x{:016x} (base 0x{:016x})",
             db_label, file_label, magic, base
-        );
+        ))
     }
 }
 
@@ -98,21 +103,24 @@ pub(crate) fn onion_anchor_len(magic: u64, base: u64, db_label: &str, file_label
 /// tables. Clients place Onion queries with the catalog seeds, which come
 /// from the DPF headers: tables with other seeds would be probed at the
 /// wrong bins.
-pub(crate) fn assert_onion_matches_db(
+pub(crate) fn check_onion_matches_db(
     db_label: &str,
     index: &MappedSubTable,
     chunk: &MappedSubTable,
     ch: &OnionChunkHeader,
     im: &OnionIndexMeta,
-) {
-    assert!(
-        im.master_seed == index.master_seed && im.tag_seed == index.tag_seed,
-        "[OnionPIR:{db_label}] Onion INDEX seeds differ from the database's INDEX seeds",
-    );
-    assert!(
-        ch.master_seed == chunk.master_seed,
-        "[OnionPIR:{db_label}] Onion CHUNK seed differs from the database's CHUNK seed",
-    );
+) -> Result<(), String> {
+    if im.master_seed != index.master_seed || im.tag_seed != index.tag_seed {
+        return Err(format!(
+            "[OnionPIR:{db_label}] Onion INDEX seeds differ from the database's INDEX seeds"
+        ));
+    }
+    if ch.master_seed != chunk.master_seed {
+        return Err(format!(
+            "[OnionPIR:{db_label}] Onion CHUNK seed differs from the database's CHUNK seed"
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) struct OnionChunkHeader {
@@ -134,17 +142,27 @@ pub(crate) struct OnionChunkHeader {
 /// Onion chunk-cuckoo header size, before the chain anchor.
 pub(crate) const ONION_CHUNK_HEADER_BYTES: usize = 36;
 
-pub(crate) fn read_onion_chunk_header(data: &[u8], db_label: &str) -> OnionChunkHeader {
+pub(crate) fn read_onion_chunk_header(
+    data: &[u8],
+    db_label: &str,
+) -> Result<OnionChunkHeader, String> {
+    // The fields read below occupy the first 32 header bytes.
+    if data.len() < 32 {
+        return Err(format!(
+            "[OnionPIR:{db_label}] onion chunk cuckoo is {} bytes, too short for its header",
+            data.len()
+        ));
+    }
     let magic = u64::from_le_bytes(data[0..8].try_into().unwrap());
     // The anchor sits between the header and the per-group tables.
-    let anchor_len = onion_anchor_len(magic, ONION_CHUNK_MAGIC, db_label, "onion chunk cuckoo");
-    OnionChunkHeader {
+    let anchor_len = onion_anchor_len(magic, ONION_CHUNK_MAGIC, db_label, "onion chunk cuckoo")?;
+    Ok(OnionChunkHeader {
         k_chunk: u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize,
         bins_per_table: u32::from_le_bytes(data[16..20].try_into().unwrap()) as usize,
         master_seed: u64::from_le_bytes(data[20..28].try_into().unwrap()),
         num_packed_entries: u32::from_le_bytes(data[28..32].try_into().unwrap()) as usize,
         data_offset: ONION_CHUNK_HEADER_BYTES + anchor_len,
-    }
+    })
 }
 
 pub(crate) struct OnionIndexMeta {
@@ -158,20 +176,31 @@ pub(crate) struct OnionIndexMeta {
     pub(crate) master_seed: u64,
 }
 
-pub(crate) fn read_onion_index_meta(data: &[u8], db_label: &str) -> OnionIndexMeta {
+pub(crate) fn read_onion_index_meta(data: &[u8], db_label: &str) -> Result<OnionIndexMeta, String> {
+    // The fields read below occupy the first 44 header bytes.
+    if data.len() < 44 {
+        return Err(format!(
+            "[OnionPIR:{db_label}] onion index meta is {} bytes, too short for its header",
+            data.len()
+        ));
+    }
     let magic = u64::from_le_bytes(data[0..8].try_into().unwrap());
-    let _ = onion_anchor_len(magic, ONION_INDEX_META_MAGIC, db_label, "onion index meta");
+    onion_anchor_len(magic, ONION_INDEX_META_MAGIC, db_label, "onion index meta")?;
     let slot_size = u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize;
     // 8-byte tag, entry id, byte offset, entry count.
-    assert_eq!(slot_size, 15, "unexpected Onion INDEX slot size");
-    OnionIndexMeta {
+    if slot_size != 15 {
+        return Err(format!(
+            "[OnionPIR:{db_label}] unexpected Onion INDEX slot size {slot_size}, expected 15"
+        ));
+    }
+    Ok(OnionIndexMeta {
         k: u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize,
         bins_per_table: u32::from_le_bytes(data[20..24].try_into().unwrap()) as usize,
         slots_per_bin: u32::from_le_bytes(data[16..20].try_into().unwrap()) as usize,
         master_seed: u64::from_le_bytes(data[24..32].try_into().unwrap()),
         tag_seed: u64::from_le_bytes(data[32..40].try_into().unwrap()),
         slot_size,
-    }
+    })
 }
 
 /// The OnionPIR Merkle trees of a database: binary trees, 75 for INDEX and
@@ -224,16 +253,22 @@ impl OnionPirInfo {
     }
 }
 
+/// Load the OnionPIR tables of every database that has them and start one
+/// worker thread per database. Tables that exist but cannot be served are
+/// an error naming the database.
 #[allow(clippy::type_complexity)]
 pub(crate) fn setup_onionpir_workers(
     args: &crate::cli::CliArgs,
     db_paths: &[(u8, String, std::path::PathBuf, std::path::PathBuf)],
     databases: &[MappedDatabase],
-) -> (
-    Vec<Option<Arc<mpsc::Sender<PirCommand>>>>,
-    Vec<Option<OnionPirInfo>>,
-    Vec<Option<OnionPirMerkleInfo>>,
-) {
+) -> Result<
+    (
+        Vec<Option<Arc<mpsc::Sender<PirCommand>>>>,
+        Vec<Option<OnionPirInfo>>,
+        Vec<Option<OnionPirMerkleInfo>>,
+    ),
+    String,
+> {
     // ── Set up OnionPIR per-DB (primary only, if data available) ──────────
     //
     // Each database can have its own OnionPIR data. Loading is per-DB:
@@ -289,12 +324,12 @@ pub(crate) fn setup_onionpir_workers(
                 &params_id,
                 !args.onion_skip_table_hashes,
             ) {
-                panic!(
-                    "[OnionPIR:{db_label}] {e}\nRemove {} and run `onion_prepare {} {}`.",
+                return Err(format!(
+                    "[OnionPIR:{db_label}] {e}. Remove {} and run `onion_prepare {} {}`.",
                     derived_dir.display(),
                     db_dir.display(),
                     derived_dir.display()
-                );
+                ));
             }
             println!(
                 "  Derived tables: {} ({}, {:.1?})",
@@ -311,23 +346,30 @@ pub(crate) fn setup_onionpir_workers(
             let index_all_path = derived_dir.join(ONION_INDEX_ALL_FILE);
 
             // Read OnionPIR-specific headers
-            let cuckoo_data = std::fs::read(&chunk_cuckoo_path).expect("read onion chunk cuckoo");
-            let ch = read_onion_chunk_header(&cuckoo_data, db_label);
-            let meta_data = std::fs::read(&index_meta_path).expect("read onion index meta");
-            let im = read_onion_index_meta(&meta_data, db_label);
+            let read = |path: &std::path::Path| {
+                std::fs::read(path)
+                    .map_err(|e| format!("[OnionPIR:{db_label}] read {}: {e}", path.display()))
+            };
+            let cuckoo_data = read(&chunk_cuckoo_path)?;
+            let ch = read_onion_chunk_header(&cuckoo_data, db_label)?;
+            let meta_data = read(&index_meta_path)?;
+            let im = read_onion_index_meta(&meta_data, db_label)?;
             let db = &databases[*db_id as usize];
-            assert_onion_matches_db(db_label, &db.index, &db.chunk, &ch, &im);
+            check_onion_matches_db(db_label, &db.index, &db.chunk, &ch, &im)?;
             // A bin carries its Merkle siblings in its last 256 bytes; the
             // slots fill the rest.
             let payload = pir_core::onion_merkle_v3::payload_bytes(
                 onionpir::params_info(0).entry_size as usize,
             )
             .expect("OnionPIR entry too small for the DB V3 Merkle path");
-            assert_eq!(
-                im.slots_per_bin,
-                payload / im.slot_size,
-                "[OnionPIR:{db_label}] INDEX slots do not fill the DB V3 bin payload",
-            );
+            if im.slots_per_bin != payload / im.slot_size {
+                return Err(format!(
+                    "[OnionPIR:{db_label}] INDEX slots do not fill the DB V3 bin payload: \
+                     {} slots per bin, expected {}",
+                    im.slots_per_bin,
+                    payload / im.slot_size
+                ));
+            }
 
             println!(
                 "  Chunk: K={}, bins={}, packed={}",
@@ -360,6 +402,22 @@ pub(crate) fn setup_onionpir_workers(
             // chain anchor that sits between the header and the tables
             // (see OnionChunkHeader).
             let header_size = ch.data_offset;
+            let expected_cuckoo_len = ch
+                .k_chunk
+                .checked_mul(ch.bins_per_table)
+                .and_then(|n| n.checked_mul(4))
+                .and_then(|n| n.checked_add(header_size));
+            if expected_cuckoo_len.is_none_or(|n| cuckoo_data.len() < n) {
+                return Err(format!(
+                    "[OnionPIR:{db_label}] onion chunk cuckoo {} is {} bytes, too short for \
+                     K={} x {} bins after its {}-byte header",
+                    chunk_cuckoo_path.display(),
+                    cuckoo_data.len(),
+                    ch.k_chunk,
+                    ch.bins_per_table,
+                    header_size
+                ));
+            }
             let mut chunk_tables: Vec<Vec<u32>> = Vec::with_capacity(ch.k_chunk);
             for g in 0..ch.k_chunk {
                 let offset = header_size + g * ch.bins_per_table * 4;
@@ -373,34 +431,36 @@ pub(crate) fn setup_onionpir_workers(
             }
 
             // Load NTT store and verify its exact byte length before publishing the worker.
-            let ntt_file = std::fs::File::open(&ntt_path).expect("open NTT store");
-            let ntt_mmap = unsafe { Mmap::map(&ntt_file) }.expect("mmap NTT store");
+            let map = |path: &std::path::Path| {
+                let file = std::fs::File::open(path)
+                    .map_err(|e| format!("[OnionPIR:{db_label}] open {}: {e}", path.display()))?;
+                unsafe { Mmap::map(&file) }
+                    .map_err(|e| format!("[OnionPIR:{db_label}] mmap {}: {e}", path.display()))
+            };
+            let ntt_mmap = map(&ntt_path)?;
             let expected_ntt_bytes =
                 onionpir::params_info(0).coeff_val_cnt * (ch.num_packed_entries as u64 + 1) * 8;
-            assert_eq!(
-                ntt_mmap.len() as u64,
-                expected_ntt_bytes,
-                "[OnionPIR:{}] shared store is {} bytes, expected {}",
-                db_label,
-                ntt_mmap.len(),
-                expected_ntt_bytes,
-            );
+            if ntt_mmap.len() as u64 != expected_ntt_bytes {
+                return Err(format!(
+                    "[OnionPIR:{}] shared store is {} bytes, expected {}",
+                    db_label,
+                    ntt_mmap.len(),
+                    expected_ntt_bytes,
+                ));
+            }
             println!("  NTT store: {:.2} GB", ntt_mmap.len() as f64 / 1e9);
             // Load consolidated INDEX file (onion_index_all.bin). Single mmap;
             // we parse the 32-byte master header here and hand per-group slices
             // to the PIR worker thread, which in turn feeds each slice into
             // `PirServer::load_db_from_bytes` (zero-copy aliased pointer).
-            let index_all_file = std::fs::File::open(&index_all_path)
-                .unwrap_or_else(|e| panic!("open {}: {}", index_all_path.display(), e));
-            let index_all_mmap =
-                unsafe { Mmap::map(&index_all_file) }.expect("mmap onion_index_all.bin");
+            let index_all_mmap = map(&index_all_path)?;
             {
                 if index_all_mmap.len() < ONION_INDEX_ALL_HEADER_BYTES {
-                    panic!(
-                        "{}: file too small ({} bytes) for index_all master header",
+                    return Err(format!(
+                        "[OnionPIR:{db_label}] {}: file too small ({} bytes) for index_all master header",
                         index_all_path.display(),
                         index_all_mmap.len(),
-                    );
+                    ));
                 }
                 let magic = u64::from_le_bytes(index_all_mmap[0..8].try_into().unwrap());
                 let file_k = u64::from_le_bytes(index_all_mmap[8..16].try_into().unwrap()) as usize;
@@ -411,27 +471,29 @@ pub(crate) fn setup_onionpir_workers(
                     ONION_INDEX_ALL_MAGIC,
                     db_label,
                     "onion index-all master",
-                );
-                assert_eq!(
-                    file_k,
-                    im.k,
-                    "{}: K mismatch (file says {}, meta says {})",
-                    index_all_path.display(),
-                    file_k,
-                    im.k,
-                );
+                )?;
+                if file_k != im.k {
+                    return Err(format!(
+                        "[OnionPIR:{db_label}] {}: K mismatch (file says {}, meta says {})",
+                        index_all_path.display(),
+                        file_k,
+                        im.k,
+                    ));
+                }
                 // The K per-group payloads occupy [HEADER .. HEADER + K*per_group);
                 // the chain anchor follows as a trailer.
-                let data_len = ONION_INDEX_ALL_HEADER_BYTES + file_k * file_per_group;
-                let expected_len = data_len + anchor_len;
-                assert_eq!(
-                    index_all_mmap.len(),
-                    expected_len,
-                    "{}: total size mismatch (expected {}, got {})",
-                    index_all_path.display(),
-                    expected_len,
-                    index_all_mmap.len(),
-                );
+                let expected_len = file_k
+                    .checked_mul(file_per_group)
+                    .and_then(|n| n.checked_add(ONION_INDEX_ALL_HEADER_BYTES + anchor_len));
+                if expected_len != Some(index_all_mmap.len()) {
+                    return Err(format!(
+                        "[OnionPIR:{db_label}] {}: total size mismatch (expected {}, got {})",
+                        index_all_path.display(),
+                        expected_len
+                            .map_or_else(|| "more than usize::MAX".into(), |n| n.to_string()),
+                        index_all_mmap.len(),
+                    ));
+                }
                 println!(
                     "  Index-all: K={}, per_group={:.2} MB, total={:.2} MB",
                     file_k,
@@ -445,7 +507,7 @@ pub(crate) fn setup_onionpir_workers(
             let merkle_tree_tops: Option<Vec<u8>> = {
                 let p = db_dir.join("merkle_onion_tree_tops.bin");
                 if p.exists() {
-                    Some(std::fs::read(&p).expect("read merkle_onion_tree_tops.bin"))
+                    Some(read(&p)?)
                 } else {
                     None
                 }
@@ -453,7 +515,7 @@ pub(crate) fn setup_onionpir_workers(
             let merkle_super_root: Option<Vec<u8>> = {
                 let p = db_dir.join("merkle_onion_root.bin");
                 if p.exists() {
-                    Some(std::fs::read(&p).expect("read merkle_onion_root.bin"))
+                    Some(read(&p)?)
                 } else {
                     None
                 }
@@ -750,7 +812,7 @@ pub(crate) fn setup_onionpir_workers(
         }
     }
 
-    (onionpir_txs, onionpir_infos, onionpir_merkle_per_db)
+    Ok((onionpir_txs, onionpir_infos, onionpir_merkle_per_db))
 }
 
 #[cfg(test)]

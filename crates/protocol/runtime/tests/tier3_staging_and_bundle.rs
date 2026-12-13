@@ -68,7 +68,7 @@ fn staging_script_creates_singleton_v2_catalog_and_rejects_legacy_flags() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let cfg = ServerConfig::load(&candidate);
+    let cfg = ServerConfig::try_load(&candidate).unwrap();
     assert_eq!(cfg.databases.len(), 1);
     let db = &cfg.databases[0];
     assert_eq!(db.name, "main");
@@ -138,7 +138,7 @@ fn staging_script_creates_singleton_v2_catalog_and_rejects_legacy_flags() {
 fn data_bundle_976083_catalog_and_sums_match_attested_proofs() {
     let root = repo_root();
     let bundle_dir = root.join("deploy/data-bundles/976083");
-    let cfg = ServerConfig::load(&bundle_dir.join("databases.toml"));
+    let cfg = ServerConfig::try_load(&bundle_dir.join("databases.toml")).unwrap();
     assert_eq!(cfg.databases.len(), 1);
     let db = &cfg.databases[0];
     assert_eq!(db.name, "main");

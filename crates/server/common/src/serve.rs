@@ -50,7 +50,9 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
     // explicit --bind-address lets operators and deterministic local tests
     // narrow the listener to one interface without a proxy or firewall trick.
     let addr = SocketAddr::new(args.bind_address, args.port);
-    let listener = TcpListener::bind(addr).await.expect("bind");
+    let listener = TcpListener::bind(addr)
+        .await
+        .unwrap_or_else(|error| crate::cli::fatal_cli(format!("cannot listen on {addr}: {error}")));
     println!("Listening on ws://{}", addr);
     println!("  Role: {}", role_name);
     println!(

@@ -474,6 +474,11 @@ pub fn read_exact_secret_v1<const N: usize>(
     secret
 }
 
-pub fn load_runtime_database_v1(base_dir: &Path, descriptor: DatabaseDescriptor) -> MappedDatabase {
-    MappedDatabase::load(base_dir, descriptor)
+/// Load one database for serving; the error names the database and the
+/// cause (see [`MappedDatabase::try_load`]).
+pub fn load_runtime_database_v1(
+    base_dir: &Path,
+    descriptor: DatabaseDescriptor,
+) -> Result<MappedDatabase, String> {
+    MappedDatabase::try_load(base_dir, descriptor)
 }

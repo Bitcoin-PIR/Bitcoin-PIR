@@ -25,7 +25,7 @@ height = 948454
     )
     .unwrap();
 
-    let config = ServerConfig::load(&config_path);
+    let config = ServerConfig::try_load(&config_path).unwrap();
     let db = &config.databases[0];
 
     assert_eq!(
@@ -70,7 +70,7 @@ height = 976083
     )
     .unwrap();
 
-    let config = ServerConfig::load(&config_path);
+    let config = ServerConfig::try_load(&config_path).unwrap();
     assert_eq!(
         config.onion_derived_dir(0),
         dir.join("generations/976083/db0/server-db.onion-derived")
@@ -120,7 +120,6 @@ fn a_config_that_sets_proof_dir_is_refused_with_the_database_name() {
 }
 
 #[test]
-#[should_panic(expected = "database 1 (delta_976083_977000) sets proof_dir")]
 fn loading_a_config_that_sets_proof_dir_stops() {
     let dir = std::env::temp_dir().join(format!(
         "bpir-runtime-config-proof-dir-test-{}",
@@ -129,5 +128,9 @@ fn loading_a_config_that_sets_proof_dir_stops() {
     std::fs::create_dir_all(&dir).unwrap();
     let config_path = dir.join("databases.toml");
     std::fs::write(&config_path, WITH_PROOF_DIR).unwrap();
-    ServerConfig::load(&config_path);
+    let error = ServerConfig::try_load(&config_path).unwrap_err();
+    assert!(
+        error.contains("database 1 (delta_976083_977000) sets proof_dir"),
+        "{error}"
+    );
 }

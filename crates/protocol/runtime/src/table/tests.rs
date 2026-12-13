@@ -69,7 +69,7 @@ fn group_bytes_skips_snapshot_anchor() {
     bytes.extend_from_slice(&tables);
 
     let path = write_temp("snap", &bytes);
-    let st = MappedSubTable::load(&path, params);
+    let st = MappedSubTable::try_load(&path, params).unwrap();
 
     assert_eq!(
         st.data_offset, expected_offset,
@@ -94,7 +94,7 @@ fn group_bytes_skips_snapshot_anchor() {
 fn try_group_bytes_rejects_out_of_range_group_id() {
     let k = INDEX_PARAMS.k;
     let path = write_temp("tgb_range", &index_table_bytes(k));
-    let st = MappedSubTable::load(&path, INDEX_PARAMS);
+    let st = MappedSubTable::try_load(&path, INDEX_PARAMS).unwrap();
 
     assert_eq!(st.try_group_bytes(0).unwrap(), st.group_bytes(0));
     assert!(st.try_group_bytes(k - 1).is_some());
@@ -198,7 +198,7 @@ fn a_database_loads_its_tables_at_the_schema_bin_width() {
     let dir = tempfile::tempdir().unwrap();
     write_anchored_table(dir.path(), "batch_pir_cuckoo.bin", &INDEX_PARAMS);
     write_anchored_table(dir.path(), "chunk_pir_cuckoo.bin", &CHUNK_PARAMS);
-    let db = MappedDatabase::load(dir.path(), descriptor());
+    let db = load_with_manifest(dir.path()).unwrap();
     assert_eq!(db.index.params.slot_size, 13);
     assert_eq!(db.index.params.bin_size(), 52);
     assert_eq!(db.chunk.params.bin_size(), 132);
@@ -238,7 +238,7 @@ fn a_database_loads_its_bucket_merkle_sibling_tables() {
         CHUNK_PARAMS.k,
         2,
     );
-    let db = MappedDatabase::load(dir.path(), descriptor());
+    let db = load_with_manifest(dir.path()).unwrap();
     let rows: Vec<usize> = db
         .bucket_merkle_index_siblings
         .iter()
@@ -278,7 +278,7 @@ fn try_group_bytes_rejects_mmap_overrun_on_an_undersized_sibling_table() {
     bytes.truncate(32 + 2 * 256);
     std::fs::write(&path, bytes).unwrap();
 
-    let db = MappedDatabase::load(dir.path(), descriptor());
+    let db = load_with_manifest(dir.path()).unwrap();
     let table = &db.bucket_merkle_chunk_siblings[0];
     assert!(table.try_group_bytes(0).is_some());
     assert!(
@@ -288,7 +288,6 @@ fn try_group_bytes_rejects_mmap_overrun_on_an_undersized_sibling_table() {
 }
 
 #[test]
-#[should_panic(expected = "[DB:synthetic] sibling table header parse")]
 fn a_database_refuses_a_sibling_table_with_another_magic() {
     let dir = tempfile::tempdir().unwrap();
     write_anchored_table(dir.path(), "batch_pir_cuckoo.bin", &INDEX_PARAMS);
@@ -301,13 +300,16 @@ fn a_database_refuses_a_sibling_table_with_another_magic() {
         INDEX_PARAMS.k,
         3,
     );
-    MappedDatabase::load(dir.path(), descriptor());
+    let error = load_with_manifest(dir.path()).err().unwrap();
+    assert!(
+        error.starts_with("[DB:synthetic] sibling table header parse"),
+        "{error}"
+    );
 }
 
 /// A database whose tables have 20-byte script keys is refused at load,
 /// by name, whichever table it is.
 #[test]
-#[should_panic(expected = "[DB:synthetic] cuckoo header parse")]
 fn a_database_with_a_table_of_another_schema_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     write_anchored_table(dir.path(), "batch_pir_cuckoo.bin", &INDEX_PARAMS);
@@ -316,13 +318,14 @@ fn a_database_with_a_table_of_another_schema_is_refused() {
     let mut bytes = std::fs::read(&chunk).unwrap();
     bytes[4] = 1;
     std::fs::write(&chunk, bytes).unwrap();
-    MappedDatabase::load(dir.path(), descriptor());
+    let error = load_with_manifest(dir.path()).err().unwrap();
+    assert!(
+        error.starts_with("[DB:synthetic] cuckoo header parse"),
+        "{error}"
+    );
 }
 
 #[test]
-#[should_panic(
-    expected = "not a DB V3 table: magic 0xba7cc001c0000004, expected 0xba7cc003c0000004 (snapshot) or 0xba7cc004c0000004 (delta). Refusing to load."
-)]
 fn a_database_with_index_tables_of_another_schema_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     write_anchored_table(dir.path(), "batch_pir_cuckoo.bin", &INDEX_PARAMS);
@@ -331,7 +334,82 @@ fn a_database_with_index_tables_of_another_schema_is_refused() {
     let mut bytes = std::fs::read(&index).unwrap();
     bytes[4] = 1;
     std::fs::write(&index, bytes).unwrap();
-    MappedDatabase::load(dir.path(), descriptor());
+    let error = load_with_manifest(dir.path()).err().unwrap();
+    assert!(
+        error.ends_with(
+            "not a DB V3 table: magic 0xba7cc001c0000004, expected 0xba7cc003c0000004 (snapshot) or 0xba7cc004c0000004 (delta). Refusing to load."
+        ),
+        "{error}"
+    );
+}
+
+/// Write the directory's `MANIFEST.toml`, then load it.
+fn load_with_manifest(dir: &Path) -> Result<MappedDatabase, String> {
+    DbManifest::write_for_dir(dir, "2026-01-01T00:00:00Z").unwrap();
+    MappedDatabase::try_load(dir, descriptor())
+}
+
+#[test]
+fn a_loaded_database_carries_its_manifest_root() {
+    let dir = tempfile::tempdir().unwrap();
+    write_anchored_table(dir.path(), "batch_pir_cuckoo.bin", &INDEX_PARAMS);
+    write_anchored_table(dir.path(), "chunk_pir_cuckoo.bin", &CHUNK_PARAMS);
+    let root = DbManifest::write_for_dir(dir.path(), "2026-01-01T00:00:00Z").unwrap();
+    let raw = std::fs::read(dir.path().join("MANIFEST.toml")).unwrap();
+    assert_eq!(root, pir_core::merkle::sha256(&raw));
+    let db = MappedDatabase::try_load(dir.path(), descriptor()).unwrap();
+    assert_eq!(db.manifest_root, Some(root));
+    assert_eq!(db.manifest.unwrap().files.len(), 2);
+}
+
+#[test]
+fn a_database_directory_without_a_manifest_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    write_anchored_table(dir.path(), "batch_pir_cuckoo.bin", &INDEX_PARAMS);
+    write_anchored_table(dir.path(), "chunk_pir_cuckoo.bin", &CHUNK_PARAMS);
+    let error = MappedDatabase::try_load(dir.path(), descriptor())
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        format!(
+            "[DB:synthetic] no MANIFEST.toml in {}: generate one with \
+             scripts/build_db_manifest.sh. Refusing to load.",
+            dir.path().display()
+        )
+    );
+}
+
+#[test]
+fn a_database_whose_files_differ_from_its_manifest_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    write_anchored_table(dir.path(), "batch_pir_cuckoo.bin", &INDEX_PARAMS);
+    write_anchored_table(dir.path(), "chunk_pir_cuckoo.bin", &CHUNK_PARAMS);
+    std::fs::write(dir.path().join("merkle_bucket_root.bin"), [1u8; 32]).unwrap();
+    DbManifest::write_for_dir(dir.path(), "2026-01-01T00:00:00Z").unwrap();
+    std::fs::write(dir.path().join("merkle_bucket_root.bin"), [2u8; 32]).unwrap();
+    let error = MappedDatabase::try_load(dir.path(), descriptor())
+        .err()
+        .unwrap();
+    assert!(
+        error.starts_with("[DB:synthetic] manifest verification failed:")
+            && error.contains("merkle_bucket_root.bin")
+            && error.ends_with(". Refusing to load."),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_database_directory_without_tables_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("merkle_bucket_root.bin"), [1u8; 32]).unwrap();
+    let error = load_with_manifest(dir.path()).err().unwrap();
+    assert!(
+        error.starts_with("[DB:synthetic] open ")
+            && error.contains("batch_pir_cuckoo.bin")
+            && error.ends_with(". Refusing to load."),
+        "{error}"
+    );
 }
 
 /// An ORAM-only database takes its seeds from the anchor, as DB V3 clients

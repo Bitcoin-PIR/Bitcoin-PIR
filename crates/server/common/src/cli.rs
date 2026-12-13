@@ -180,6 +180,9 @@ pub fn parse_direct_oram_trusted_state_db_arg(spec: &str) -> Result<(u8, PathBuf
     Ok((db_id, PathBuf::from(dir_raw)))
 }
 
+/// Stop a server binary at startup: print `ERROR: <msg>` as one line on
+/// stderr and exit with status 2. Used for bad flags and for configuration
+/// or data the server refuses to serve.
 pub fn fatal_cli(msg: impl AsRef<str>) -> ! {
     eprintln!("ERROR: {}", msg.as_ref());
     std::process::exit(2);

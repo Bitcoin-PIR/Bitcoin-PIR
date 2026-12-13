@@ -126,7 +126,7 @@ async fn main() {
         if args.onion_derived_dir.is_some() {
             fatal_cli("--onion-derived-dir cannot be used with --config; set onion_derived_dir per [[database]] entry");
         }
-        let config = ServerConfig::load(config_path);
+        let config = ServerConfig::try_load(config_path).unwrap_or_else(|e| fatal_cli(e));
         println!(
             "[config] Loaded {} databases from {}",
             config.databases.len(),
@@ -147,16 +147,17 @@ async fn main() {
                 index_params: INDEX_PARAMS,
                 chunk_params: CHUNK_PARAMS,
             };
-            let mut db = load_runtime_database_v1(&db_path, descriptor);
+            let mut db =
+                load_runtime_database_v1(&db_path, descriptor).unwrap_or_else(|e| fatal_cli(e));
             if let Some(proof_dir) = db_cfg.proof_v2_dir.as_ref() {
                 db.db_proof_v2 = Some(
                     load_database_proof_bundle(i as u8, proof_dir).unwrap_or_else(|e| {
-                        panic!(
+                        fatal_cli(format!(
                             "[config] failed to load proof_v2_dir for db {} from {}: {}",
                             db_cfg.name,
                             proof_dir.display(),
                             e
-                        )
+                        ))
                     }),
                 );
                 println!(
@@ -198,7 +199,8 @@ async fn main() {
                 index_params: INDEX_PARAMS,
                 chunk_params: CHUNK_PARAMS,
             },
-        );
+        )
+        .unwrap_or_else(|e| fatal_cli(e));
         let derived_dir = args.onion_derived_dir.clone().unwrap_or_else(|| {
             pir_runtime_core::onion_derived::default_derived_dir(&args.data_dir)
         });
@@ -211,7 +213,8 @@ async fn main() {
     }
 
     let (onionpir_txs, onionpir_infos, onionpir_merkle_per_db) =
-        crate::onion::setup_onionpir_workers(&args, &db_paths, &all_databases);
+        crate::onion::setup_onionpir_workers(&args, &db_paths, &all_databases)
+            .unwrap_or_else(|e| fatal_cli(e));
 
     // ── Build server state ──────────────────────────────────────────────
     // (OnionPIR per-bin Merkle info was built per-DB inside the loading
@@ -258,7 +261,7 @@ async fn main() {
                 .unwrap_or_else(|| "memory-only".into())
         );
         let pool = hint_pool::HintPool::new(pool_config, 0, &state.databases[0])
-            .unwrap_or_else(|e| panic!("HarmonyPIR hint pool init failed: {e}"));
+            .unwrap_or_else(|e| fatal_cli(format!("HarmonyPIR hint pool init failed: {e}")));
         hint_pools.insert(0u8, pool);
     } else {
         println!("  HarmonyPIR V2 hint pool: disabled (use --pool-size to enable)");

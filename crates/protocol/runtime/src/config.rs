@@ -63,12 +63,12 @@ impl ServerConfig {
         toml::from_str(contents).map_err(|e| e.to_string())
     }
 
-    /// Load and parse a TOML config file.
-    pub fn load(path: &Path) -> Self {
+    /// Load and parse a TOML config file. The error names the file.
+    pub fn try_load(path: &Path) -> Result<Self, String> {
         let contents = std::fs::read_to_string(path)
-            .unwrap_or_else(|e| panic!("Failed to read config {}: {}", path.display(), e));
+            .map_err(|e| format!("Failed to read config {}: {}", path.display(), e))?;
         let mut config = Self::from_toml(&contents)
-            .unwrap_or_else(|e| panic!("Failed to parse config {}: {}", path.display(), e));
+            .map_err(|e| format!("Failed to parse config {}: {}", path.display(), e))?;
 
         // Resolve relative paths against the config file's parent directory
         let base_dir = path.parent().unwrap_or(Path::new("."));
@@ -89,7 +89,7 @@ impl ServerConfig {
             }
         }
 
-        config
+        Ok(config)
     }
 
     /// Get the resolved path for a database entry.
