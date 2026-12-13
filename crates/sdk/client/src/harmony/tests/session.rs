@@ -754,3 +754,30 @@ async fn v3_pool_unavailable_falls_back_to_req_harmony_hints_256() {
     mismatch.set_master_key_256(wrong_key);
     assert!(mismatch.load_hints_bytes(&bytes, &db).is_err());
 }
+
+/// The catalog is what the hint server and the query server share, and both
+/// requests are in the leakage profile.
+#[tokio::test]
+async fn fetch_catalog_keeps_the_databases_both_servers_list() {
+    use crate::protocol::test_catalog_frame;
+    use pir_sdk::{BufferingLeakageRecorder, RoundKind};
+    let mut hint = MockTransport::new("mock://hint");
+    let mut query = MockTransport::new("mock://query");
+    hint.enqueue_response(test_catalog_frame(&[(0, 100), (1, 100)]));
+    query.enqueue_response(test_catalog_frame(&[(0, 100)]));
+    let mut client = HarmonyClient::new("mock://hint", "mock://query");
+    let leakage = Arc::new(BufferingLeakageRecorder::new());
+    client.set_leakage_recorder(Some(leakage.clone()));
+    client.connect_with_transport(Box::new(hint), Box::new(query));
+
+    let catalog = client.fetch_catalog().await.unwrap();
+    let ids: Vec<u8> = catalog.databases.iter().map(|db| db.db_id).collect();
+    assert_eq!(ids, [0]);
+    let rounds: Vec<(u8, bool)> = leakage
+        .take_profile("harmony")
+        .rounds
+        .iter()
+        .map(|round| (round.server_id, matches!(round.kind, RoundKind::Info)))
+        .collect();
+    assert_eq!(rounds, [(1, true), (0, true)]);
+}

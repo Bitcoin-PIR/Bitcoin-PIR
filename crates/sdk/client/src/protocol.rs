@@ -398,5 +398,28 @@ pub(crate) fn validate_db_geometry(db: &DatabaseInfo) -> PirResult<()> {
     Ok(())
 }
 
+/// A catalog answer of full snapshots `(db_id, height)` as a wire frame (with
+/// its length prefix), for the tests of the two-server clients. Entries carry
+/// no extension block: seeds and anchor decode to their defaults, the schema
+/// to DB V2.
+#[cfg(test)]
+pub(crate) fn test_catalog_frame(databases: &[(u8, u32)]) -> Vec<u8> {
+    let mut frame = vec![0, 0, 0, 0, RESP_DB_CATALOG_V2, databases.len() as u8];
+    for &(db_id, height) in databases {
+        frame.extend_from_slice(&[db_id, 0, 4]);
+        frame.extend_from_slice(b"main");
+        frame.extend_from_slice(&0u32.to_le_bytes()); // base_height
+        frame.extend_from_slice(&height.to_le_bytes());
+        frame.extend_from_slice(&32u32.to_le_bytes()); // index_bins
+        frame.extend_from_slice(&32u32.to_le_bytes()); // chunk_bins
+        frame.extend_from_slice(&[4, 4]); // index_k, chunk_k
+        frame.extend_from_slice(&0x1234u64.to_le_bytes()); // tag_seed
+        frame.extend_from_slice(&[10, 10, 1]); // dpf_n_index, dpf_n_chunk, has_bucket_merkle
+    }
+    let payload_len = (frame.len() - 4) as u32;
+    frame[..4].copy_from_slice(&payload_len.to_le_bytes());
+    frame
+}
+
 #[cfg(test)]
 mod tests;

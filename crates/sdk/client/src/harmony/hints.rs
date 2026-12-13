@@ -1,23 +1,32 @@
 use super::*;
 
 impl HarmonyClient {
-    /// Fetch the `DatabaseCatalog`. Both Harmony roles answer the catalog
-    /// requests; this uses `hint_conn`.
+    /// Fetch the `DatabaseCatalog`: the databases the hint server and the
+    /// query server both list. Each answers for its own catalog, and a query
+    /// needs the database on both.
     pub(crate) async fn fetch_db_catalog(&mut self) -> PirResult<DatabaseCatalog> {
         let conn = self.hint_conn.as_mut().ok_or(PirError::NotConnected)?;
-        let mut rounds = Vec::new();
-        let catalog = request_catalog(conn.as_mut(), &mut rounds).await;
-        for (request_bytes, response_bytes) in rounds {
-            self.record_round(RoundProfile {
-                kind: RoundKind::Info,
-                server_id: 1,
-                db_id: None,
-                request_bytes,
-                response_bytes,
-                items: Vec::new(),
-            });
+        let mut hint_rounds = Vec::new();
+        let hint_catalog = request_catalog(conn.as_mut(), &mut hint_rounds).await;
+        let conn = self.query_conn.as_mut().ok_or(PirError::NotConnected)?;
+        let mut query_rounds = Vec::new();
+        let query_catalog = match hint_catalog {
+            Ok(_) => request_catalog(conn.as_mut(), &mut query_rounds).await,
+            Err(_) => Ok(DatabaseCatalog::new()),
+        };
+        for (server_id, rounds) in [(1, hint_rounds), (0, query_rounds)] {
+            for (request_bytes, response_bytes) in rounds {
+                self.record_round(RoundProfile {
+                    kind: RoundKind::Info,
+                    server_id,
+                    db_id: None,
+                    request_bytes,
+                    response_bytes,
+                    items: Vec::new(),
+                });
+            }
         }
-        catalog
+        Ok(hint_catalog?.shared_with(&query_catalog?))
     }
 
     /// Ensure the per-group `HarmonyGroup` instances exist for `db_info`

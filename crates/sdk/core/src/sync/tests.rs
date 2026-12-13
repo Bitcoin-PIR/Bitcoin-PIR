@@ -85,6 +85,75 @@ fn test_compute_sync_plan_empty_catalog() {
     assert!(result.is_err());
 }
 
+fn pair_db(db_id: u8, schema: DbSchema, name: &str) -> DatabaseInfo {
+    DatabaseInfo {
+        db_id,
+        kind: DatabaseKind::Full,
+        name: name.into(),
+        height: 100,
+        index_bins: 1000,
+        chunk_bins: 2000,
+        index_k: 75,
+        chunk_k: 80,
+        tag_seed: 7,
+        dpf_n_index: 10,
+        dpf_n_chunk: 11,
+        has_bucket_merkle: true,
+        index_master_seed: 1,
+        chunk_master_seed: 2,
+        anchor_kind: 0,
+        anchor_bytes: Vec::new(),
+        schema,
+    }
+}
+
+#[test]
+fn a_pair_shares_the_databases_both_servers_list() {
+    // The first server lists a DB V2 and a DB V3 snapshot; the second holds
+    // the DB V2 one only, under another name.
+    let first = DatabaseCatalog {
+        databases: vec![
+            pair_db(0, DbSchema::V2, "main"),
+            pair_db(1, DbSchema::V3, "main-v3"),
+        ],
+    };
+    let second = DatabaseCatalog {
+        databases: vec![pair_db(0, DbSchema::V2, "pir2")],
+    };
+    let shared = first.shared_with(&second);
+    assert_eq!(shared.databases.len(), 1);
+    assert_eq!(
+        (shared.databases[0].db_id, shared.databases[0].name.as_str()),
+        (0, "main")
+    );
+    assert_eq!(second.shared_with(&first).databases.len(), 1);
+
+    // 32-byte keys have no database on the pair; 20-byte keys plan db 0.
+    assert!(compute_sync_plan_for_schema(&shared, DbSchema::V3, None).is_err());
+    let plan = compute_sync_plan_for_schema(&shared, DbSchema::V2, None).unwrap();
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].db_id, 0);
+
+    // One `db_id`, two different databases: not shared.
+    let mut other = pair_db(0, DbSchema::V2, "main");
+    other.index_master_seed = 9;
+    let differing = DatabaseCatalog {
+        databases: vec![other],
+    };
+    assert!(first.shared_with(&differing).databases.is_empty());
+    let mut other = pair_db(0, DbSchema::V2, "main");
+    other.height = 101;
+    let differing = DatabaseCatalog {
+        databases: vec![other],
+    };
+    assert!(first.shared_with(&differing).databases.is_empty());
+
+    assert!(first
+        .shared_with(&DatabaseCatalog::new())
+        .databases
+        .is_empty());
+}
+
 #[test]
 fn test_compute_sync_plan_at_tip() {
     let mut catalog = DatabaseCatalog::new();

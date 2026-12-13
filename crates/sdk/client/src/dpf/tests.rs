@@ -1021,3 +1021,37 @@ fn tiny_db_info() -> DatabaseInfo {
         schema: pir_sdk::DbSchema::V2,
     }
 }
+
+/// The client's catalog is what the two servers share, whichever of them
+/// lists more.
+#[tokio::test]
+async fn fetch_catalog_keeps_the_databases_both_servers_list() {
+    use crate::protocol::test_catalog_frame;
+    for (first, second, shared) in [
+        (vec![(0, 100), (1, 100)], vec![(0, 100)], vec![0]),
+        (vec![(0, 100)], vec![(0, 100), (1, 100)], vec![0]),
+        (
+            vec![(0, 100), (1, 100)],
+            vec![(0, 100), (1, 100)],
+            vec![0, 1],
+        ),
+        // One `db_id`, two different databases.
+        (vec![(0, 100)], vec![(0, 101)], vec![]),
+    ] {
+        let mut mock0 = MockTransport::new("wss://mock-0");
+        let mut mock1 = MockTransport::new("wss://mock-1");
+        mock0.enqueue_response(test_catalog_frame(&first));
+        mock1.enqueue_response(test_catalog_frame(&second));
+        let mut client = DpfClient::new("wss://mock-0", "wss://mock-1");
+        client.connect_with_transport(Box::new(mock0), Box::new(mock1));
+        let catalog = client.fetch_catalog().await.unwrap();
+        let ids: Vec<u8> = catalog.databases.iter().map(|db| db.db_id).collect();
+        assert_eq!(ids, shared, "{first:?} and {second:?}");
+        assert_eq!(
+            client
+                .cached_catalog()
+                .map(|catalog| catalog.databases.len()),
+            Some(shared.len())
+        );
+    }
+}

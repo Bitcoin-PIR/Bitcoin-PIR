@@ -218,6 +218,28 @@ pub struct DatabaseInfo {
 }
 
 impl DatabaseInfo {
+    /// Whether `other` describes the same database: the same `db_id` and
+    /// every parameter a query depends on. The name is a label a server
+    /// chooses and is not compared.
+    pub fn same_database(&self, other: &Self) -> bool {
+        self.db_id == other.db_id
+            && self.kind == other.kind
+            && self.height == other.height
+            && self.index_bins == other.index_bins
+            && self.chunk_bins == other.chunk_bins
+            && self.index_k == other.index_k
+            && self.chunk_k == other.chunk_k
+            && self.tag_seed == other.tag_seed
+            && self.dpf_n_index == other.dpf_n_index
+            && self.dpf_n_chunk == other.dpf_n_chunk
+            && self.has_bucket_merkle == other.has_bucket_merkle
+            && self.index_master_seed == other.index_master_seed
+            && self.chunk_master_seed == other.chunk_master_seed
+            && self.anchor_kind == other.anchor_kind
+            && self.anchor_bytes == other.anchor_bytes
+            && self.schema == other.schema
+    }
+
     pub fn schema_version(&self) -> u8 {
         match self.schema {
             DbSchema::V2 => 2,
@@ -378,6 +400,25 @@ impl DatabaseCatalog {
     /// Find a database by ID.
     pub fn get(&self, db_id: u8) -> Option<&DatabaseInfo> {
         self.databases.iter().find(|db| db.db_id == db_id)
+    }
+
+    /// The databases a two-server backend can query: the entries of `self`
+    /// that `other` lists as well, as [`DatabaseInfo::same_database`] tells.
+    /// The servers of a pair answer for their own catalogs, and one of them
+    /// may serve a database the other does not.
+    pub fn shared_with(&self, other: &Self) -> Self {
+        Self {
+            databases: self
+                .databases
+                .iter()
+                .filter(|db| {
+                    other
+                        .get(db.db_id)
+                        .is_some_and(|theirs| db.same_database(theirs))
+                })
+                .cloned()
+                .collect(),
+        }
     }
 
     /// The databases of one script-key schema, each under its own `db_id`.
