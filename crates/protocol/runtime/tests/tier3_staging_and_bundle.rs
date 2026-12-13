@@ -155,9 +155,9 @@ fn data_bundle_976083_catalog_and_sums_match_attested_proofs() {
         assert_eq!(hash.len(), 64);
         assert!(bundle_map.insert(path, hash).is_none(), "dup {path}");
     }
-    assert_eq!(bundle_map.len(), 35);
+    assert_eq!(bundle_map.len(), 32);
 
-    let proof_dir = root.join("web/public/proofs/oram-source/mainnet-976083-v2");
+    let proof_dir = root.join("web/public/proofs/oram-source/mainnet-976083-7680-v3");
     for (disk_name, rel_dest) in [
         (
             "all-artifacts.manifest.sha256",
@@ -208,7 +208,7 @@ fn data_bundle_976083_catalog_and_sums_match_attested_proofs() {
         toml::from_str(&fs::read_to_string(proof_dir.join("server-db-MANIFEST.toml")).unwrap())
             .unwrap();
     let files = manifest["files"].as_table().unwrap();
-    assert_eq!(files.len(), 23);
+    assert_eq!(files.len(), 19);
     for fname in files.keys() {
         let key = format!("generations/976083/db0/server-db/{fname}");
         assert!(bundle_map.contains_key(key.as_str()), "missing {key}");

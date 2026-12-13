@@ -1,6 +1,8 @@
 # Reference catalog of generation 976083 with paths relative to this file:
-# singleton V2 snapshot layout staged by scripts/stage_vpsbg_tier3_generation.sh
-# and verified by scripts/data-bundle.sh.
+# the DB V3 snapshot (attested-builder run mainnet_976083_v3_8611f3f_20261212) in the
+# singleton layout staged by scripts/stage_vpsbg_tier3_generation.sh and verified by
+# scripts/data-bundle.sh. The NTT-form OnionPIR tables are not part of it: a serving
+# host derives them with `onion_prepare`.
 
 [[database]]
 name = "main"
