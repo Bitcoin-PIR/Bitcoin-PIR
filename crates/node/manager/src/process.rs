@@ -10,6 +10,9 @@ use tokio::sync::Mutex;
 
 const MAX_LOG_LINES: usize = 1_000;
 
+/// Longest stderr line, in characters, that a failure message quotes.
+const MAX_ERROR_LINE_CHARS: usize = 500;
+
 /// The server's file name; found through `PATH` when given alone.
 pub const SERVER_BINARY: &str = if cfg!(windows) {
     "unified_server.exe"
@@ -57,6 +60,24 @@ struct ProcessInner {
     child: Option<Child>,
     snapshot: ProcessSnapshot,
     logs: VecDeque<String>,
+    /// Counts started children; a log reader quotes stderr into a failure
+    /// only for the child it was started with.
+    run: u64,
+    /// The last non-empty stderr line of the current child, bounded.
+    last_stderr: Option<String>,
+    /// How the current child exited, when it exited unsuccessfully.
+    failed_exit: Option<String>,
+}
+
+impl ProcessInner {
+    /// `unified_server exited with <status>: <last stderr line>`, or just the
+    /// status when the child printed nothing on stderr.
+    fn failure_message(&self, status: &str) -> String {
+        match &self.last_stderr {
+            Some(line) => format!("unified_server exited with {status}: {line}"),
+            None => format!("unified_server exited with {status}"),
+        }
+    }
 }
 
 /// One log line of a service's process, as the `server-log` event carries it.
@@ -95,6 +116,9 @@ impl ProcessManager {
                 child: None,
                 snapshot: ProcessSnapshot::stopped(settings),
                 logs: VecDeque::new(),
+                run: 0,
+                last_stderr: None,
+                failed_exit: None,
             }),
         }
     }
@@ -151,14 +175,18 @@ impl ProcessManager {
             active_catalog: settings.active_catalog.clone(),
         };
         inner.child = Some(child);
+        inner.run += 1;
+        inner.last_stderr = None;
+        inner.failed_exit = None;
+        let run = inner.run;
         let snapshot = inner.snapshot.clone();
         drop(inner);
         self.emit_status(&snapshot);
         if let Some(stdout) = stdout {
-            self.spawn_log_reader(stdout, "stdout");
+            self.spawn_log_reader(stdout, "stdout", run);
         }
         if let Some(stderr) = stderr {
-            self.spawn_log_reader(stderr, "stderr");
+            self.spawn_log_reader(stderr, "stderr", run);
         }
         Ok(snapshot)
     }
@@ -180,6 +208,7 @@ impl ProcessManager {
             None => inner.snapshot.exit_code = None,
         }
         inner.snapshot.last_error = None;
+        inner.failed_exit = None;
         inner.snapshot.status = ProcessStatus::Stopped;
         inner.snapshot.pid = None;
         let snapshot = inner.snapshot.clone();
@@ -200,20 +229,22 @@ impl ProcessManager {
         self: &Arc<Self>,
         stream: impl tokio::io::AsyncRead + Unpin + Send + 'static,
         label: &'static str,
+        run: u64,
     ) {
         let manager = Arc::clone(self);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stream).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                manager.append_log(label, line).await;
+                manager.append_log(label, line, run).await;
             }
         });
     }
 
-    async fn append_log(&self, label: &str, line: String) {
+    async fn append_log(&self, label: &str, line: String, run: u64) {
         let listening = line.contains("Listening on");
+        let cause = label == "stderr" && is_error_cause(&line);
         let entry = format!("[{label}] {line}");
-        let snapshot = {
+        let (snapshot, failure_updated) = {
             let mut inner = self.inner.lock().await;
             inner.logs.push_back(entry.clone());
             while inner.logs.len() > MAX_LOG_LINES {
@@ -222,13 +253,23 @@ impl ProcessManager {
             if listening && inner.child.is_some() {
                 inner.snapshot.status = ProcessStatus::Running;
             }
-            inner.snapshot.clone()
+            let mut failure_updated = false;
+            if cause && run == inner.run {
+                inner.last_stderr = Some(line.trim().chars().take(MAX_ERROR_LINE_CHARS).collect());
+                // The child can be seen exiting before its last stderr
+                // lines are read; the failure then quotes them as they come.
+                if let Some(status) = inner.failed_exit.clone() {
+                    inner.snapshot.last_error = Some(inner.failure_message(&status));
+                    failure_updated = true;
+                }
+            }
+            (inner.snapshot.clone(), failure_updated)
         };
         self.events.log(&LogLine {
             service: snapshot.service.clone(),
             line: entry,
         });
-        if listening {
+        if listening || failure_updated {
             self.emit_status(&snapshot);
         }
     }
@@ -253,7 +294,9 @@ fn refresh_exit(inner: &mut ProcessInner) {
                 ProcessStatus::Failed
             };
             if !status.success() {
-                inner.snapshot.last_error = Some(format!("unified_server exited with {status}"));
+                let status = status.to_string();
+                inner.snapshot.last_error = Some(inner.failure_message(&status));
+                inner.failed_exit = Some(status);
             }
         }
         Ok(None) => {}
@@ -264,6 +307,13 @@ fn refresh_exit(inner: &mut ProcessInner) {
             inner.snapshot.last_error = Some(format!("Failed to read child status: {error}"));
         }
     }
+}
+
+/// Whether a stderr line can name why the child stopped: not blank and not
+/// Rust's hint to rerun a panic with a backtrace.
+fn is_error_cause(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && !line.starts_with("note: run with `RUST_BACKTRACE=")
 }
 
 /// The executable a service runs: its own `server_binary`, else

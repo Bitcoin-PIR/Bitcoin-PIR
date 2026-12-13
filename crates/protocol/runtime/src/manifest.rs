@@ -1,8 +1,8 @@
 //! DB manifest format and verification.
 //!
-//! Every loaded DB directory may contain a `MANIFEST.toml` listing the
+//! Every loaded DB directory contains a `MANIFEST.toml` listing the
 //! SHA-256 of every file the server is expected to mmap. At startup,
-//! [`MappedDatabase::load`](crate::table::MappedDatabase::load) verifies
+//! [`MappedDatabase::try_load`](crate::table::MappedDatabase::try_load) verifies
 //! the manifest before opening any cuckoo file. The manifest's own
 //! SHA-256 ("manifest root") is returned and stored on the
 //! [`MappedDatabase`](crate::table::MappedDatabase) so later attestation
@@ -10,6 +10,8 @@
 //!
 //! The producer side is `scripts/build_db_manifest.sh` in the repo root;
 //! it walks the DB dir, hashes every file, and emits a deterministic TOML.
+//! [`DbManifest::write_for_dir`] writes the same `[manifest]` and `[files]`
+//! sections (without a `[direct_oram]` section).
 //!
 //! Format:
 //! ```toml
@@ -32,8 +34,9 @@
 //!   that bound root.
 //! - The version must match `SUPPORTED_VERSION`.
 //!
-//! An absent `MANIFEST.toml` is `Ok(None)`: a database directory without
-//! one loads, unattested.
+//! An absent `MANIFEST.toml` is `Ok(None)` here;
+//! [`MappedDatabase::try_load`](crate::table::MappedDatabase::try_load)
+//! refuses such a directory.
 
 use pir_core::merkle::{sha256, Hash256, HASH_SIZE};
 use serde::Deserialize;
@@ -288,6 +291,53 @@ impl DbManifest {
         let (manifest, root) = Self::parse(&raw, &manifest_path.display().to_string())?;
         manifest.verify_dir_contents(base_dir)?;
         Ok(Some((manifest, root)))
+    }
+
+    /// Write `MANIFEST.toml` into `base_dir` listing every regular file
+    /// below it (recursively, excluding `MANIFEST.toml`), the way
+    /// `scripts/build_db_manifest.sh` does without Direct ORAM options:
+    /// paths with forward slashes in byte order, `*_cuckoo.bin` files with
+    /// an all-zero hash (only their presence is verified), every other file
+    /// with its SHA-256. Returns the manifest root.
+    pub fn write_for_dir(base_dir: &Path, generated_at: &str) -> std::io::Result<Hash256> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    walk(root, &path, out)?;
+                } else if kind.is_file() {
+                    let rel = path
+                        .strip_prefix(root)
+                        .map_err(std::io::Error::other)?
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if rel != MANIFEST_FILENAME {
+                        out.push(rel);
+                    }
+                }
+            }
+            Ok(())
+        }
+        let mut files = Vec::new();
+        walk(base_dir, base_dir, &mut files)?;
+        files.sort();
+        let mut text = format!(
+            "[manifest]\nversion = {SUPPORTED_VERSION}\ngenerated_at = \"{generated_at}\"\n\n[files]\n"
+        );
+        for rel in files {
+            let hash = if is_cuckoo_table(&rel) {
+                [0u8; HASH_SIZE]
+            } else {
+                sha256_file(&base_dir.join(&rel))?
+            };
+            text.push_str(&format!("\"{}\" = \"{}\"\n", rel, hex_encode(&hash)));
+        }
+        fs::write(base_dir.join(MANIFEST_FILENAME), text.as_bytes())?;
+        Ok(sha256(text.as_bytes()))
     }
 
     /// Parse and validate a manifest from its exact bytes, without checking

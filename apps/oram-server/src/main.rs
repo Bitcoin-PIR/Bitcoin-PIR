@@ -378,7 +378,7 @@ async fn serve() {
     // ── Load databases ─────────────────────────────────────────────────
     let mut all_databases: Vec<MappedDatabase> = Vec::new();
     let mut db_labels: Vec<(u8, String)> = Vec::new();
-    let config = ServerConfig::load(config_path);
+    let config = ServerConfig::try_load(config_path).unwrap_or_else(|e| fatal_cli(e));
     println!(
         "[config] Loaded {} databases from {}",
         config.databases.len(),
@@ -469,18 +469,18 @@ async fn serve() {
                 true,
             )
             .unwrap_or_else(|e| {
-                panic!(
+                fatal_cli(format!(
                     "failed to open Direct ORAM for db_id={} ({}): {}",
                     db_id, db_label, e
-                )
+                ))
             });
             tables
                 .validate_dataset_binding(&all_databases[db_id as usize])
                 .unwrap_or_else(|error| {
-                    panic!(
+                    fatal_cli(format!(
                         "failed to bind Direct ORAM to verified DB for db_id={} ({}): {}",
                         db_id, db_label, error
-                    )
+                    ))
                 });
             opened.insert(db_id, tables);
         }

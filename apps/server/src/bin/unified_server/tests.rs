@@ -122,7 +122,7 @@ mod harmony_dos_guard_tests {
     fn make_subtable(tag: &str, params: pir_core::params::TableParams) -> MappedSubTable {
         let path = temp_path(tag);
         write_subtable_file(&path, &params, TEST_BINS);
-        let st = MappedSubTable::load(&path, params);
+        let st = MappedSubTable::try_load(&path, params).unwrap();
         // mmap keeps the inode alive; unlink immediately so failing
         // tests don't leak temp files.
         std::fs::remove_file(&path).ok();
@@ -684,8 +684,8 @@ mod onion_schema_tests {
     fn onion_headers(anchor: &ChainAnchor) -> (OnionChunkHeader, OnionIndexMeta) {
         let (chunk, meta) = onion_header_bytes(3, anchor);
         (
-            read_onion_chunk_header(&chunk, "db"),
-            read_onion_index_meta(&meta, "db"),
+            read_onion_chunk_header(&chunk, "db").unwrap(),
+            read_onion_index_meta(&meta, "db").unwrap(),
         )
     }
 
@@ -705,63 +705,105 @@ mod onion_schema_tests {
             (im.k, im.bins_per_table, im.slots_per_bin, im.slot_size),
             (75, 16, 221, 15)
         );
-        assert_onion_matches_db("db", &index, &chunk, &ch, &im);
+        check_onion_matches_db("db", &index, &chunk, &ch, &im).unwrap();
 
         // A delta header carries a 72-byte anchor.
         let (mut delta, _) = onion_header_bytes(4, &ANCHOR);
         delta.resize(36 + 72, 0);
-        assert_eq!(read_onion_chunk_header(&delta, "db").data_offset, 36 + 72);
+        assert_eq!(
+            read_onion_chunk_header(&delta, "db").unwrap().data_offset,
+            36 + 72
+        );
     }
 
     /// Onion tables with the snapshot marker of the schema with 20-byte
     /// script keys.
     #[test]
-    #[should_panic(expected = "[OnionPIR:main] Bad onion chunk cuckoo magic: not a DB V3 table")]
     fn an_onion_chunk_table_of_another_schema_is_refused() {
-        read_onion_chunk_header(&onion_header_bytes(1, &ANCHOR).0, "main");
-    }
-
-    #[test]
-    #[should_panic(expected = "[OnionPIR:main] Bad onion index meta magic: not a DB V3 table")]
-    fn an_onion_index_meta_of_another_schema_is_refused() {
-        read_onion_index_meta(&onion_header_bytes(2, &ANCHOR).1, "main");
-    }
-
-    /// A header without a chain-anchor marker.
-    #[test]
-    #[should_panic(expected = "[OnionPIR:main] Bad onion chunk cuckoo magic: not a DB V3 table")]
-    fn an_onion_table_without_an_anchor_marker_is_refused() {
-        read_onion_chunk_header(&onion_header_bytes(0, &ANCHOR).0, "main");
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "[OnionPIR:main] Bad onion index-all master magic: not a DB V3 table"
-    )]
-    fn an_onion_index_all_file_of_another_schema_is_refused() {
-        onion_anchor_len(
-            ONION_INDEX_ALL_MAGIC ^ (1 << 32),
-            ONION_INDEX_ALL_MAGIC,
-            "main",
-            "onion index-all master",
+        let error = read_onion_chunk_header(&onion_header_bytes(1, &ANCHOR).0, "main")
+            .err()
+            .unwrap();
+        assert!(
+            error.starts_with("[OnionPIR:main] Bad onion chunk cuckoo magic: not a DB V3 table"),
+            "{error}"
         );
     }
 
     #[test]
-    #[should_panic(expected = "Onion INDEX seeds differ")]
-    fn onion_tables_seeded_from_another_anchor_are_refused() {
-        let (index, chunk) = db_tables();
-        let (ch, im) = onion_headers(&OTHER_ANCHOR);
-        assert_onion_matches_db("db", &index, &chunk, &ch, &im);
+    fn an_onion_index_meta_of_another_schema_is_refused() {
+        let error = read_onion_index_meta(&onion_header_bytes(2, &ANCHOR).1, "main")
+            .err()
+            .unwrap();
+        assert!(
+            error.starts_with("[OnionPIR:main] Bad onion index meta magic: not a DB V3 table"),
+            "{error}"
+        );
     }
 
     #[test]
-    #[should_panic(expected = "Onion CHUNK seed differs")]
+    fn truncated_onion_headers_are_refused() {
+        let (chunk, meta) = onion_header_bytes(3, &ANCHOR);
+        let error = read_onion_chunk_header(&chunk[..31], "main").err().unwrap();
+        assert_eq!(
+            error,
+            "[OnionPIR:main] onion chunk cuckoo is 31 bytes, too short for its header"
+        );
+        let error = read_onion_index_meta(&meta[..43], "main").err().unwrap();
+        assert_eq!(
+            error,
+            "[OnionPIR:main] onion index meta is 43 bytes, too short for its header"
+        );
+    }
+
+    /// A header without a chain-anchor marker.
+    #[test]
+    fn an_onion_table_without_an_anchor_marker_is_refused() {
+        let error = read_onion_chunk_header(&onion_header_bytes(0, &ANCHOR).0, "main")
+            .err()
+            .unwrap();
+        assert!(
+            error.starts_with("[OnionPIR:main] Bad onion chunk cuckoo magic: not a DB V3 table"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_onion_index_all_file_of_another_schema_is_refused() {
+        let error = onion_anchor_len(
+            ONION_INDEX_ALL_MAGIC ^ (1 << 32),
+            ONION_INDEX_ALL_MAGIC,
+            "main",
+            "onion index-all master",
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .starts_with("[OnionPIR:main] Bad onion index-all master magic: not a DB V3 table"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn onion_tables_seeded_from_another_anchor_are_refused() {
+        let (index, chunk) = db_tables();
+        let (ch, im) = onion_headers(&OTHER_ANCHOR);
+        let error = check_onion_matches_db("db", &index, &chunk, &ch, &im).unwrap_err();
+        assert_eq!(
+            error,
+            "[OnionPIR:db] Onion INDEX seeds differ from the database's INDEX seeds"
+        );
+    }
+
+    #[test]
     fn an_onion_chunk_table_seeded_from_another_anchor_is_refused() {
         let (index, chunk) = db_tables();
         let (_, im) = onion_headers(&ANCHOR);
         let (ch, _) = onion_headers(&OTHER_ANCHOR);
-        assert_onion_matches_db("db", &index, &chunk, &ch, &im);
+        let error = check_onion_matches_db("db", &index, &chunk, &ch, &im).unwrap_err();
+        assert_eq!(
+            error,
+            "[OnionPIR:db] Onion CHUNK seed differs from the database's CHUNK seed"
+        );
     }
 }
 
@@ -882,7 +924,9 @@ mod db_v3_info_json_pin {
     async fn server() -> UnifiedServerData {
         let dir = tempfile::tempdir().unwrap();
         write_database(dir.path());
-        let db = MappedDatabase::load(
+        pir_runtime_core::manifest::DbManifest::write_for_dir(dir.path(), "2026-01-01T00:00:00Z")
+            .unwrap();
+        let db = MappedDatabase::try_load(
             dir.path(),
             DatabaseDescriptor {
                 name: "main".into(),
@@ -892,7 +936,8 @@ mod db_v3_info_json_pin {
                 index_params: INDEX_PARAMS,
                 chunk_params: CHUNK_PARAMS,
             },
-        );
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
         let args = parse_args_from(vec!["unified_server".into()]);
         let keypair = pir_runtime_core::channel::ChannelKeypair::generate();
         let (state, identity) =

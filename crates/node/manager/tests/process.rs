@@ -103,3 +103,74 @@ async fn stop_clears_a_failure_back_to_stopped() {
     assert_eq!(again.status, ProcessStatus::Stopped);
     assert_eq!((again.exit_code, again.last_error), (None, None));
 }
+
+/// A child that stops with an error line on stderr: the failure quotes the
+/// last non-empty stderr line after the exit status, bounded in length.
+#[tokio::test]
+async fn a_failure_quotes_the_last_stderr_line() {
+    let temporary = tempfile::tempdir().unwrap();
+    let script = temporary.path().join("refusing server.sh");
+    let long = "x".repeat(600);
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho 'Loading'\necho 'first' >&2\necho 'ERROR: [DB:main] no MANIFEST.toml in /data' >&2\necho '' >&2\nexit 2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let long_script = temporary.path().join("long error server.sh");
+    std::fs::write(
+        &long_script,
+        format!("#!/bin/sh\necho '{long}' >&2\nexit 1\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&long_script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let silent_script = temporary.path().join("silent server.sh");
+    std::fs::write(&silent_script, "#!/bin/sh\nexit 4\n").unwrap();
+    std::fs::set_permissions(&silent_script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let catalog = temporary.path().join("databases.toml");
+    std::fs::write(&catalog, "").unwrap();
+
+    for (binary, expected) in [
+        (
+            script,
+            "unified_server exited with exit status: 2: ERROR: [DB:main] no MANIFEST.toml in /data"
+                .to_owned(),
+        ),
+        (
+            long_script,
+            format!(
+                "unified_server exited with exit status: 1: {}",
+                "x".repeat(500)
+            ),
+        ),
+        (
+            silent_script,
+            "unified_server exited with exit status: 4".to_owned(),
+        ),
+    ] {
+        let mut settings = ServiceSettings::new("node", 8091);
+        settings.server_binary = Some(binary);
+        settings.active_catalog = Some(catalog.clone());
+        let manager = Arc::new(ProcessManager::new(
+            Arc::new(NoEvents),
+            Vec::new(),
+            &settings,
+        ));
+        manager.start(settings).await.unwrap();
+        // The exit and the last stderr lines can be seen in either order.
+        let failed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snapshot = manager.snapshot().await.unwrap();
+                if snapshot.status == ProcessStatus::Failed
+                    && snapshot.last_error.as_deref() == Some(expected.as_str())
+                {
+                    break snapshot;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no failure quoting {expected:?}"));
+        assert!(failed.pid.is_none());
+    }
+}

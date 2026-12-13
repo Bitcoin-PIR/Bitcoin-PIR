@@ -16,6 +16,7 @@ use pir_credit::gas::{
 };
 use pir_credit::GasParams;
 use pir_runtime_core::channel::ChannelKeypair;
+use pir_runtime_core::manifest::DbManifest;
 use pir_runtime_core::protocol::{DatabaseProofBundle, Response};
 use pir_runtime_core::table::{DatabaseDescriptor, DatabaseType, MappedDatabase};
 use pir_server_common::cli::parse_args_from;
@@ -125,7 +126,8 @@ impl Engines for Server {
 async fn server() -> (tempfile::TempDir, Arc<Server>) {
     let dir = tempfile::tempdir().unwrap();
     write_database(dir.path());
-    let mut db = MappedDatabase::load(
+    DbManifest::write_for_dir(dir.path(), "2026-01-01T00:00:00Z").unwrap();
+    let mut db = MappedDatabase::try_load(
         dir.path(),
         DatabaseDescriptor {
             name: "main".into(),
@@ -135,7 +137,8 @@ async fn server() -> (tempfile::TempDir, Arc<Server>) {
             index_params: INDEX_PARAMS,
             chunk_params: CHUNK_PARAMS,
         },
-    );
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
     db.db_proof_v2 = Some(proof());
 
     let args = parse_args_from(vec!["server".into()]);
