@@ -192,11 +192,11 @@ Since 2026-12-13, 08:25 UTC, every production host lists one database: `db 0`, t
 | Host | Serves | Release |
 | --- | --- | --- |
 | `pir1` (no TEE) | DPF, the HarmonyPIR hint pool, OnionPIR | `unified_server` r20 (`a015a84e`) |
-| The MacBook node (no TEE) | the second DPF server, HarmonyPIR queries | `unified_server` r19 (`35f562c1`) |
+| The MacBook node (no TEE) | the second DPF server, HarmonyPIR queries | `unified_server` r20 (`a015a84e`) |
 | The Direct ORAM host (SEV-SNP) | Direct ORAM, rebuilt at boot from the DB V3 inputs | `oram_server` r20 (`a015a84e`) |
 
 - **HarmonyPIR** is served from `pir1`'s hint pool, which is computed for `db 0`. While the DB V3 snapshot was `db 1` (§5.3, phase 2) a free connection could not reach it with HarmonyPIR; with DB V3 as `db 0` that limitation is gone.
-- **r19 is the first release built without the DB V2 code** (§5.4). The Direct ORAM host switched to it at 13:20 UTC on 2026-12-13, `pir1` at 13:21 and the MacBook node at 14:36. r20 (`#580`, 17:56 UTC on the Direct ORAM host and `pir1`) adds that a database which cannot be loaded stops startup with a one-line reason, and that a directory without `MANIFEST.toml` is refused; the MacBook node stays on r19. A server of this release answers `0x02`, `0x0a`, `0x53`, `0x55` and `0x60` with its ordinary error for an unknown request (`unsupported request 0x..`) and refuses, at startup and by name, to load a database that is not DB V3.
+- **r19 is the first release built without the DB V2 code** (§5.4). The Direct ORAM host switched to it at 13:20 UTC on 2026-12-13, `pir1` at 13:21 and the MacBook node at 14:36. r20 (`#580`, 17:56 UTC on the Direct ORAM host and `pir1`) adds that a database which cannot be loaded stops startup with a one-line reason, and that a directory without `MANIFEST.toml` is refused; the MacBook node followed at 03:36 UTC on 2026-12-15. A server of this release answers `0x02`, `0x0a`, `0x53`, `0x55` and `0x60` with its ordinary error for an unknown request (`unsupported request 0x..`) and refuses, at startup and by name, to load a database that is not DB V3.
 - **The web client** pins the proof of this database for every engine (`MAINNET_976083_V3_DB_PROOF_PIN` in `web/src/attest-pin.ts`, `dbId: 0`) and publishes the evidence under `web/public/proofs/oram-source/mainnet-976083-7680-v3` with the trust-chain manifest `snapshot_976083_v3_db0.json`. The pin of the Direct ORAM host (`PIR2_TIER3_PIN`) carries the `MEASUREMENT` of the r20 runtime image.
 
 ### 5.2 Attested Build of Mainnet `976,083`
