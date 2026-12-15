@@ -20,7 +20,7 @@
   "license": "MIT",
   "dependencies": {
     "@cashu/cashu-ts": "4.14.1",
-    "@noble/curves": "2.4.0",
+    "@noble/curves": "2.5.0",
     "@noble/hashes": "2.4.0",
     "hash.js": "^1.1.7",
     "pir-sdk-wasm": "file:../crates/sdk/wasm/pkg"
