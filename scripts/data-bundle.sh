@@ -19,6 +19,9 @@
 #         BUNDLE_DIR is deploy/data-bundles/<generation>, whose databases.toml
 #         is the catalog with relative paths. BPIR_BUNDLE_BWLIMIT (rclone
 #         --bwlimit, default off) and BPIR_BUNDLE_TRANSFERS (2) apply.
+#         The bucket is in the EU jurisdiction (<account>.eu.r2.cloudflarestorage.com);
+#         the token needs Object Read & Write on it. Run detached from ssh: a
+#         dropped session kills the upload. A re-run skips what is already there.
 # verify  streams every file of BUNDLE_DIR/SHA256SUMS from URL, the public
 #         base of the generation (https://data.bitcoinpir.org/976083), through
 #         sha256 and compares; SHA256SUMS and databases.toml are compared too.
