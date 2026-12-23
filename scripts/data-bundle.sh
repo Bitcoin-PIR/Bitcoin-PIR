@@ -83,13 +83,12 @@ cmd_upload() {
   # and only its retry finds the object; `verify` is the integrity check.
   local opts=(--s3-chunk-size 128M --s3-upload-cutoff 128M
     --s3-no-check-bucket --s3-no-head
-    --exclude '*.onion-derived/**'
     --transfers "${BPIR_BUNDLE_TRANSFERS:-2}" --checkers 4
     --bwlimit "${BPIR_BUNDLE_BWLIMIT:-off}" --stats 60s --stats-one-line)
   require_no_proof_dir "$bundle/databases.toml"
   catalog_dirs "$bundle/databases.toml" "$root" | while read -r d; do
     echo "== $d"
-    rclone copy "${opts[@]}" "$root/$d" "$remote/$d"
+    rclone copy "${opts[@]}" --exclude '*.onion-derived/**' "$root/$d" "$remote/$d"
   done
   rclone copyto "${opts[@]}" "$bundle/SHA256SUMS" "$remote/SHA256SUMS"
   rclone copyto "${opts[@]}" "$bundle/databases.toml" "$remote/databases.toml"
