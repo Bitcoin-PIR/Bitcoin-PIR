@@ -68,7 +68,7 @@ cmd_hash() {
   require_no_proof_dir "$catalog"
   cd "$root"
   catalog_dirs "$catalog" "$root" | while read -r d; do
-    find "$d" -name '*.onion-derived' -prune -o -type f -print0 | sort -z | while IFS= read -r -d '' f; do
+    find "$d" -name '*.onion-derived' -prune -o -type f -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' f; do
       printf '%s  %s\n' "$(hash_file "$f")" "$f"
     done
   done
