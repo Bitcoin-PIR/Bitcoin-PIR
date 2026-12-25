@@ -28,7 +28,21 @@ fn main() {
     };
 
     println!("cargo:rustc-env=BPIR_GIT_REV={}", rev_with_flag);
-    // Re-run the build script when HEAD or refs change.
-    println!("cargo:rerun-if-changed=../.git/HEAD");
-    println!("cargo:rerun-if-changed=../.git/refs/heads");
+    // Re-run the build script when HEAD or a branch moves. git names the
+    // two paths: the repository is not a fixed number of directories above
+    // this crate, and a worktree keeps them outside its own directory. A
+    // path that does not exist is left out, because cargo takes a missing
+    // one as changed and would rebuild this crate on every invocation.
+    for name in ["HEAD", "refs/heads"] {
+        let path = std::process::Command::new("git")
+            .args(["rev-parse", "--git-path", name])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| std::path::PathBuf::from(s.trim()));
+        if let Some(path) = path.filter(|path| path.exists()) {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
 }
