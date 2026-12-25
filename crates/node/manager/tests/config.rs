@@ -1,7 +1,7 @@
 use pir_node_manager::config::{
-    build_argv, ConfigStore, ServiceSettings, Supervisor, DEFAULT_SERVICE,
+    build_argv, ConfigStore, NodeDirs, ServiceSettings, Supervisor, APP_IDENTIFIER, DEFAULT_SERVICE,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn import_resolves_paths_and_preserves_spaces_as_single_argv_items() {
@@ -264,4 +264,32 @@ fn hand_copied_pir2_settings_reuse_the_current_binary_catalog_and_identity() {
         .any(|pair| pair == ["--identity-server-id", "pir2-macbook-v1"]));
     let snapshot = store.snapshot("pir2").unwrap();
     assert_eq!(snapshot.catalog.unwrap().databases.len(), 0);
+}
+
+#[test]
+fn a_new_node_keeps_its_data_in_the_local_directory_of_the_user() {
+    let dirs = NodeDirs::platform().unwrap();
+    assert!(dirs.config.ends_with(APP_IDENTIFIER));
+    assert!(dirs.data.ends_with(Path::new(APP_IDENTIFIER).join("data")));
+    // On Windows the configuration roams with the user and the data,
+    // which holds database bundles, does not.
+    #[cfg(windows)]
+    {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let roaming = PathBuf::from(std::env::var_os("APPDATA").unwrap());
+        assert!(dirs.data.starts_with(&local), "{}", dirs.data.display());
+        assert!(
+            dirs.config.starts_with(&roaming),
+            "{}",
+            dirs.config.display()
+        );
+        assert!(!dirs.data.starts_with(&roaming));
+    }
+    #[cfg(not(windows))]
+    assert_eq!(
+        dirs.data.parent(),
+        dirs::data_dir()
+            .map(|dir| dir.join(APP_IDENTIFIER))
+            .as_deref()
+    );
 }

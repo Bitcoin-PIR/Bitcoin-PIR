@@ -5,6 +5,8 @@
 //! `node.toml` and run one `unified_server` per `[[service]]` through
 //! `pir-node-manager`, so a node set up in one can be run from the other.
 
+mod bundles;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use pir_node_manager::config::{
     build_argv, local_endpoint, ConfigStore, NodeDirs, NodeRole, ServiceSettings, Supervisor,
@@ -72,6 +74,39 @@ enum Command {
     },
     /// Use a database bundle (a directory with databases.toml) as a service's catalog
     Import { name: String, bundle: PathBuf },
+    /// List the published database bundles this build can download
+    Bundles {
+        /// Ask the download host how large they are
+        #[arg(long)]
+        sizes: bool,
+    },
+    /// Download a published bundle, checking every file against the hashes in this build
+    ///
+    /// Fetches the files the node reads. An unfinished download continues
+    /// where it stopped, also after Ctrl-C.
+    Download {
+        /// A generation `bpir-node bundles` lists
+        generation: String,
+        /// Folder to download into [default: <data>/bundles/<generation>]
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Also fetch an optional part `bpir-node bundles` lists; repeatable
+        #[arg(long = "part", value_name = "PART")]
+        parts: Vec<String>,
+        /// Make the bundle this service's catalog when it is complete
+        #[arg(long, value_name = "SERVICE")]
+        import: Option<String>,
+    },
+    /// Hash a downloaded bundle against the hashes in this build; fails when a file is missing or different
+    Verify {
+        generation: String,
+        /// Folder holding the bundle [default: <data>/bundles/<generation>]
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Also check an optional part; repeatable
+        #[arg(long = "part", value_name = "PART")]
+        parts: Vec<String>,
+    },
     /// Run services in the foreground until interrupted
     ///
     /// Without names, every service. A service that exits is started again
@@ -193,6 +228,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             show_service(&store.service(&name)?);
             Ok(ExitCode::SUCCESS)
         }
+        Command::Bundles { sizes } => runtime()?.block_on(bundles::list(sizes)),
+        Command::Download {
+            generation,
+            dir,
+            parts,
+            import,
+        } => runtime()?.block_on(bundles::download(&store, &generation, dir, parts, import)),
+        Command::Verify {
+            generation,
+            dir,
+            parts,
+        } => runtime()?.block_on(bundles::verify(&store, &generation, dir, parts)),
         Command::Run { services } => {
             let services = select(&store, &services)?;
             runtime()?.block_on(supervise(services))
@@ -368,7 +415,7 @@ async fn supervise(services: Vec<ServiceSettings>) -> Result<ExitCode, String> {
 
 /// Resolves on Ctrl-C and, on Unix, on SIGTERM (what `systemctl stop`
 /// sends).
-async fn interrupted() {
+pub(crate) async fn interrupted() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};

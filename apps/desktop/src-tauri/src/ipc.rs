@@ -309,7 +309,7 @@ pub fn list_bundles(state: State<'_, DesktopState>) -> CommandResult<Vec<BundleE
     Ok(result(bundle::published())?
         .into_iter()
         .map(|bundle| BundleEntry {
-            default_dir: data_dir.join("bundles").join(&bundle.generation),
+            default_dir: bundle.default_dir(&data_dir),
             bundle,
         })
         .collect())

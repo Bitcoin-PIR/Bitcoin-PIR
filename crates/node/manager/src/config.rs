@@ -16,10 +16,15 @@ pub struct NodeDirs {
 
 impl NodeDirs {
     /// The per-user directories of [`APP_IDENTIFIER`], computed the way
-    /// Tauri computes an app's.
+    /// Tauri computes an app's configuration and local data directories.
+    ///
+    /// Data is the local directory: on Windows `AppData\Local`, not the
+    /// `AppData\Roaming` that follows the user between machines, because
+    /// it holds database bundles of tens of gigabytes and catalogs with
+    /// this machine's paths. Elsewhere the two are the same directory.
     pub fn platform() -> Result<Self, String> {
         let config = dirs::config_dir().ok_or("No per-user configuration directory")?;
-        let data = dirs::data_dir().ok_or("No per-user data directory")?;
+        let data = dirs::data_local_dir().ok_or("No per-user data directory")?;
         Ok(Self {
             config: config.join(APP_IDENTIFIER),
             data: data.join(APP_IDENTIFIER).join("data"),
