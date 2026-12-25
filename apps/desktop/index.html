@@ -12,6 +12,7 @@
         <div class="brand"><span class="brand-mark">BP</span><div><strong>BitcoinPIR</strong><span>Node Desktop</span></div></div>
         <nav aria-label="Node management">
           <button class="nav-item active" data-page="overview">Overview</button>
+          <button class="nav-item" data-page="databases">Databases</button>
           <button class="nav-item" data-page="serve">Serve</button>
           <button class="nav-item" data-page="diagnostics">Diagnostics</button>
           <button class="nav-item" data-page="settings">Settings</button>
@@ -37,7 +38,7 @@
           <div class="stats-grid">
             <article class="stat"><span>Process</span><strong id="overview-status">Stopped</strong><small id="overview-pid">No child process</small></article>
             <article class="stat"><span>Local endpoint</span><strong id="overview-endpoint" class="mono small-value">—</strong><small>WebSocket PIR service</small></article>
-            <article class="stat"><span>Active generation</span><strong id="overview-generation" class="small-value">None</strong><small id="overview-databases">Import a bundle to begin</small></article>
+            <article class="stat"><span>Active generation</span><strong id="overview-generation" class="small-value">None</strong><small id="overview-databases">Download or import a database to begin</small></article>
           </div>
 
           <article class="panel">
@@ -63,6 +64,30 @@
             <div class="panel-heading"><div><h2>Protocol health</h2><p>Checks GET_INFO_JSON rather than only checking the child process.</p></div><button id="probe-health">Probe</button></div>
             <input id="health-endpoint" class="full-width mono" type="text" spellcheck="false" aria-label="Health endpoint" />
             <pre id="health-result" class="output compact">No probe yet.</pre>
+          </article>
+        </section>
+
+        <section id="page-databases" class="page">
+          <article class="panel">
+            <div class="panel-heading"><div><h2>Published databases</h2><p>Every file is checked against the SHA-256 this app was built with. The download host is not trusted.</p></div></div>
+            <div id="bundle-list" class="database-list"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-heading"><div><h2>Folder</h2><p>Large files are downloaded here and stay here. An unfinished download continues where it stopped.</p></div></div>
+            <div class="path-row">
+              <input id="bundle-dir" class="mono" type="text" spellcheck="false" aria-label="Download folder" />
+              <button id="browse-bundle-dir">Browse</button>
+            </div>
+            <div id="bundle-parts" class="bundle-parts"></div>
+            <div class="button-row">
+              <button id="download-bundle" class="primary">Download</button>
+              <button id="verify-bundle">Verify</button>
+              <button id="cancel-bundle">Cancel</button>
+            </div>
+            <progress id="bundle-progress" class="hidden" max="1" value="0"></progress>
+            <div id="bundle-status" class="bundle-status"></div>
+            <pre id="bundle-problems" class="output compact hidden"></pre>
           </article>
         </section>
 

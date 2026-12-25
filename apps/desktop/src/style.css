@@ -110,3 +110,16 @@ p { color: var(--muted); margin: 0; font-size: 12px; line-height: 1.55; }
 }
 .service-bar { display: flex; align-items: center; gap: 8px; }
 .service-bar input { width: 120px; }
+.bundle-row { display: grid; grid-template-columns: 24px 110px minmax(150px, 1fr) 190px 170px; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-soft); cursor: pointer; }
+.bundle-row.selected { border-color: #614515; background: var(--accent-dark); }
+.bundle-row input { accent-color: var(--accent); width: auto; }
+.bundle-row strong { font-size: 13px; }
+.bundle-row span { color: var(--muted); font-size: 12px; }
+.bundle-row .bundle-state { text-align: right; color: var(--text); }
+.bundle-parts { display: grid; gap: 9px; margin: 14px 0; }
+.bundle-parts label { display: flex; align-items: center; gap: 8px; }
+progress { display: block; width: 100%; height: 8px; margin-top: 16px; border: 0; border-radius: 4px; overflow: hidden; background: #0d1118; accent-color: var(--accent); }
+progress::-webkit-progress-bar { background: #0d1118; }
+progress::-webkit-progress-value { background: var(--accent); }
+.bundle-status { margin-top: 10px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.bundle-status.error { color: var(--red); }

@@ -21,6 +21,14 @@ tempfile = "3"
 # The version Tauri resolves its application directories with, so both
 # front ends find the same `node.toml`.
 dirs = "7"
+# Bundle downloads (`fetch`). reqwest is in the lockfile through iroh, with
+# this feature. `fetch` configures TLS itself: the ring provider and the
+# Mozilla roots, as the SDK client does for `wss://`.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1"
+# Free space of the download directory.
+fs4 = { version = "1", default-features = false, features = ["sync"] }
 
 [dev-dependencies]
 tokio-tungstenite = { version = "0.24", default-features = false }

@@ -35,6 +35,13 @@ pub fn run() {
             ipc::restart_server,
             ipc::read_logs,
             ipc::probe_endpoint,
+            ipc::list_bundles,
+            ipc::bundle_sizes,
+            ipc::inspect_bundle,
+            ipc::start_bundle_download,
+            ipc::start_bundle_verify,
+            ipc::cancel_bundle_job,
+            ipc::get_bundle_job,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BitcoinPIR Node");

@@ -1,18 +1,22 @@
 use crate::service::ServiceManager;
+use pir_node_manager::bundle::{self, Bundle, BundleEvents, FileState, Job, Progress, Stop, Task};
 use pir_node_manager::config::{local_endpoint, ConfigSnapshot, ConfigStore, DesktopSettings};
+use pir_node_manager::fetch;
 use pir_node_manager::health::{probe, HealthReport};
 use pir_node_manager::process::{ProcessSnapshot, ProcessStatus};
 use pir_runtime_core::config::ServerConfig;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct DesktopState {
     pub config: ConfigStore,
     /// One service manager per service that has been looked at, by name.
     pub processes: Mutex<HashMap<String, Arc<ServiceManager>>>,
+    /// The last bundle download or verification; one runs at a time.
+    pub bundle_job: Mutex<Option<Arc<Job>>>,
 }
 
 impl DesktopState {
@@ -20,7 +24,31 @@ impl DesktopState {
         Self {
             config,
             processes: Mutex::new(HashMap::new()),
+            bundle_job: Mutex::new(None),
         }
+    }
+
+    /// Start a job on `bundle` in `dir`, unless one is running.
+    fn begin_bundle_job(
+        &self,
+        app: &AppHandle,
+        task: Task,
+        bundle: &Bundle,
+        dir: &Path,
+    ) -> Result<Arc<Job>, String> {
+        if !dir.is_absolute() {
+            return Err("Choose a folder: an absolute path".to_owned());
+        }
+        let mut current = self.bundle_job.lock().expect("bundle job mutex");
+        if current
+            .as_ref()
+            .is_some_and(|job| !job.progress().finished())
+        {
+            return Err("Another download or verification is running".to_owned());
+        }
+        let job = Job::new(Arc::new(WindowBundleEvents(app.clone())), task, bundle, dir);
+        *current = Some(Arc::clone(&job));
+        Ok(job)
     }
 
     /// The process manager of a configured service.
@@ -256,4 +284,112 @@ pub async fn probe_endpoint(
         None => local_endpoint(&result(state.config.service(&service))?),
     };
     result(probe(endpoint).await)
+}
+
+/// Bundle progress as the window receives it.
+struct WindowBundleEvents(AppHandle);
+
+impl BundleEvents for WindowBundleEvents {
+    fn progress(&self, progress: &Progress) {
+        let _ = self.0.emit("bundle-progress", progress.clone());
+    }
+}
+
+/// A published bundle, and where this node downloads it by default.
+#[derive(Serialize)]
+pub struct BundleEntry {
+    #[serde(flatten)]
+    pub bundle: Bundle,
+    pub default_dir: PathBuf,
+}
+
+#[tauri::command]
+pub fn list_bundles(state: State<'_, DesktopState>) -> CommandResult<Vec<BundleEntry>> {
+    let data_dir = state.config.settings().data_dir;
+    Ok(result(bundle::published())?
+        .into_iter()
+        .map(|bundle| BundleEntry {
+            default_dir: data_dir.join("bundles").join(&bundle.generation),
+            bundle,
+        })
+        .collect())
+}
+
+/// The size of every file of a bundle, asked of its host.
+#[tauri::command]
+pub async fn bundle_sizes(generation: String) -> CommandResult<Vec<u64>> {
+    let bundle = result(bundle::find(&generation))?;
+    result(fetch::sizes(&bundle).await)
+}
+
+#[tauri::command]
+pub fn inspect_bundle(generation: String, dir: PathBuf) -> CommandResult<Vec<FileState>> {
+    let bundle = result(bundle::find(&generation))?;
+    Ok(bundle::inspect(&bundle, &dir))
+}
+
+/// Download a bundle into `dir` and make it `service`'s catalog. Returns at
+/// once; `bundle-progress` events follow until the job has finished.
+#[tauri::command]
+pub fn start_bundle_download(
+    service: String,
+    generation: String,
+    dir: PathBuf,
+    parts: Vec<String>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> CommandResult<Progress> {
+    result(state.config.service(&service))?;
+    let bundle = result(bundle::find(&generation))?;
+    let job = result(state.begin_bundle_job(&app, Task::Download, &bundle, &dir))?;
+    let progress = job.progress();
+    tauri::async_runtime::spawn(async move {
+        let downloaded = fetch::download(&bundle, &dir, &parts, &job).await;
+        let imported = downloaded.and_then(|()| {
+            let state = app.state::<DesktopState>();
+            state
+                .config
+                .import_bundle(&service, dir)
+                .map_err(Stop::Failed)
+        });
+        job.finish(imported);
+    });
+    Ok(progress)
+}
+
+/// Hash the files of a bundle in `dir` against the published hashes.
+#[tauri::command]
+pub fn start_bundle_verify(
+    generation: String,
+    dir: PathBuf,
+    parts: Vec<String>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> CommandResult<Progress> {
+    let bundle = result(bundle::find(&generation))?;
+    let job = result(state.begin_bundle_job(&app, Task::Verify, &bundle, &dir))?;
+    let progress = job.progress();
+    tauri::async_runtime::spawn(async move {
+        let verified = bundle::verify(&bundle, &dir, &parts, &job).await;
+        job.finish(verified);
+    });
+    Ok(progress)
+}
+
+#[tauri::command]
+pub fn cancel_bundle_job(state: State<'_, DesktopState>) {
+    if let Some(job) = state.bundle_job.lock().expect("bundle job mutex").as_ref() {
+        job.cancel();
+    }
+}
+
+/// The last download or verification of this run of the app, if any.
+#[tauri::command]
+pub fn get_bundle_job(state: State<'_, DesktopState>) -> Option<Progress> {
+    state
+        .bundle_job
+        .lock()
+        .expect("bundle job mutex")
+        .as_ref()
+        .map(|job| job.progress())
 }

@@ -71,6 +71,44 @@ export interface HealthReport {
   info: unknown;
 }
 
+/** One file of a published bundle. `part` is null for a file the node reads. */
+export interface BundleFile {
+  path: string;
+  sha256: string;
+  part: string | null;
+}
+
+/** A database generation this build can download. */
+export interface Bundle {
+  generation: string;
+  url: string;
+  databases: DatabaseConfig[];
+  files: BundleFile[];
+  default_dir: string;
+}
+
+export type FileState = "absent" | "partial" | "present";
+
+export interface BundleProblem {
+  path: string;
+  kind: "missing" | "different";
+}
+
+/** Where a download or a verification stands. */
+export interface BundleProgress {
+  generation: string;
+  dir: string;
+  task: "download" | "verify";
+  phase: "preparing" | "checking" | "downloading" | "done" | "failed" | "cancelled";
+  file: string | null;
+  files_done: number;
+  files_total: number;
+  bytes_done: number;
+  bytes_total: number;
+  problems: BundleProblem[];
+  error: string | null;
+}
+
 interface DesktopError {
   code: string;
   message: string;
@@ -100,3 +138,12 @@ export const restartServer = (service: string) => call<ProcessSnapshot>("restart
 export const readLogs = (service: string) => call<string[]>("read_logs", { service });
 export const probeEndpoint = (service: string, endpoint: string) =>
   call<HealthReport>("probe_endpoint", { service, endpoint: endpoint || null });
+export const listBundles = () => call<Bundle[]>("list_bundles");
+export const bundleSizes = (generation: string) => call<number[]>("bundle_sizes", { generation });
+export const inspectBundle = (generation: string, dir: string) => call<FileState[]>("inspect_bundle", { generation, dir });
+export const startBundleDownload = (service: string, generation: string, dir: string, parts: string[]) =>
+  call<BundleProgress>("start_bundle_download", { service, generation, dir, parts });
+export const startBundleVerify = (generation: string, dir: string, parts: string[]) =>
+  call<BundleProgress>("start_bundle_verify", { generation, dir, parts });
+export const cancelBundleJob = () => call<void>("cancel_bundle_job");
+export const getBundleJob = () => call<BundleProgress | null>("get_bundle_job");
