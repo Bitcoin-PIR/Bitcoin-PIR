@@ -4709,6 +4709,7 @@ dependencies = [
  "fs4",
  "futures-util",
  "hex",
+ "pir-core",
  "pir-runtime-core",
  "pir-sdk-client",
  "reqwest",

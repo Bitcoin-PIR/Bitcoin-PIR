@@ -31,5 +31,7 @@ webpki-roots = "1"
 fs4 = { version = "1", default-features = false, features = ["sync"] }
 
 [dev-dependencies]
+# Builds the small database of `tests/local_dpf.rs`.
+pir-core = { path = "../../protocol/core" }
 tokio-tungstenite = { version = "0.24", default-features = false }
 futures-util = "0.3"

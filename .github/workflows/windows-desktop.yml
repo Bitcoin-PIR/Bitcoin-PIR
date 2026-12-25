@@ -53,8 +53,13 @@ jobs:
         run: node scripts/prepare-sidecar.mjs --release
       - name: Sidecar runs
         run: apps/desktop/src-tauri/binaries/unified_server-x86_64-pc-windows-msvc.exe --version
+      # --include-ignored adds tests/local_dpf.rs of pir-node-manager, the only
+      # ignored test of these packages: two sidecar processes on 127.0.0.1
+      # and one DPF query, on a database of two 128-bin tables it builds.
       - name: Desktop, manager and bpir-node tests
-        run: cargo test --locked -p bpir-desktop -p pir-node-manager -p bpir-node
+        env:
+          BPIR_UNIFIED_SERVER: ${{ github.workspace }}/apps/desktop/src-tauri/binaries/unified_server-x86_64-pc-windows-msvc.exe
+        run: cargo test --locked -p bpir-desktop -p pir-node-manager -p bpir-node -- --include-ignored
       - name: MSI bundle (MSVC shell, MinGW sidecar)
         working-directory: apps/desktop
         run: |
