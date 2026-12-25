@@ -524,21 +524,29 @@ async fn a_download_larger_than_the_free_space_does_not_start() {
 }
 
 #[tokio::test]
-async fn a_folder_with_another_catalog_is_refused_untouched() {
+async fn a_folder_with_another_bundle_is_refused_and_nothing_is_written() {
     let (host, bundle) = serve().await;
-    let (_directory, dir) = target();
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(CATALOG_FILENAME), "# someone else's\n").unwrap();
-    let progress = download(&bundle, &dir, &[]).await;
-    assert_eq!(progress.phase, Phase::Failed);
-    assert!(progress
-        .error
-        .unwrap()
-        .ends_with("is not this bundle's: choose another folder"));
-    assert_eq!(
-        std::fs::read_to_string(dir.join(CATALOG_FILENAME)).unwrap(),
-        "# someone else's\n"
-    );
+    // Whichever of the two text files is someone else's, the other one is
+    // not written beside it.
+    for name in [CATALOG_FILENAME, SUMS_FILENAME] {
+        let (_directory, dir) = target();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), "# someone else's\n").unwrap();
+        let progress = download(&bundle, &dir, &[]).await;
+        assert_eq!(progress.phase, Phase::Failed);
+        assert_eq!(
+            progress.error.unwrap(),
+            format!(
+                "{} is not this bundle's: choose another folder",
+                dir.join(name).display()
+            )
+        );
+        assert_eq!(tree(&dir), [name]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(name)).unwrap(),
+            "# someone else's\n"
+        );
+    }
     assert!(host.requests.lock().unwrap().is_empty());
 }
 
