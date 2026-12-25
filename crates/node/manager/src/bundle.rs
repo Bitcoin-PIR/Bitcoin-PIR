@@ -102,6 +102,23 @@ impl Bundle {
         })
     }
 
+    /// Where a node whose data directory is `data_dir` downloads this
+    /// bundle unless told otherwise.
+    pub fn default_dir(&self, data_dir: &Path) -> PathBuf {
+        data_dir.join("bundles").join(&self.generation)
+    }
+
+    /// The optional parts, in the order of the files.
+    pub fn parts(&self) -> Vec<&str> {
+        let mut parts: Vec<&str> = Vec::new();
+        for part in self.files.iter().filter_map(|file| file.part.as_deref()) {
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+        parts
+    }
+
     /// The files the node reads, and those of the optional `parts` named.
     pub fn selected(&self, parts: &[String]) -> Vec<&BundleFile> {
         self.files

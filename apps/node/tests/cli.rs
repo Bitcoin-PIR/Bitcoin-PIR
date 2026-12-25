@@ -163,3 +163,88 @@ fn run_prints_a_service_log_under_its_name_and_stops_it_on_sigterm() {
         .unwrap();
     assert!(!alive.success(), "the service outlived bpir-node");
 }
+
+#[test]
+fn bundles_lists_what_can_be_downloaded_without_asking_the_host() {
+    let temporary = tempfile::tempdir().unwrap();
+    let listed = bpir_node(temporary.path(), &["bundles"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let listed = stdout(&listed);
+    assert!(listed.contains("976083  https://data.bitcoinpir.org/976083"));
+    assert!(listed.contains("database  main (full @976083)"));
+    assert!(listed.contains("node      28 files\n"));
+    assert!(listed.contains("--part oram-direct-inputs  4 files\n"));
+}
+
+#[test]
+fn verify_fails_and_names_what_a_folder_lacks() {
+    let temporary = tempfile::tempdir().unwrap();
+    let config = temporary.path().join("conf");
+    let folder = temporary.path().join("a bundle");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder_text = folder.to_str().unwrap();
+
+    let empty = bpir_node(&config, &["verify", "976083", "--dir", folder_text]);
+    assert_eq!(empty.status.code(), Some(1));
+    let listed = stdout(&empty);
+    assert!(listed.contains("missing   generations/976083/db0/server-db/MANIFEST.toml\n"));
+    assert!(listed.contains("missing   SHA256SUMS\n"));
+    assert!(!listed.contains("oram-direct-inputs"));
+    assert!(listed.ends_with("30 of 30 files are missing or differ from the published ones.\n"));
+
+    // The two text files as published, one file with other bytes, and the optional part asked for.
+    let published = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/data-bundles/976083");
+    for name in ["SHA256SUMS", "databases.toml"] {
+        let text = std::fs::read_to_string(published.join(name)).unwrap();
+        std::fs::write(folder.join(name), text.replace("\r\n", "\n")).unwrap();
+    }
+    let proof = folder.join("generations/976083/db0");
+    std::fs::create_dir_all(&proof).unwrap();
+    std::fs::write(proof.join("ark.pem"), "not the certificate").unwrap();
+    let partial = bpir_node(
+        &config,
+        &[
+            "verify",
+            "976083",
+            "--dir",
+            folder_text,
+            "--part",
+            "oram-direct-inputs",
+        ],
+    );
+    assert_eq!(partial.status.code(), Some(1));
+    let listed = stdout(&partial);
+    assert!(listed.contains("different generations/976083/db0/ark.pem\n"));
+    assert!(listed
+        .contains("missing   generations/976083/db0/oram-direct-inputs/direct-inputs.sha256\n"));
+    assert!(!listed.contains("SHA256SUMS") && !listed.contains("databases.toml"));
+    assert!(listed.ends_with("32 of 34 files are missing or differ from the published ones.\n"));
+
+    // Without --dir the folder is the node's own.
+    let default = bpir_node(&config, &["verify", "976083"]);
+    assert!(stderr(&default).contains(&format!(
+        "976083 in {}",
+        config.join("data").join("bundles").join("976083").display()
+    )));
+}
+
+#[test]
+fn download_refuses_what_it_cannot_do_before_asking_the_host() {
+    let temporary = tempfile::tempdir().unwrap();
+    for (args, message) in [
+        (&["download", "948454"][..], "No published bundle `948454`"),
+        (
+            &["download", "976083", "--part", "server-db"][..],
+            "Bundle 976083 has no part `server-db`",
+        ),
+        (
+            &["download", "976083", "--import", "nosuch"][..],
+            "No service named `nosuch`",
+        ),
+    ] {
+        let refused = bpir_node(temporary.path(), args);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(stderr(&refused).contains(message), "{}", stderr(&refused));
+    }
+    assert!(!temporary.path().join("data").join("bundles").exists());
+}
