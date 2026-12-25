@@ -44,6 +44,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The vitest tests of the frontend. They run here because this is the
+      # only workflow that installs the frontend's dependencies, and first
+      # because they take under a second once npm ci is done.
+      - name: Frontend tests
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm test
       - name: Install pinned Rust toolchain and the GNU target
         run: |
           rustup toolchain install --profile minimal
@@ -62,6 +70,4 @@ jobs:
         run: cargo test --locked -p bpir-desktop -p pir-node-manager -p bpir-node -- --include-ignored
       - name: MSI bundle (MSVC shell, MinGW sidecar)
         working-directory: apps/desktop
-        run: |
-          npm ci
-          npx tauri build --config src-tauri/tauri.bundle.json --bundles msi
+        run: npx tauri build --config src-tauri/tauri.bundle.json --bundles msi
