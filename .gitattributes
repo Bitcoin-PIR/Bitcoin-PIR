@@ -1,0 +1,5 @@
+# Text files are checked out with LF on every platform, whatever core.autocrlf
+# says. The shell scripts do not run with CRLF, and files such as
+# deploy/data-bundles/*/{SHA256SUMS,databases.toml} are compared byte for byte
+# with their published copies.
+* text=auto eol=lf
