@@ -125,18 +125,31 @@ pub async fn sizes(bundle: &Bundle) -> Result<Vec<u64>, String> {
     sizes_of(&client(&bundle.url)?, bundle, &files).await
 }
 
-/// Write one of the bundle's two text files, unless `dir` already holds
-/// another bundle's.
-fn write_listing(dir: &Path, name: &str, published: &str) -> Result<(), String> {
-    let path = dir.join(name);
-    match std::fs::read(&path) {
-        Ok(found) if found == published.as_bytes() => Ok(()),
-        Ok(_) => Err(format!(
-            "{} is not this bundle's: choose another folder",
-            path.display()
-        )),
-        Err(_) => crate::config::write_atomic(&path, published),
+/// Write the bundle's two text files where `dir` lacks them. When either is
+/// there with another bundle's content, the download is refused and nothing
+/// is written.
+fn write_listings(dir: &Path, bundle: &Bundle) -> Result<(), String> {
+    let mut missing = Vec::new();
+    for (name, published) in [
+        (SUMS_FILENAME, &bundle.sums),
+        (CATALOG_FILENAME, &bundle.catalog),
+    ] {
+        let path = dir.join(name);
+        match std::fs::read(&path) {
+            Ok(found) if found == published.as_bytes() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{} is not this bundle's: choose another folder",
+                    path.display()
+                ))
+            }
+            Err(_) => missing.push((path, published)),
+        }
     }
+    for (path, published) in missing {
+        crate::config::write_atomic(&path, published)?;
+    }
+    Ok(())
 }
 
 fn file_len(path: &Path) -> Option<u64> {
@@ -161,9 +174,7 @@ pub async fn download(
 ) -> Result<(), Stop> {
     bundle.check_parts(parts)?;
     let files = bundle.selected(parts);
-    std::fs::create_dir_all(dir).map_err(|error| format!("create {}: {error}", dir.display()))?;
-    write_listing(dir, SUMS_FILENAME, &bundle.sums)?;
-    write_listing(dir, CATALOG_FILENAME, &bundle.catalog)?;
+    write_listings(dir, bundle)?;
 
     let client = client(&bundle.url)?;
     let sizes = sizes_of(&client, bundle, &files).await?;
