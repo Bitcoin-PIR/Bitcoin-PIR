@@ -1,9 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  bundleSizes,
+  cancelBundleJob,
+  getBundleJob,
   getConfig,
   getProcessState,
   importBundle,
+  inspectBundle,
+  listBundles,
   probeEndpoint,
   readLogs,
   restartServer,
@@ -11,15 +16,35 @@ import {
   saveRawCatalog,
   saveRawSettings,
   saveSettings,
+  startBundleDownload,
+  startBundleVerify,
   startServer,
   stopServer,
+  type Bundle,
+  type BundleProgress,
   type ConfigSnapshot,
   type DatabaseConfig,
   type DesktopSettings,
+  type FileState,
   type LogLine,
   type ProcessSnapshot,
   type ServiceSettings,
 } from "./ipc";
+import {
+  addSample,
+  bytesPerSecond,
+  describeProgress,
+  disabledJobControls,
+  folderLabel,
+  formatBytes,
+  isRunning,
+  optionalParts,
+  problemLines,
+  progressFraction,
+  selectedBytes,
+  selectedFiles,
+  type Sample,
+} from "./pages/databases";
 import {
   databaseKey,
   disabledControls,
@@ -38,6 +63,7 @@ function byId<T extends HTMLElement>(id: string): T {
 
 const pageMetadata: Record<string, [string, string]> = {
   overview: ["Overview", "Your node at a glance"],
+  databases: ["Databases", "Download a published database, or check one"],
   serve: ["Serve", "Choose databases and map directly to unified_server"],
   diagnostics: ["Diagnostics", "Process output and startup verification"],
   settings: ["Settings", "Paths and desktop behavior"],
@@ -54,11 +80,26 @@ let selected = new Set<string>();
 let logLines: string[] = [];
 let healthDirty = false;
 
+// The Databases page: what can be downloaded, and the one job that runs.
+let bundles: Bundle[] = [];
+let chosenBundle = "";
+/** Per generation: file sizes once the host has answered, the folder, what it holds, the optional parts wanted. */
+const bundleSizeLists = new Map<string, number[]>();
+const bundleDirs = new Map<string, string>();
+const bundleStates = new Map<string, FileState[]>();
+const bundleParts = new Map<string, Set<string>>();
+let bundleJob: BundleProgress | null = null;
+let rateSamples: Sample[] = [];
+
 function notify(message: string, error = false): void {
   const notice = byId("notice");
   notice.textContent = message;
   notice.classList.toggle("error", error);
   notice.classList.remove("hidden");
+}
+
+function notifyError(error: unknown): void {
+  notify(error instanceof Error ? error.message : String(error), true);
 }
 
 function clearNotice(): void {
@@ -130,7 +171,7 @@ function renderConfig(): void {
   const count = config.catalog?.database.length ?? 0;
   byId("overview-databases").textContent = count
     ? `${count} database${count === 1 ? "" : "s"} configured`
-    : "Import a bundle to begin";
+    : "Download or import a database to begin";
   byId("argv-preview").textContent = config.argv.length
     ? config.argv.map((argument) => JSON.stringify(argument)).join(" \\\n  ")
     : "No arguments yet.";
@@ -169,7 +210,7 @@ function renderDatabases(): void {
   if (!draft.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "Import a database bundle from Overview to configure the catalog.";
+    empty.textContent = "Download a database from Databases, or import one from Overview, to configure the catalog.";
     list.append(empty);
     return;
   }
@@ -231,6 +272,135 @@ function renderDatabases(): void {
     row.append(checkbox, dbId, name, path, height, actions);
     list.append(row);
   });
+}
+
+function partsOf(generation: string): Set<string> {
+  let parts = bundleParts.get(generation);
+  if (!parts) {
+    parts = new Set();
+    bundleParts.set(generation, parts);
+  }
+  return parts;
+}
+
+function renderBundles(): void {
+  const running = isRunning(bundleJob);
+  const list = byId("bundle-list");
+  list.replaceChildren(
+    ...bundles.map((bundle) => {
+      const parts = partsOf(bundle.generation);
+      const sizes = bundleSizeLists.get(bundle.generation) ?? null;
+      const row = document.createElement("label");
+      row.className = `bundle-row${bundle.generation === chosenBundle ? " selected" : ""}`;
+
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "bundle";
+      radio.checked = bundle.generation === chosenBundle;
+      radio.disabled = running;
+      radio.addEventListener("change", () => {
+        chosenBundle = bundle.generation;
+        renderBundles();
+      });
+
+      const generation = document.createElement("strong");
+      generation.className = "mono";
+      generation.textContent = bundle.generation;
+
+      const databases = document.createElement("span");
+      databases.textContent = bundle.databases
+        .map((database) => `${database.name} · ${database.type} ${database.base_height ? `${database.base_height}→${database.height}` : `@${database.height}`}`)
+        .join(", ");
+
+      const size = document.createElement("span");
+      const bytes = selectedBytes(bundle, sizes, parts);
+      size.textContent = `${bytes === null ? "" : `${formatBytes(bytes)} · `}${selectedFiles(bundle, parts).length} files`;
+
+      const state = document.createElement("span");
+      state.className = "bundle-state";
+      state.textContent = running && bundleJob?.generation === bundle.generation
+        ? `${bundleJob.task === "verify" ? "Verifying" : bundleJob.phase === "downloading" ? "Downloading" : "Checking"} ${Math.floor(progressFraction(bundleJob) * 100)}%`
+        : folderLabel(bundle, bundleStates.get(bundle.generation) ?? null, parts);
+
+      row.append(radio, generation, databases, size, state);
+      return row;
+    }),
+  );
+
+  const bundle = bundles.find((entry) => entry.generation === chosenBundle);
+  const dir = byId<HTMLInputElement>("bundle-dir");
+  dir.value = bundle ? bundleDirs.get(bundle.generation) ?? "" : "";
+  dir.disabled = running || !bundle;
+  byId<HTMLButtonElement>("browse-bundle-dir").disabled = running || !bundle;
+  byId("bundle-parts").replaceChildren(
+    ...(bundle ? optionalParts(bundle, bundleSizeLists.get(bundle.generation) ?? null) : []).map((part) => {
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = partsOf(chosenBundle).has(part.name);
+      checkbox.disabled = running;
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) partsOf(chosenBundle).add(part.name);
+        else partsOf(chosenBundle).delete(part.name);
+        renderBundles();
+      });
+      const size = part.bytes === null ? "" : `${formatBytes(part.bytes)}, `;
+      label.append(checkbox, ` Also ${part.name} (${size}${part.files} files; this node does not read them)`);
+      return label;
+    }),
+  );
+  const disabled = disabledJobControls(bundleJob, Boolean(bundle && dir.value));
+  byId<HTMLButtonElement>("download-bundle").disabled = disabled.download;
+  byId<HTMLButtonElement>("verify-bundle").disabled = disabled.verify;
+  byId<HTMLButtonElement>("cancel-bundle").disabled = disabled.cancel;
+
+  const bar = byId<HTMLProgressElement>("bundle-progress");
+  const status = byId("bundle-status");
+  const problems = byId("bundle-problems");
+  bar.classList.toggle("hidden", !running);
+  if (bundleJob) bar.value = progressFraction(bundleJob);
+  status.textContent = bundleJob ? describeProgress(bundleJob, bytesPerSecond(rateSamples)) : "";
+  status.classList.toggle("error", bundleJob?.phase === "failed");
+  const lines = bundleJob ? problemLines(bundleJob) : [];
+  problems.textContent = lines.join("\n");
+  problems.classList.toggle("hidden", lines.length === 0);
+}
+
+/** Look again at what the folder of each bundle holds. */
+async function inspectBundles(): Promise<void> {
+  await Promise.all(bundles.map(async (bundle) => {
+    const dir = bundleDirs.get(bundle.generation);
+    if (dir) bundleStates.set(bundle.generation, await inspectBundle(bundle.generation, dir));
+    else bundleStates.delete(bundle.generation);
+  }));
+  renderBundles();
+}
+
+/** Show the Databases page: the list at once, then the sizes its host reports. */
+async function openDatabases(): Promise<void> {
+  bundles = await listBundles();
+  if (!bundles.some((bundle) => bundle.generation === chosenBundle)) chosenBundle = bundles[0]?.generation ?? "";
+  for (const bundle of bundles) {
+    if (!bundleDirs.has(bundle.generation)) bundleDirs.set(bundle.generation, bundle.default_dir);
+  }
+  bundleJob = await getBundleJob() ?? bundleJob;
+  await inspectBundles();
+  await Promise.all(bundles.filter((bundle) => !bundleSizeLists.has(bundle.generation)).map(async (bundle) => {
+    bundleSizeLists.set(bundle.generation, await bundleSizes(bundle.generation));
+    renderBundles();
+  }));
+}
+
+async function showBundleProgress(progress: BundleProgress): Promise<void> {
+  bundleJob = progress;
+  rateSamples = addSample(rateSamples, progress, Date.now());
+  renderBundles();
+  if (isRunning(progress)) return;
+  await inspectBundles();
+  if (progress.task === "download" && progress.phase === "done") {
+    applyConfig(await getConfig(current));
+    notify("Database downloaded and set as this service's catalog. Review Serve, then start the node.");
+  }
 }
 
 function settingsFromServeForm(): DesktopSettings {
@@ -308,8 +478,35 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(".nav-item")) 
     const [title, subtitle] = pageMetadata[page];
     byId("page-title").textContent = title;
     byId("page-subtitle").textContent = subtitle;
+    if (page === "databases") void openDatabases().catch(notifyError);
   });
 }
+
+byId("bundle-dir").addEventListener("input", () => {
+  bundleDirs.set(chosenBundle, byId<HTMLInputElement>("bundle-dir").value.trim());
+});
+byId("bundle-dir").addEventListener("change", () => void inspectBundles().catch(notifyError));
+byId("browse-bundle-dir").addEventListener("click", () => perform(async () => {
+  const path = await open({ directory: true, multiple: false, title: "Select the folder to download into" });
+  if (typeof path !== "string") return;
+  bundleDirs.set(chosenBundle, path);
+  await inspectBundles();
+}, "Folder updated."));
+
+/** Show the job just started. Its reports can arrive before the command's answer, so ask for the latest. */
+async function showStartedJob(): Promise<void> {
+  const job = await getBundleJob();
+  if (job) await showBundleProgress(job);
+}
+byId("download-bundle").addEventListener("click", () => perform(async () => {
+  await startBundleDownload(current, chosenBundle, bundleDirs.get(chosenBundle) ?? "", [...partsOf(chosenBundle)]);
+  await showStartedJob();
+}, "Download started. It continues while this window is closed to the tray."));
+byId("verify-bundle").addEventListener("click", () => perform(async () => {
+  await startBundleVerify(chosenBundle, bundleDirs.get(chosenBundle) ?? "", [...partsOf(chosenBundle)]);
+  await showStartedJob();
+}, "Verification started."));
+byId("cancel-bundle").addEventListener("click", () => perform(cancelBundleJob, "Cancelling."));
 
 byId("start-node").addEventListener("click", () => perform(async () => {
   processSnapshot = await startServer(current);
@@ -378,6 +575,10 @@ await listen<LogLine>("server-log", (event) => {
   logLines.push(event.payload.line);
   if (logLines.length > 1000) logLines.shift();
   showLogs();
+});
+
+await listen<BundleProgress>("bundle-progress", (event) => {
+  void showBundleProgress(event.payload).catch(notifyError);
 });
 
 await perform(() => showService(current), "Node configuration loaded.");
