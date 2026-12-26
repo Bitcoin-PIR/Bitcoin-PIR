@@ -62,17 +62,20 @@ jobs:
       # Same tool versions as web-build.yml; the installed wasm-pack and
       # wasm-bindgen-cli are cached with the Cargo state, so after the first
       # run `cargo install` finds them already installed.
-      - name: Cache Cargo registry + target + WASM tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      # The cache web-build.yml stores: the same build of pir-sdk-wasm and the
+      # same tools. This job stores none of its own; the paths must be the
+      # same list as there.
+      - name: Restore web-build's Cargo registry + target + WASM tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
             ${{ runner.temp }}/wasm-pack
-          key: ${{ runner.os }}-cargo-node-monitor-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-web-build-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-node-monitor-
+            ${{ runner.os }}-cargo-web-build-
 
       - name: Install pinned WASM tools without executing a remote installer
         run: |

@@ -93,6 +93,10 @@ jobs:
       # a pull request reads main's cache and stores none. Its own copy of
       # target (0.5 to 1.2 GB a job) could be read by that pull request
       # alone, and the repository has 10 GB for all caches.
+      # The WASM tools installed below are part of the cache: cargo install
+      # then finds them and builds nothing (it took about 170 s a run). The
+      # directory job of node-monitor.yml restores this cache too, so the
+      # paths here and there must stay the same list.
       - name: Restore Cargo registry + target
         id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -101,6 +105,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
+            ${{ runner.temp }}/wasm-pack
           # Keep a workflow-specific cache key so PR validation cannot reuse
           # incompatible artifacts from release or live-integration jobs.
           key: ${{ runner.os }}-cargo-web-build-${{ hashFiles('**/Cargo.lock') }}
@@ -157,4 +162,5 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
+            ${{ runner.temp }}/wasm-pack
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
