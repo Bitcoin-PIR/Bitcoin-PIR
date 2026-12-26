@@ -73,8 +73,13 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install --profile minimal
 
-      - name: Cache Cargo registry + target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      # Restored here, stored by the last step of the job, and only on main:
+      # a pull request reads main's cache and stores none. Its own copy of
+      # target (0.5 to 1.2 GB a job) could be read by that pull request
+      # alone, and the repository has 10 GB for all caches.
+      - name: Restore Cargo registry + target
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -116,6 +121,16 @@ jobs:
           [ "$SERVER1_UP" = true ] || filter=test_wsconnection_reconnect_roundtrip
           cargo test -p pir-sdk-client --test integration_test -- --ignored --test-threads=1 --nocapture $filter
 
+      - name: Save Cargo registry + target (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   integration-onion:
     # The `onion` feature builds libonionpir from source (CMake + GCC), a
     # slow compile, so it has its own job and cache.
@@ -139,8 +154,9 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install --profile minimal
 
-      - name: Cache Cargo registry + target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Restore Cargo registry + target
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -174,6 +190,16 @@ jobs:
         # Quoted to keep YAML from parsing `::` as a mapping.
         run: "cargo test -p pir-sdk-client --features onion --test integration_test -- --ignored --test-threads=1 --nocapture onion_tests::"
 
+      - name: Save Cargo registry + target (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   leakage-canary:
     # Many live WebSocket connections: runs after the integration job, only
     # when its probe reached server 1 (so on schedule or dispatch only), every
@@ -200,8 +226,9 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install --profile minimal
 
-      - name: Cache Cargo registry + target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Restore Cargo registry + target
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -240,6 +267,16 @@ jobs:
           }
           run_harmony_invariants || run_harmony_invariants
 
+      - name: Save Cargo registry + target (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   leakage-canary-onion:
     # OnionPIR needs only pir1, so its canary runs after the OnionPIR job and
     # does not wait on server 1.
@@ -262,8 +299,9 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install --profile minimal
 
-      - name: Cache Cargo registry + target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Restore Cargo registry + target
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -287,6 +325,16 @@ jobs:
               --ignored --exact --test-threads=1 --nocapture
           done
 
+      - name: Save Cargo registry + target (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   oram-live:
     # The Direct ORAM TEE host: what scripts/oram-host-check.sh runs after its
     # boot wait, against the pins in web/src.
@@ -306,8 +354,9 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install --profile minimal
 
-      - name: Cache Cargo registry + target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Restore Cargo registry + target
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -336,3 +385,13 @@ jobs:
           cargo run --locked -q -p pir-sdk-client --example oram_local_smoke -- \
             --server "$server" --db-id 0 \
             --padded-slots 25
+
+      - name: Save Cargo registry + target (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
