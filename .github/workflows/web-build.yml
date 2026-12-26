@@ -89,8 +89,13 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
-      - name: Cache Cargo registry + target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      # Restored here, stored by the last step of the job, and only on main:
+      # a pull request reads main's cache and stores none. Its own copy of
+      # target (0.5 to 1.2 GB a job) could be read by that pull request
+      # alone, and the repository has 10 GB for all caches.
+      - name: Restore Cargo registry + target
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -143,3 +148,13 @@ jobs:
       - name: Build production web bundle
         working-directory: web
         run: npm run build-web
+
+      - name: Save Cargo registry + target (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
