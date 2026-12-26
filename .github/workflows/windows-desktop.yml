@@ -39,6 +39,13 @@ jobs:
         shell: bash
     env:
       CARGO_TERM_COLOR: never
+      # The compiler cache of the Rust lanes (rust-ci.yml): pushes to main
+      # write it, pull requests only read it. Incremental compilation is off
+      # because sccache cannot cache it.
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}
+      RUSTC_WRAPPER: sccache
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,6 +63,8 @@ jobs:
         run: |
           rustup toolchain install --profile minimal
           rustup target add x86_64-pc-windows-gnu
+      - name: Install sccache compiler cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Sidecar (MinGW)
         working-directory: apps/desktop
         run: node scripts/prepare-sidecar.mjs --release
@@ -71,3 +80,11 @@ jobs:
       - name: MSI bundle (MSVC shell, MinGW sidecar)
         working-directory: apps/desktop
         run: npx tauri build --config src-tauri/tauri.bundle.json --bundles msi
+      - name: Report sccache compiler-cache statistics
+        if: always()
+        run: |
+          if [[ -n "${SCCACHE_PATH:-}" ]]; then
+            "$SCCACHE_PATH" --show-stats
+          else
+            echo "sccache was unavailable before stats collection" >&2
+          fi
