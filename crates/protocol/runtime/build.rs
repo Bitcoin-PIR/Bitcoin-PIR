@@ -13,7 +13,12 @@ fn main() {
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|| "unknown".to_string());
 
-    // Append "-dirty" if the working tree has uncommitted changes.
+    // Append "-dirty" if the working tree has uncommitted changes when this
+    // script runs. That is the first build and each build after HEAD or a
+    // branch moved (see the end of this function), not each build: an edit
+    // that is not committed does not bring the flag up to date. Watching
+    // every tracked file would, at the cost of rebuilding this crate and the
+    // crates that depend on it after any edit.
     let dirty = std::process::Command::new("git")
         .args(["status", "--porcelain"])
         .output()
