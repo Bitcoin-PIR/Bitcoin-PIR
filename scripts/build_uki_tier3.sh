@@ -22,8 +22,7 @@ EOF
 
 # The baked tunnel client is part of MEASUREMENT: pin the exact official
 # static release (cloudflared-linux-amd64) so unnoticed build-host drift can
-# never change the image. Refresh both values together, only with a new image
-# (docs/runbooks/uki-build.md section 2).
+# never change the image. Refresh both values together, only with a new image.
 TIER3_CLOUDFLARED_VERSION=2026.10.4
 TIER3_CLOUDFLARED_SHA256=ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42
 
@@ -354,7 +353,7 @@ echo "cmdline:                  $CMDLINE"
 echo
 
 # ─── Build the UKI ─────────────────────────────────────────────────────────
-ukify build \
+SOURCE_DATE_EPOCH=0 ukify build \
     --linux="$KERNEL" \
     --initrd="$CUSTOM_INITRD" \
     --cmdline="$CMDLINE" \
