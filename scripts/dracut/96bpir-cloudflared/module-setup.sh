@@ -10,7 +10,7 @@
 # pulled in. Just the binary itself (~36 MB).
 #
 # The tunnel token does NOT live in the initramfs (and therefore is
-# not in MEASUREMENT). At runtime cloudflared-run.sh sources it from
+# not in MEASUREMENT). At runtime cloudflared-run.sh parses it as data from
 # /home/pir/data/cloudflared/tunnel.env on the rootfs partition,
 # which is bind-mounted by 97bpir-tier3-init/bpir-tier3-init.sh
 # before runsvdir takes over. This makes the UKI operator-agnostic —
