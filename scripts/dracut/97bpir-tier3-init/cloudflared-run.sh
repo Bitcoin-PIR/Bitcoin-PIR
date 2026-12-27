@@ -5,7 +5,7 @@
 # (started by /sbin/bpir-tier3-init) execs this; if cloudflared exits,
 # runit restarts it after a 1s delay.
 #
-# The token is sourced from /home/pir/data/cloudflared/tunnel.env on
+# The token is read from /home/pir/data/cloudflared/tunnel.env on
 # the rootfs partition, NOT from the initramfs cpio. The bind mount
 # of /sysroot/home/pir/data → /home/pir/data is set up by
 # /sbin/bpir-tier3-init before runsvdir takes over, so by the time
@@ -13,7 +13,7 @@
 # we FATAL out — runit will keep restart-looping until the operator
 # fixes it). tunnel.env defines TUNNEL_TOKEN=<base64-jwt>.
 #
-# Why runtime-sourced: keeping the token out of the cpio means the
+# Why runtime-loaded: keeping the token out of the cpio means the
 # UKI bytes (and therefore MEASUREMENT) are operator-agnostic — see
 # docs/history/PHASE3_SLICE3_REPRO_PLAN.md sub-task 3 (option b). Trade-off
 # vs the old in-cpio path: if the rootfs mount fails we lose the
@@ -50,11 +50,41 @@ if mkdir -p "$CLOUDFLARED_LOG_DIR" 2>/dev/null && : >>"$CLOUDFLARED_LOG" 2>/dev/
     awk '/^nameserver/{ print "[cloudflared-run] " $0 }' /etc/resolv.conf 2>/dev/null
 fi
 
-# Source then explicitly export — `. /file` populates the shell's
-# vars but does NOT export them, so a child process (cloudflared)
-# launched via exec would not inherit TUNNEL_TOKEN unless we export.
+# Parse TUNNEL_TOKEN as plain data from the unmeasured data disk without
+# evaluating the file as shell or importing any other environment variables.
+read_tunnel_token() {
+    awk '
+        {
+            sub(/\r$/, "")
+            if ($0 ~ /^[ \t]*(#|$)/) next
+            line = $0
+            sub(/^[ \t]*(export[ \t]+)?/, "", line)
+            if (line !~ /^TUNNEL_TOKEN[ \t]*=/) next
+            sub(/^TUNNEL_TOKEN[ \t]*=[ \t]*/, "", line)
+            sub(/[ \t]+$/, "", line)
+            if (length(line) >= 2) {
+                first = substr(line, 1, 1)
+                last = substr(line, length(line), 1)
+                if ((first == "\"" && last == "\"") || (first == "\047" && last == "\047")) {
+                    line = substr(line, 2, length(line) - 2)
+                }
+            }
+            if (line !~ /^[A-Za-z0-9._+\/=-]+$/) {
+                bad = 1
+                exit 1
+            }
+            val = line
+            seen++
+        }
+        END {
+            if (bad || seen == 0 || val == "") exit 1
+            print val
+        }
+    ' "$1"
+}
+
 TUNNEL_ENV=/home/pir/data/cloudflared/tunnel.env
-if [ ! -r "$TUNNEL_ENV" ]; then
+if [ ! -f "$TUNNEL_ENV" ] || [ ! -r "$TUNNEL_ENV" ]; then
     echo "[cloudflared-run] FATAL: $TUNNEL_ENV not readable" >&2
     echo "[cloudflared-run]   provision via Slice 2 SSH:" >&2
     echo "[cloudflared-run]   mkdir -p /home/pir/data/cloudflared && \\" >&2
@@ -62,14 +92,13 @@ if [ ! -r "$TUNNEL_ENV" ]; then
     sleep 5
     exit 1
 fi
-. "$TUNNEL_ENV"
-export TUNNEL_TOKEN
-
-if [ -z "$TUNNEL_TOKEN" ]; then
-    echo "[cloudflared-run] FATAL: TUNNEL_TOKEN not set after sourcing $TUNNEL_ENV" >&2
+unset TUNNEL_TOKEN
+if ! TUNNEL_TOKEN=$(read_tunnel_token "$TUNNEL_ENV") || [ -z "$TUNNEL_TOKEN" ]; then
+    echo "[cloudflared-run] FATAL: TUNNEL_TOKEN missing or invalid in $TUNNEL_ENV" >&2
     sleep 5
     exit 1
 fi
+export TUNNEL_TOKEN
 
 # Wait for unified_server to listen on 8091 before starting cloudflared.
 # Without this gate, the tunnel comes up to a dead origin and we serve
