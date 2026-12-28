@@ -7,6 +7,9 @@ usage() {
 usage: vpsbg-production-status.sh [--server-id ID] [--status-url URL]
 
 GETs /servers/{id} from the VPSBG API and the host's public /status.json.
+The host serves /status.json only while it builds the ORAM at boot. Without
+it, oram_status=serving means the host accepts a WebSocket upgrade, and
+oram_status=unavailable that it does not.
 USAGE
 }
 
@@ -36,6 +39,7 @@ curl --fail --silent --show-error --max-time 20 -H 'Accept: application/json' \
   "image_id=\(.state.measured_boot.kernel_image.id // "unavailable")",
   "image_name=\(.state.measured_boot.kernel_image.name // "unavailable")"'
 
+origin=$(sed -E 's#^([a-z]+://[^/?]+).*#\1#' <<<"$status_url")
 case "$status_url" in
   *\?*) status_url="$status_url&ts=$(date -u +%s)" ;;
   *) status_url="$status_url?ts=$(date -u +%s)" ;;
@@ -50,5 +54,15 @@ if status=$(curl --fail --silent --max-time 20 -H 'Accept: application/json' \
     "oram_hard_stop_seconds=\(.hard_stop_seconds)",
     "oram_reason=\(.reason)"' <<<"$status" || echo 'oram_status=unparseable'
 else
-  echo 'oram_status=unavailable'
+  # 101 accepts the upgrade; curl then waits for data until --max-time, so
+  # its exit status is ignored.
+  code=$(curl --silent --max-time 5 --http1.1 -o /dev/null -w '%{http_code}' \
+    -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    "$origin") || true
+  if [[ "$code" == 101 ]]; then
+    echo 'oram_status=serving'
+  else
+    echo 'oram_status=unavailable'
+  fi
 fi
