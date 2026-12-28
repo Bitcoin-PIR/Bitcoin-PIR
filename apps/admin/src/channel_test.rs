@@ -6,7 +6,7 @@
 //!    also verify ARK→ASK→VCEK and the report signature.
 //! 2. REQ_HANDSHAKE via `pir_sdk_client::channel::establish`, which
 //!    derives the session key.
-//! 3. REQ_PING and REQ_GET_INFO through the encrypted channel.
+//! 3. REQ_PING, REQ_GET_INFO and REQ_GET_INFO_JSON through the encrypted channel.
 //!
 //! This checks the protocol. That cloudflared only ever sees ciphertext
 //! after the handshake would take a packet capture to show.
@@ -159,5 +159,31 @@ pub async fn run(args: ChannelTestArgs) -> Result<(), String> {
         "get_info:       ok (encrypted, payload {} bytes after variant)",
         info.len() - 1
     );
+
+    // REQ_GET_INFO_JSON = 0x03 → RESP_GET_INFO_JSON = 0x03.
+    let json = secure
+        .roundtrip(&[1, 0, 0, 0, 0x03])
+        .await
+        .map_err(|e| format!("get_info_json (encrypted): {e}"))?;
+    if json.first() != Some(&0x03) {
+        return Err(format!(
+            "expected RESP_GET_INFO_JSON (0x03) inside encrypted reply, got {:02x?}",
+            json.first()
+        ));
+    }
+    let json: serde_json::Value = serde_json::from_slice(&json[1..])
+        .map_err(|e| format!("get_info_json (encrypted): {e}"))?;
+    match json["started_at_unix"].as_u64() {
+        Some(started) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs());
+            println!(
+                "server started: unix {started} ({} s ago; server-reported)",
+                now.saturating_sub(started)
+            );
+        }
+        None => println!("server started: not reported (older server build)"),
+    }
     Ok(())
 }
