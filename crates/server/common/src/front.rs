@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::Sink;
 use pir_credit::gas::OnionGeometry;
@@ -60,6 +60,10 @@ pub struct Front {
     /// Direct ORAM only (the `oram_server` binary): the databases carry no
     /// table data, so every other query request is refused.
     pub oram_only: bool,
+    /// When this process finished loading, in Unix seconds by the host's
+    /// clock (`started_at_unix` in `GET_INFO_JSON`), so an operator can tell
+    /// whether the server restarted. Informational.
+    pub started_at_unix: u64,
 }
 
 /// One request frame on its connection, as the connection loop hands it to
@@ -239,6 +243,7 @@ impl Front {
                 .expect("the access policy serializes"),
             self.access.queue_wait().as_millis()
         ));
+        json.push_str(&format!(r#","started_at_unix":{}"#, self.started_at_unix));
         json.push('}');
         json
     }
@@ -331,6 +336,9 @@ impl Front {
             serve_hints: args.serve_hints,
             serve_queries: args.serve_queries,
             oram_only,
+            started_at_unix: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
         }
     }
 }

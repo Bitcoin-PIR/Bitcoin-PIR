@@ -149,7 +149,7 @@ async fn server() -> (tempfile::TempDir, Arc<Server>) {
         chunk_ntt_bytes: 13_340_016_640,
         ..Default::default()
     })];
-    let front = Front::new(
+    let mut front = Front::new(
         &args,
         state,
         identity,
@@ -159,6 +159,7 @@ async fn server() -> (tempfile::TempDir, Arc<Server>) {
         false,
     )
     .await;
+    front.started_at_unix = 1_700_000_000;
     (dir, Arc::new(Server { front }))
 }
 
@@ -214,7 +215,7 @@ async fn shared_answer(server: &Arc<Server>, request: &[u8]) -> Option<Vec<u8>> 
 
 const CATALOG: &str = "6000000016010000046d61696e00000000d3e40e0008000000100000004b504980c60d6a64b944030401015b079d89a844b84d81d17776011c3550015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5ad3e40e0002032008";
 const INFO: &str = "480000000108000000100000004b504980c60d6a64b9445b079d89a844b84d81d17776011c3550015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5ad3e40e00";
-const INFO_JSON: &str = r#"{"index_bins_per_table":8,"chunk_bins_per_table":16,"index_k":75,"chunk_k":80,"tag_seed":"0x44b9646a0dc68049","index_dpf_n":3,"chunk_dpf_n":4,"index_slots_per_bin":4,"index_slot_size":13,"chunk_slots_per_bin":3,"chunk_slot_size":44,"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":0,"dpf_chunk_round":0,"dpf_index_sibling_pass":[],"dpf_chunk_sibling_pass":[0],"tree_tops":5,"onion_register_keys":200,"onion_index_query":84050,"onion_chunk_query":214774,"harmony_pool_entry":2,"harmony_index_sibling_set":[],"harmony_chunk_sibling_set":[0],"harmony_query_index":0,"harmony_query_chunk":0}}},"credits":{"enabled":false,"required":false,"access":{"dpf":{"mode":"free"},"harmony":{"mode":"free"},"onion":{"mode":"free"},"oram":{"mode":"free"}},"free_queue_wait_ms":10000}}"#;
+const INFO_JSON: &str = r#"{"index_bins_per_table":8,"chunk_bins_per_table":16,"index_k":75,"chunk_k":80,"tag_seed":"0x44b9646a0dc68049","index_dpf_n":3,"chunk_dpf_n":4,"index_slots_per_bin":4,"index_slot_size":13,"chunk_slots_per_bin":3,"chunk_slot_size":44,"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":0,"dpf_chunk_round":0,"dpf_index_sibling_pass":[],"dpf_chunk_sibling_pass":[0],"tree_tops":5,"onion_register_keys":200,"onion_index_query":84050,"onion_chunk_query":214774,"harmony_pool_entry":2,"harmony_index_sibling_set":[],"harmony_chunk_sibling_set":[0],"harmony_query_index":0,"harmony_query_chunk":0}}},"credits":{"enabled":false,"required":false,"access":{"dpf":{"mode":"free"},"harmony":{"mode":"free"},"onion":{"mode":"free"},"oram":{"mode":"free"}},"free_queue_wait_ms":10000},"started_at_unix":1700000000}"#;
 const PROOF: &str = "4c0000000c02000009000000e0e0e0e0e0e0e0e0e007000000b0b0b0b0b0b0b005000000505050505002000000640a02000000610a170000005b6d616e69666573745d0a76657273696f6e203d20310a";
 
 #[tokio::test]
