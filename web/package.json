@@ -31,7 +31,7 @@
     "typescript": "^5.0.0",
     "vite": "^8.4.2",
     "vite-plugin-wasm": "^3.6.0",
-    "vitest": "^3.2.7",
+    "vitest": "^4.1.12",
     "ws": "^8.23.2"
   }
 }
