@@ -4,7 +4,7 @@ name: Web client build + tests
 # pinned OnionPIR C++ artifact and checks it byte-for-byte, builds the wasm
 # crate for wasm32 (wasm-pack), typechecks web/src (`npm run build` =
 # `tsc --noEmit`), runs the vitest suite, and builds the production bundle
-# with its CSP check (`npm run build-web`).
+# with its lockfile and CSP checks (`npm run build-web`).
 
 on:
   push:

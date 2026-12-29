@@ -1,0 +1,63 @@
+name: npm audit
+
+# Advisory scan of the two npm lockfiles. `npm audit --package-lock-only`
+# reads package-lock.json and asks the registry for advisories against the
+# exact versions in it. Nothing is installed or built, so the job does not
+# need the wasm package that web/ links to.
+#
+# Every dependency is covered, the test and build tooling included: that
+# tooling runs on developer machines and in CI. A fix that needs a major
+# version is not proposed by Dependabot (its group in dependabot.yml takes
+# minor and patch versions, and apps/desktop is not in it at all), so this
+# job is where such a finding shows up.
+#
+# Advisory-only, like audit.yml — do NOT add it to the branch-protection
+# required checks: new advisories appear without any code change. The weekly
+# scheduled run is the primary signal; the push/PR runs only catch lockfile
+# changes that introduce an already-known-vulnerable version.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/package-lock.json'
+      - 'apps/desktop/package-lock.json'
+      - '.github/workflows/npm-audit.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'web/package-lock.json'
+      - 'apps/desktop/package-lock.json'
+      - '.github/workflows/npm-audit.yml'
+  workflow_dispatch:
+  # Weekly sweep, right after the cargo one in audit.yml (Monday 06:23 UTC).
+  schedule:
+    - cron: '29 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  npm-audit:
+    name: npm audit (${{ matrix.directory }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [web, apps/desktop]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24.18.0'
+
+      - name: Run npm audit
+        working-directory: ${{ matrix.directory }}
+        run: npm audit --package-lock-only
