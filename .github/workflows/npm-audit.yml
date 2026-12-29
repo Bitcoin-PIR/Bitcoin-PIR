@@ -6,10 +6,11 @@ name: npm audit
 # need the wasm package that web/ links to.
 #
 # Every dependency is covered, the test and build tooling included: that
-# tooling runs on developer machines and in CI. A fix that needs a major
-# version is not proposed by Dependabot (its group in dependabot.yml takes
-# minor and patch versions, and apps/desktop is not in it at all), so this
-# job is where such a finding shows up.
+# tooling runs on developer machines and in CI. Dependabot does not propose
+# every fix: its group in dependabot.yml takes minor and patch versions (an
+# update that needs a major version is dropped, not raised on its own), and
+# it ignores the @tauri-apps packages tied to the Rust crates. This job is
+# where a finding in those shows up.
 #
 # Advisory-only, like audit.yml — do NOT add it to the branch-protection
 # required checks: new advisories appear without any code change. The weekly

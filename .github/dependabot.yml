@@ -7,6 +7,7 @@ updates:
   - package-ecosystem: npm
     directories:
       - /web
+      - /apps/desktop
     schedule:
       interval: weekly
       day: tuesday
@@ -29,6 +30,24 @@ updates:
       # The package is a local build artifact with no registry version, so
       # there is nothing for Dependabot to update.
       - dependency-name: "pir-sdk-wasm"
+      # apps/desktop: `tauri build` stops when @tauri-apps/api or an
+      # @tauri-apps/plugin-* package is not on the same major.minor as its
+      # Rust crate (`tauri`, `tauri-plugin-*`), and the crates are bumped by
+      # hand (see the top of this file). Move these in the same change as
+      # the crates.
+      - dependency-name: "@tauri-apps/api"
+      - dependency-name: "@tauri-apps/plugin-*"
+      # web: @noble/curves pins @noble/hashes exactly, and @scure/bip32 (not a
+      # direct dependency, so Dependabot does not move it) pins both. A bump
+      # of one alone leaves a second copy in the lockfile, which
+      # web/scripts/verify-lockfile.mjs refuses. The versions below need an
+      # @scure/bip32 release on the same pair; closing a grouped pull request
+      # does not stop Dependabot from proposing it again. Later versions are
+      # still proposed. Drop an entry once main is past it.
+      - dependency-name: "@noble/curves"
+        versions: ["2.5.1", "2.5.2"]
+      - dependency-name: "@noble/hashes"
+        versions: ["2.5.1"]
 
   - package-ecosystem: github-actions
     directory: /
