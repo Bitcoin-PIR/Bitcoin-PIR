@@ -41,7 +41,10 @@ let client: ReturnType<typeof fakeClient>;
 beforeEach(() => {
   vi.clearAllMocks();
   client = fakeClient();
-  mocks.wasmConstructor.mockImplementation(() => client);
+  // Called with `new`: vitest 4 constructs the implementation, so it cannot be an arrow function.
+  mocks.wasmConstructor.mockImplementation(function () {
+    return client;
+  });
   mocks.verifyDatabaseProofs.mockResolvedValue(undefined);
 });
 
