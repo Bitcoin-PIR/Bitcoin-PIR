@@ -69,6 +69,7 @@ async fn test_wsconnection_reconnect_roundtrip() {
 #[cfg(feature = "onion")]
 mod onion_tests {
     use super::*;
+    use pir_sdk::PirClient;
     use pir_sdk_client::OnionClient;
 
     #[tokio::test]
