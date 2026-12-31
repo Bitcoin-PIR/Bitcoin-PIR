@@ -204,7 +204,7 @@ DRIVER_LIST="virtio_pci virtio_blk $SEV_DRIVER_LIST"
 echo "generating attested-builder Tier 3 initrd..."
 SOURCE_DATE_EPOCH=0 dracut --force --no-hostonly --reproducible --nostrip \
     --compress zstd --no-early-microcode \
-    --omit "drm bpir-verify bpir-cloudflared bpir-unified-server bpir-tier3-init bpir-pir2-sealed-provisioner bhtm-proof-init" \
+    --omit "busybox drm bpir-verify bpir-cloudflared bpir-unified-server bpir-tier3-init bpir-pir2-sealed-provisioner bhtm-proof-init" \
     --add "bpir-attested-builder bpir-builder-tier3-init" \
     --add-drivers " $DRIVER_LIST " \
     --kver "$KVER" \
@@ -237,6 +237,18 @@ if [ -n "$MISSING_ITEMS" ]; then
     exit 1
 fi
 echo "initrd required files confirmed"
+if ! grep -q "usr/bin/kmod" <<< "$INITRD_LISTING"; then
+    echo "error: initrd missing usr/bin/kmod" >&2
+    exit 1
+fi
+if ! grep -Eq '(^|[[:space:]]|/)s?bin/modprobe' <<< "$INITRD_LISTING"; then
+    echo "error: initrd missing modprobe" >&2
+    exit 1
+fi
+if grep -Eq '(^|[[:space:]]|/)s?bin/(modprobe|mount)[[:space:]]+->.*busybox' <<< "$INITRD_LISTING"; then
+    echo "error: initrd symlinks modprobe or mount to busybox (breaks .ko.zst / mount -L)" >&2
+    exit 1
+fi
 
 CMDLINE="rdinit=/sbin/bpir-builder-tier3-init console=ttyS0,115200 console=tty1 quiet loglevel=3"
 echo "cmdline:                    $CMDLINE"
