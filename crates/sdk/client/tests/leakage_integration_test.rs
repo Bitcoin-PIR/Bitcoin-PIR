@@ -345,6 +345,47 @@ async fn dpf_query_profile(shs: &[ScriptHash]) -> QueryProfile {
     .await
 }
 
+/// OnionPIR equivalent of [`dpf_query_profile`].
+#[cfg(feature = "onion")]
+async fn onion_query_profile(shs: &[ScriptHash]) -> QueryProfile {
+    with_transport_retry("onion query_batch", move || async move {
+        let recorder = Arc::new(BufferingLeakageRecorder::new());
+        let mut client = OnionClient::new(&onion_url());
+        client.set_leakage_recorder(Some(recorder.clone()));
+        client.connect().await?;
+        let catalog = client.fetch_catalog().await?;
+        let main = common::main_db(&catalog)?;
+        let (k_index, k_chunk, db_id) = (main.index_k as usize, main.chunk_k as usize, main.db_id);
+        common::admit_onion_live(&mut client, db_id, &DatabaseProofPolicy::mainnet()).await?;
+        client.query_batch(shs, db_id).await?;
+        client.disconnect().await.ok();
+        Ok(QueryProfile {
+            profile: recorder.take_profile("onion"),
+            k_index,
+            k_chunk,
+        })
+    })
+    .await
+}
+
+/// Fetch just the catalog K values for OnionPIR (no query), retrying
+/// transient transport flakes. Used by the multi-query collision test,
+/// which needs `(k_index, k_chunk)` to assert K-padding on profiles it
+/// already captured via [`run_onion_batch_query`].
+#[cfg(feature = "onion")]
+async fn onion_catalog_k() -> (usize, usize) {
+    with_transport_retry("onion catalog probe", || async {
+        let mut client = OnionClient::new(&onion_url());
+        client.connect().await?;
+        let catalog = client.fetch_catalog().await?;
+        let main = common::main_db(&catalog)?;
+        let k = (main.index_k as usize, main.chunk_k as usize);
+        client.disconnect().await.ok();
+        Ok(k)
+    })
+    .await
+}
+
 // ─── DPF tests ──────────────────────────────────────────────────────────────
 
 /// Drive a single not-found DPF query and assert per-message invariants.
