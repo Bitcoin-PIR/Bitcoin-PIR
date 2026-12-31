@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-27/AjoOq/ryhqaW6MpbG5eiddU/DR3EUcvocUWSgMlA='; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:*; worker-src 'self' blob:; manifest-src 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-WwMNPL3h3JVoIcBTJJh9luF8pa74L1PsukoQJaqXRUw='; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:*; worker-src 'self' blob:; manifest-src 'self'">
     <title>Bitcoin PIR</title>
     <link rel="icon" href="/brand/bitcoinpir-mark.svg" type="image/svg+xml" />
     <style>
@@ -94,7 +94,7 @@
         .backend-picker-head a:hover { color: var(--accent-ink); }
         .scheme-list {
             display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 10px;
         }
         .scheme {
@@ -673,7 +673,7 @@
                 </div>
                 <!-- Update with the database generation (DATABASE_ROOT_ROTATION_RUNBOOK.md §3). -->
                 <p style="margin: 0 0 12px; font-size: 13px; color: var(--ink-mute);">
-                    Data: block 976,083. Later transactions are not included. DPF requires both servers to use this snapshot.
+                    Data: block 976,083. Later transactions are not included.
                 </p>
                 <div class="scheme-list" role="tablist" aria-label="PIR backend">
                     <button type="button" class="scheme tab-btn active" data-tab="oram" role="tab" aria-selected="true" aria-controls="tab-oram">
@@ -681,9 +681,6 @@
                     </button>
                     <button type="button" class="scheme tab-btn" data-tab="onionpir" role="tab" aria-selected="false" aria-controls="tab-onionpir">
                         <span class="name">OnionPIR</span>
-                    </button>
-                    <button type="button" class="scheme tab-btn" data-tab="dpf" role="tab" aria-selected="false" aria-controls="tab-dpf">
-                        <span class="name">DPF-PIR</span>
                     </button>
                 </div>
             </section>
@@ -739,223 +736,6 @@
                     </div>
                 </div>
             </section>
-
-        <!-- ═══ DPF Tab ═══ -->
-        <div id="tab-dpf" class="tab-content">
-          <p class="service-notice" style="margin: 16px 0; padding: 10px 14px; background: #fff9ee; border: 1px solid #f7931a; border-radius: 6px; font-size: 14px;">
-              DPF-PIR needs two independent servers. Server 1 is run on a best-effort basis and may be offline; OnionPIR and ORAM TEE need only one server.
-          </p>
-          <div class="grid">
-            <!-- LEFT COLUMN -->
-            <div class="col">
-
-                <!-- Query composer card -->
-                <section class="card">
-                    <div class="card-head">
-                        <div class="card-title"><span class="num">02</span><span>Query composer</span></div>
-                    </div>
-                    <div class="card-body">
-                        <div class="step">
-                            <label for="scriptPubkeys">Bitcoin address(es) or scriptPubKey hex <span style="font-family:var(--mono); font-weight:500; color:var(--ink-faint); letter-spacing:0; text-transform:none;">· one per line</span></label>
-                            <textarea id="scriptPubkeys" rows="4" class="addr-input" spellcheck="false" placeholder="Paste Bitcoin addresses (bc1..., 1..., 3...) or raw scriptPubKey hex, one per line...">1D4HSHPJxoPLqiBNFNarz34dcWPLvpiaeb
-bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
-                            <div id="conversionNote" class="conversion-note" style="display: none;"></div>
-
-                            <details id="examplesDetail" style="margin-top: 14px;">
-                                <summary style="cursor: pointer; font-size: 11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color: var(--ink-mute);">Load examples</summary>
-                                <div class="examples" style="margin-top: 10px; display: flex; flex-direction: column; gap: 12px;">
-                                    <div class="ex-section" style="margin-top:0;">
-                                        <div class="ex-head">Known in dataset <span class="count">· 8 types</span></div>
-                                        <div class="chips">
-                                            <button class="example-btn" data-spk="76a91484407a2fe50de7b97ef1a80613b41d06af8fa38788ac">P2PKH</button>
-                                            <button class="example-btn" data-spk="0014528aa6fb623acd8f574abc89508e0a42cde57b8b">P2WPKH</button>
-                                            <button class="example-btn" data-spk="a914977824b90abfb1175a736e7020ac376702953adc87">P2SH</button>
-                                            <button class="example-btn" data-spk="51201c29857ea48bc3c477c9509aafe901a61940f1ac29215f588cb250291f30fe8a">P2TR</button>
-                                            <button class="example-btn" data-spk="0020ebb7d608cfce01578d4e07aa9a82e6a9cff4ae9194a7dce148d87c8dfdc7b55e">P2WSH</button>
-                                            <button class="example-btn" data-spk="512102ab5dbba9d81acbadae5ade8ae7ad1fbae2ffc9b566fc408117377f6ae1cea6e221037e8a78ba439913d64c68cd2606ddd48e5e9a58ef03635a543ba4a34a92f6785e2103bcc4e113b8deda823848e07c157d7b341098a5c97851bfd6315d6fe54a85a74a53ae">1-of-3 multisig</button>
-                                            <button class="example-btn" data-spk="512102f4aef682535628a7e0492b2b5db1aa312348c3095e0258e26b275b25b10290e62120434e54525052545900000014000042e4a3aa79d50000000005f5e1000100000052ae">1-of-2 multisig</button>
-                                            <button class="example-btn" id="loadDiverseBtn">mix</button>
-                                        </div>
-                                    </div>
-                                    <div class="ex-section">
-                                        <div class="ex-head">Top whales <span class="count">· in dataset</span></div>
-                                        <div class="chips">
-                                            <button class="example-btn whale" data-spk="76a9143cb4b67770d4c1c4539c6b9397e865a05c47c55688ac">P2PKH #1</button>
-                                            <button class="example-btn whale" data-spk="76a914d35128db955305f78f550b2b3edd603c198b16d788ac">P2PKH #2</button>
-                                            <button class="example-btn whale" data-spk="76a9145dcf8d3e1445997806e569b546a2b9d85fe637c188ac">P2PKH #3</button>
-                                            <button class="example-btn whale" data-spk="00146cc553856b233afc1e18fba7f39a724b460a12b3">P2WPKH #1</button>
-                                            <button class="example-btn whale" data-spk="0014c2a2f99dac2bdc8323bfe47e76211fdf310e2bac">P2WPKH #2</button>
-                                            <button class="example-btn whale" data-spk="a9140e9feac0552727db096a8731289d952b5babd0e087">P2SH #1</button>
-                                            <button class="example-btn whale" data-spk="a9148c86d4a4ef15972d636fb87b4acc6bec78baf13487">P2SH #2</button>
-                                            <button class="example-btn whale" data-spk="00207f6b0309fb368f6c956ec910c747d3af7c8ce57a8f0aef36361675a5047ae012">P2WSH #1</button>
-                                            <button class="example-btn whale" data-spk="00203a4f7395b03caf1d7f080cfa3f045d39dc325e04f4c1cf231a868c4632b62b69">P2WSH #2</button>
-                                        </div>
-                                    </div>
-                                    <div class="ex-section">
-                                        <div class="ex-head">Excluded whales <span class="count">· &gt; 100 UTXOs, not in DB</span></div>
-                                        <div class="chips">
-                                            <button class="example-btn excluded" data-spk="76a914000000000000000000000000000000000000000088ac">P2PKH · 376k</button>
-                                            <button class="example-btn excluded" data-spk="76a914fa0692278afe508514b5ffee8fe5e97732ce066988ac">P2PKH · 161k</button>
-                                            <button class="example-btn excluded" data-spk="76a9149f21a07a0c7c3cf65a51f586051395762267cdaf88ac">P2PKH · 117k</button>
-                                            <button class="example-btn excluded" data-spk="0014c015c65276d5f38d599d445c4cb03aa7aa0dc365">P2WPKH · 128k</button>
-                                            <button class="example-btn excluded" data-spk="001409e4581b5a796feffc1c4f0669206e801cb7a9eb">P2WPKH · 338k</button>
-                                            <button class="example-btn excluded" data-spk="a914ea6b832a05c6ca578baa3836f3f25553d41068a587">P2SH · 215k</button>
-                                            <button class="example-btn excluded" data-spk="a9140c42e8868812fccabb2c364390539106cd5fa8d987">P2SH · 51k</button>
-                                            <button class="example-btn excluded" data-spk="a91456483d546400fc354bab9fc373238ee94002cc2b87">P2SH · 45k</button>
-                                            <button class="example-btn excluded" data-spk="5120a669250ad7137b88ec550d446d8d34e4b1fa13067274c3627469e885e90743e4">P2TR · 35k</button>
-                                        </div>
-                                    </div>
-                                    <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 14px;">
-                                        <div class="ex-section" style="margin-top:0;">
-                                            <div class="ex-head">Batch test <span class="count">· 1000 spks</span></div>
-                                            <div class="chips">
-                                                <button class="example-btn batch" id="pickRandom100Btn">random 100</button>
-                                                <button class="example-btn" id="pickRandomBtn">random 50</button>
-                                                <button class="example-btn" id="pickRandom10Btn">random 10</button>
-                                                <button class="example-btn" id="pickRandom5Btn">random 5</button>
-                                            </div>
-                                        </div>
-                                        <div class="ex-section" style="margin-top:0;">
-                                            <div class="ex-head" id="deltaExampleLabel">Delta examples</div>
-                                            <div class="chips">
-                                                <button class="example-btn delta" id="loadDeltaAllBtn">load all</button>
-                                                <button class="example-btn delta" id="pickDeltaRandom10Btn">random 10</button>
-                                                <button class="example-btn delta" id="pickDeltaRandom5Btn">random 5</button>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </details>
-
-                            <div id="syncPlanBox" style="display: none;">
-                                <div id="syncPlanText" class="mono"></div>
-                                <div class="actions">
-                                    <button id="syncConfirmBtn" class="btn success sm">Confirm sync</button>
-                                    <button id="syncCancelBtn" class="btn ghost sm">Cancel</button>
-                                </div>
-                            </div>
-                            <div class="action-row" style="margin-top: 10px;">
-                                <button id="queryBtn" class="btn accent grow">Run free query</button>
-                                <button id="syncBtn" class="btn grow">Sync to latest &amp; query</button>
-                            </div>
-                        </div>
-
-                        <div id="progressContainer" class="progress-container">
-                            <div class="progress-bar">
-                                <div id="progressFill" class="progress-fill" style="width: 0%"></div>
-                            </div>
-                            <div id="progressLabel" class="progress-label"></div>
-                        </div>
-                    </div>
-                </section>
-
-            </div>
-
-            <!-- RIGHT COLUMN -->
-            <div class="col">
-                <section class="card">
-                    <div class="card-head">
-                        <div class="card-title"><span>Verification</span></div>
-                    </div>
-                    <div class="card-body">
-                        <div class="verification-summary" aria-live="polite">
-                            <div class="verification-summary-row">
-                                <span class="verification-server">Server 0</span>
-                                <span id="dpfVerification0" class="verification-result pending">Not checked</span>
-                            </div>
-                            <div class="verification-summary-row">
-                                <span class="verification-server">Server 1</span>
-                                <span id="dpfVerification1" class="verification-result pending">Not checked</span>
-                            </div>
-                        </div>
-                        <div class="verification-actions">
-                            <button type="button" class="btn ghost sm verification-details-btn" data-verification-source="dpfVerificationDetails" data-verification-title="DPF-PIR verification details">View details</button>
-                        </div>
-                        <div class="verification-details-home">
-                            <div id="dpfVerificationDetails" class="verification-details-source">
-                                <div class="status-row">
-                                    <label>Directory</label>
-                                    <span id="dpf-directoryStatus" class="directory-status">Not read yet</span>
-                                    <button type="button" class="btn ghost sm directory-refresh-btn">Refresh</button>
-                                    <a class="btn ghost sm" href="/directory.html">All nodes</a>
-                                </div>
-                                <div class="status-row">
-                                    <label for="server0Provider">Server 0 provider</label>
-                                    <select id="server0Provider" class="select"></select>
-                                </div>
-                                <div class="status-row">
-                                    <label for="server0Url">Server 0 endpoint</label>
-                                    <input type="text" id="server0Url" class="input" value="wss://weikeng1.bitcoinpir.org" spellcheck="false">
-                                </div>
-                                <div id="attestBadge0" class="attest-badge attest-badge-unattested" data-server="0" style="display: none;"></div>
-                                <div id="operatorBadge0" class="attest-badge attest-badge-op-verified" data-server="0" style="display: none;"></div>
-                                <div id="directoryBadge0" class="attest-badge attest-badge-dir-pending" style="display: none;"></div>
-
-                                <div class="status-row">
-                                    <label for="server1Provider">Server 1 provider</label>
-                                    <select id="server1Provider" class="select"></select>
-                                </div>
-                                <div class="status-row">
-                                    <label for="server1Url">Server 1 endpoint</label>
-                                    <input type="text" id="server1Url" class="input" value="wss://bitcoin-pir-weikeng-laptop.chenweikeng.com" spellcheck="false">
-                                </div>
-                                <div id="attestBadge1" class="attest-badge attest-badge-unattested" data-server="1" style="display: none;"></div>
-                                <div id="operatorBadge1" class="attest-badge attest-badge-op-verified" data-server="1" style="display: none;"></div>
-                                <div id="directoryBadge1" class="attest-badge attest-badge-dir-pending" style="display: none;"></div>
-                                <details style="margin-top: 12px;">
-                                    <summary style="cursor: pointer; font-size: 11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color: var(--ink-mute);">Manual · Iroh tickets</summary>
-                                    <div style="margin-top: 8px; font-size: 11.5px; color: var(--ink-mute);">
-                                        Connect both manual DPF servers through Iroh public relays. Tickets are kept only in this page and are not stored.
-                                    </div>
-                                    <div class="status-row">
-                                        <label for="server0IrohTicket">Server 0 ticket</label>
-                                        <input type="text" id="server0IrohTicket" class="input" autocomplete="off" spellcheck="false">
-                                    </div>
-                                    <div class="status-row">
-                                        <label for="server1IrohTicket">Server 1 ticket</label>
-                                        <input type="text" id="server1IrohTicket" class="input" autocomplete="off" spellcheck="false">
-                                    </div>
-                                </details>
-                                <div id="dbProofBadge" class="attest-badge attest-badge-db-unavailable" style="display: none;"></div>
-                                <div id="bitcoinAnchorBadge" class="attest-badge attest-badge-chain-unavailable" style="display: none;"></div>
-
-                                <div id="syncStateRow" style="display: none; margin-top: 14px;">
-                                    <span>Sync state:</span>
-                                    <span id="syncStateLabel" style="font-weight: 600; margin-left: 4px;">Not synced</span>
-                                    <button id="resetSyncBtn" style="float: right;">Reset</button>
-                                    <div style="clear: both;"></div>
-                                </div>
-
-                                <details id="advancedDbDetails" class="adv-db" style="display: none;">
-                                    <summary>Advanced · direct database query</summary>
-                                    <div id="dbSelectorRow">
-                                        <label for="dbSelect" style="font-size: 11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color: var(--ink-mute); display: inline-block; margin-right: 8px;">Database</label>
-                                        <select id="dbSelect" class="select" style="width: auto; display: inline-block;">
-                                            <option value="0">Main UTXO (loading...)</option>
-                                        </select>
-                                        <span id="dbInfo" style="font-size: 11px; font-family: var(--mono); color: var(--ink-mute); margin-left: 10px;"></span>
-                                        <div style="margin-top: 6px; font-size: 11.5px; color: var(--ink-mute);">
-                                            Bypasses the sync flow and does not update sync state.
-                                        </div>
-                                    </div>
-                                </details>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-            </div>
-
-            <!-- Results card -->
-            <section class="card results-card">
-                <div class="card-head">
-                    <div class="card-title"><span class="num">03</span><span>Results</span></div>
-                </div>
-                <div class="card-body">
-                    <div id="resultsContainer" class="results-container"></div>
-                </div>
-            </section>
-          </div>
-        </div><!-- end tab-dpf -->
 
         <!-- ═══ OnionPIR Tab ═══ -->
         <div id="tab-onionpir" class="tab-content">
@@ -1288,8 +1068,8 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
     </section>
 
     <script type="module">
-        import { BatchPirClientAdapter, OnionPirWebClient, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeys, pinsForCatalog, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ONIONPIR_DB_PROOF_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
-        import { ORAM_PAUSED_MESSAGE, ORAM_PROVIDER, PIR1_PROVIDER, PIR2_PROVIDER, PRODUCTION_DIRECTORY, PRODUCTION_ORAM_BATCH_PLANNER } from './src/production-providers.js';
+        import { OnionPirWebClient, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeys, pinsForCatalog, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONIONPIR_DB_PROOF_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
+        import { ORAM_PAUSED_MESSAGE, ORAM_PROVIDER, PIR1_PROVIDER, PRODUCTION_DIRECTORY, PRODUCTION_ORAM_BATCH_PLANNER } from './src/production-providers.js';
         import { deploymentBoundV1 } from './src/index.ts';
         import { DIRECTORY_SLOTS_V1, describeDirectoryCatalogV1, describeDirectoryTrustV1, directoryBindingMismatchV1, directoryProviderChoicesV1, fetchLiveServerInfoV1, refreshNostrDirectoryV1 } from './src/index.ts';
         import { PRODUCTION_ISSUER_URL } from './src/index.ts';
@@ -1312,10 +1092,8 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
         // manual entry: the built-in pin with whatever endpoint is typed, the
         // bypass when the directory is unavailable. A directory choice is
         // closed against the live server right after connecting.
-        const BUILT_IN_PROVIDERS = [PIR1_PROVIDER, PIR2_PROVIDER, ORAM_PROVIDER].filter(Boolean);
+        const BUILT_IN_PROVIDERS = [PIR1_PROVIDER, ORAM_PROVIDER].filter(Boolean);
         const PROVIDER_SLOTS = {
-            server0: { select: 'server0Provider', url: 'server0Url', badge: 'directoryBadge0', backend: 'dpf', slot: DIRECTORY_SLOTS_V1.dpf[0], builtIn: PIR1_PROVIDER, drop: () => dropDpfClient() },
-            server1: { select: 'server1Provider', url: 'server1Url', badge: 'directoryBadge1', backend: 'dpf', slot: DIRECTORY_SLOTS_V1.dpf[1], builtIn: PIR2_PROVIDER, drop: () => dropDpfClient() },
             onion: { select: 'op-provider', url: 'op-serverUrl', badge: 'op-directoryBadge', backend: 'onion', slot: DIRECTORY_SLOTS_V1.onion[0], builtIn: PIR1_PROVIDER, drop: () => dropOnionClient() },
             oram: { select: 'oram-provider', url: 'oram-serverUrl', badge: 'oram-directoryBadge', backend: 'oram', slot: DIRECTORY_SLOTS_V1.oram[0], builtIn: ORAM_PROVIDER, drop: () => dropOramClient() },
         };
@@ -1331,15 +1109,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             if (!slot.builtIn) return { choice: null, connection: null };
             const endpoint = (document.getElementById(slot.url).value || '').trim() || slot.builtIn.endpoint;
             return { choice: null, connection: { ...slot.builtIn, endpoint } };
-        }
-
-        function manualIrohTickets() {
-            const bothManual = ['server0', 'server1'].every(key =>
-                document.getElementById(PROVIDER_SLOTS[key].select).value === 'manual');
-            if (!bothManual) return null;
-            const tickets = ['server0IrohTicket', 'server1IrohTicket']
-                .map(id => document.getElementById(id).value.trim());
-            return tickets.every(Boolean) ? tickets : null;
         }
 
         function renderProviderSelect(key) {
@@ -1468,15 +1237,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             });
             renderProviderSelect(key);
         }
-        for (const id of ['server0IrohTicket', 'server1IrohTicket']) {
-            document.getElementById(id).addEventListener('input', () => dropDpfClient());
-        }
-
-        function dropDpfClient() {
-            if (client) client.disconnect();
-            client = null;
-            resetBasicVerification(['dpf0', 'dpf1']);
-        }
 
         function dropOnionClient() {
             if (opClient) opClient.disconnect();
@@ -1547,8 +1307,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             return { name: key, spks };
         }
 
-        let client = null;
-
         // ─── Paid access (docs/CREDITS.md) ──────────────────────────────────
         function paStatus(text, level = 'info') {
             const el = document.getElementById('pa-status');
@@ -1588,12 +1346,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             rememberApiKey('');
             renderCredits();
         });
-
-        function queryButtonLabel() {
-            if (currentApiKey()) return 'Run query (API key)';
-            if (cashuStore.balance() > 0) return 'Run query (credits)';
-            return 'Run free query';
-        }
 
         function paHandle(id, action) {
             document.getElementById(id).addEventListener('click', () => {
@@ -1682,8 +1434,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                                 : `${key}: ${currentApiKey() ? 'API key refused' : 'credits could not be enabled'} — ${status.error}`;
                 legs.appendChild(line);
             }
-            const queryButton = document.getElementById('queryBtn');
-            if (queryButton && !queryButton.disabled) queryButton.textContent = queryButtonLabel();
         }
 
         function topUpHooks() {
@@ -1761,7 +1511,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
 
         function setQueryControlsFrozen(kind, frozen) {
             const controls = {
-                dpf: ['scriptPubkeys', 'dbSelect'],
                 onion: ['op-scriptPubkeys', 'op-dbSelect'],
                 oram: ['oram-scriptPubkeys', 'oram-dbSelect'],
             }[kind] ?? [];
@@ -1773,7 +1522,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
 
         function validateQueryInput(kind) {
             const textareaId = {
-                dpf: 'scriptPubkeys', onion: 'op-scriptPubkeys',
+                onion: 'op-scriptPubkeys',
                 oram: 'oram-scriptPubkeys',
             }[kind];
             const values = document.getElementById(textareaId).value
@@ -1784,10 +1533,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 || addressToScriptPubKey(value))) {
                 throw new Error('no valid address or scriptPubKey is present');
             }
-        }
-
-        async function ensureDpfConnection() {
-            if (!client || !client.isConnected()) await connectDpf();
         }
 
         async function ensureOnionConnection() {
@@ -1836,8 +1581,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
         // deploymentBoundV1). Database and chain proof diagnostics remain
         // available in the details dialog.
         const basicVerification = {
-            dpf0: { elementId: 'dpfVerification0', attestation: null, operator: null },
-            dpf1: { elementId: 'dpfVerification1', attestation: null, operator: null },
             oram: { elementId: 'oramVerification', attestation: null, operator: null },
         };
 
@@ -2062,7 +1805,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             rows.push(`<span class="ab-state">${escapeHtml(label)}: ${escapeHtml(stateLabel)}</span>`);
             if (proof) {
                 rows.push(`<div class="ab-row"><span class="ab-label">muhash</span><span class="ab-val" title="${escapeHtml(proof.muhashHex)}">${escapeHtml(truncate(proof.muhashHex, 24))}</span></div>`);
-                rows.push(`<div class="ab-row"><span class="ab-label">bucket root</span><span class="ab-val" title="${escapeHtml(proof.bucketSuperRootHex)}">${escapeHtml(truncate(proof.bucketSuperRootHex, 24))}</span></div>`);
                 rows.push(`<div class="ab-row"><span class="ab-label">onion root</span><span class="ab-val" title="${escapeHtml(proof.onionSuperRootHex)}">${escapeHtml(truncate(proof.onionSuperRootHex, 24))}</span></div>`);
                 rows.push(`<div class="ab-row"><span class="ab-label">builder</span><span class="ab-val" title="${escapeHtml(proof.builderBinarySha256Hex)}">${escapeHtml(truncate(proof.builderGitCommit, 12))} · ${escapeHtml(truncate(proof.builderBinarySha256Hex, 16))}</span></div>`);
             }
@@ -2135,7 +1877,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             idElem,
             label,
             dbInfo,
-            v2PinSet = PRODUCTION_ONION_DB_PROOF_V2_PINS,
+            v2PinSet = PRODUCTION_ONIONPIR_DB_PROOF_PINS,
         ) {
             if (!dbInfo || dbInfo.state !== 'verified' || !dbInfo.proof) {
                 renderBitcoinAnchorBadge(idElem, label, {
@@ -2311,20 +2053,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             } else {
                 log(`${label}: ORAM source binding unavailable — ${status.error || 'artifact fetch failed'}`, 'info');
             }
-        }
-
-        function setProgress(percent, label) {
-            const container = document.getElementById('progressContainer');
-            const fill = document.getElementById('progressFill');
-            const lbl = document.getElementById('progressLabel');
-            container.classList.add('active');
-            fill.style.width = `${percent}%`;
-            fill.textContent = percent > 10 ? `${Math.round(percent)}%` : '';
-            lbl.textContent = label;
-        }
-
-        function hideProgress() {
-            document.getElementById('progressContainer').classList.remove('active');
         }
 
         function formatBtc(sats) {
@@ -2732,307 +2460,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             badge.textContent = labels[state] || state;
         }
 
-        async function connectDpf() {
-            const server0 = slotSelection('server0').connection;
-            const server1 = slotSelection('server1').connection;
-            const irohTickets = manualIrohTickets();
-            document.getElementById('server0Url').value = server0.endpoint;
-            document.getElementById('server1Url').value = server1.endpoint;
-            resetBasicVerification(['dpf0', 'dpf1']);
-            renderBitcoinAnchorBadge('bitcoinAnchorBadge', 'DPF-PIR', {
-                state: 'unavailable',
-                checks: [],
-                mismatches: [],
-                error: 'waiting for snapshot trust-chain proof',
-            });
-            log('Connecting to the DPF servers...');
-            const candidate = new BatchPirClientAdapter({
-                creditProvider: currentCreditProvider,
-                apiKey: currentApiKey(),
-                onCredits: (idx, status) => noteCredits(`DPF server${idx}`, status),
-                server0Url: server0.endpoint,
-                server1Url: server1.endpoint,
-                irohTickets: irohTickets ?? undefined,
-                expectedServer0Pin: server0.serverPin,
-                expectedServer1Pin: server1.serverPin,
-                pinnedOperatorPubkey0: server0.operatorPubkey,
-                pinnedOperatorPubkey1: server1.operatorPubkey,
-                expectedArkFingerprint: server0.expectedArkFingerprint ?? server1.expectedArkFingerprint ?? AMD_TURIN_ARK_FINGERPRINT,
-                databaseProofPins: PRODUCTION_ONION_DB_PROOF_V2_PINS,
-                onDatabaseProof: (dbId, info) => {
-                    if (info.state === 'verified') {
-                        log(`DB proof db ${dbId}: MuHash ${info.proof.muhashHex.slice(0, 16)}... anchored at ${info.proof.fromHeight} -> ${info.proof.height}`, 'success');
-                    } else if (info.state === 'unverified') {
-                        log(`DB proof db ${dbId}: UNVERIFIED — ${info.mismatches?.[0] || info.error || 'check failed'}`, 'error');
-                    } else {
-                        log(`DB proof db ${dbId}: unavailable — ${info.error || 'not configured'}`, 'info');
-                    }
-                    renderDatabaseProofBadge('dbProofBadge', 'DPF-PIR', info);
-                    verifyAndRenderBitcoinAnchorBadge('bitcoinAnchorBadge', 'DPF-PIR', info)
-                        .catch(e => log(`DPF-PIR Bitcoin/MuHash anchor check failed: ${e?.message || e}`, 'error'));
-                },
-                onAttestation: (idx, info) => {
-                    const tag = `server${idx}`;
-                    setBasicVerificationCheck(`dpf${idx}`, 'attestation',
-                        info.state === 'verified-vcek' || info.state === 'verified');
-                    if (info.state === 'verified-vcek') {
-                        log(`✓ ${tag}: AMD VCEK chain verified (${info.binarySha256Hex?.slice(0, 16) ?? '?'}…)`, 'success');
-                    } else if (info.state === 'verified') {
-                        log(`${tag}: V2 binding only (${info.vcekChain ?? 'no chain'})`, 'info');
-                    } else if (info.state === 'mismatch' && info.vcekChainError) {
-                        log(`✗ ${tag}: chain validation failed: ${info.vcekChainError}`, 'error');
-                    }
-                    // Persistent badge under the server URL input
-                    // surfacing binary sha + MEASUREMENT + channel pk + git rev.
-                    renderAttestBadge(`attestBadge${idx}`, info);
-                },
-                onOperatorIdentity: (idx, info) => {
-                    const tag = `server${idx}`;
-                    setBasicVerificationCheck(`dpf${idx}`, 'operator', info.state === 'verified');
-                    if (info.state === 'verified') {
-                        log(`🔏 ${tag}: operator-endorsed identity verified (${info.serverId})`, 'success');
-                    } else if (info.state === 'unverified') {
-                        log(`⚠ ${tag}: operator identity UNVERIFIED — ${info.error}`, 'error');
-                    }
-                    renderOperatorBadge(`operatorBadge${idx}`, info);
-                },
-                onConnectionStateChange: (state, message) => {
-                    log(`Connection: ${state}${message ? ' - ' + message : ''}`,
-                        state === 'connected' ? 'success' :
-                        state === 'disconnected' ? 'error' : 'info');
-                },
-                onLog: (msg, level) => log(msg, level),
-            });
-            try {
-                await candidate.connect();
-            } catch (error) {
-                document.getElementById('resultsContainer').textContent =
-                    `Could not connect to the DPF-PIR servers; DPF-PIR needs both, and server 1 (${server1.endpoint}) is run on a best-effort basis and may be offline.`;
-                throw error;
-            }
-            client = candidate;
-            await Promise.all([
-                checkDirectoryBinding('server0', client.operatorIdentity.server0, client.attestation.server0),
-                checkDirectoryBinding('server1', client.operatorIdentity.server1, client.attestation.server1),
-            ]);
-            populateDbSelector();
-            if (irohTickets) dpfSync.reset();
-            refreshSyncStateUI();
-        }
-
-        function populateDbSelector() {
-            const catalog = client?.getCatalog();
-            const select = document.getElementById('dbSelect');
-            const advancedDetails = document.getElementById('advancedDbDetails');
-            const infoSpan = document.getElementById('dbInfo');
-            select.innerHTML = '';
-
-            const databases = catalog?.databases ?? [];
-            if (databases.length <= 1) {
-                advancedDetails.style.display = 'none';
-                return;
-            }
-
-            for (const db of databases) {
-                const opt = document.createElement('option');
-                opt.value = db.dbId;
-                if (db.dbType === 0) {
-                    opt.textContent = `[${db.dbId}] ${db.name} (full, height ${db.height.toLocaleString()})`;
-                } else {
-                    opt.textContent = `[${db.dbId}] ${db.name} (delta, ${db.baseHeight.toLocaleString()} \u2192 ${db.height.toLocaleString()})`;
-                }
-                select.appendChild(opt);
-            }
-
-            select.addEventListener('change', () => {
-                const dbId = parseInt(select.value);
-                const entry = catalog.databases.find(d => d.dbId === dbId);
-                if (entry) {
-                    const merkleTag = entry.hasBucketMerkle ? ', Merkle' : '';
-                    infoSpan.textContent = `index_bins=${entry.indexBinsPerTable.toLocaleString()}, chunk_bins=${entry.chunkBinsPerTable.toLocaleString()}${merkleTag}`;
-                }
-            });
-            select.dispatchEvent(new Event('change'));
-            advancedDetails.style.display = 'block';
-        }
-
-        // ─── Sync state (per server-pair, persisted in localStorage) ─────
-        // The DPF SyncController owns the in-memory snapshot cache and the
-        // lastSyncedHeight key. Manual Iroh sessions reset on every connect
-        // so state from a different ticket pair is never reused.
-        const dpfSync = new SyncController({
-            storageKey: () => {
-                if (manualIrohTickets()) return 'bitcoinpir.dpf.lastSync:iroh-manual';
-                const s0 = (document.getElementById('server0Url').value || '').trim();
-                const s1 = (document.getElementById('server1Url').value || '').trim();
-                return `bitcoinpir.dpf.lastSync:${s0}|${s1}`;
-            },
-        });
-
-        function refreshSyncStateUI() {
-            const row = document.getElementById('syncStateRow');
-            const label = document.getElementById('syncStateLabel');
-            if (!client || !client.isConnected()) {
-                row.style.display = 'none';
-                return;
-            }
-            // Post-sync reveal: the row (and the Advanced DB selector +
-            // delta example buttons, revealed separately) only appears
-            // once the user has actually synced at least once. Before
-            // that first sync, the header is hidden to keep the initial
-            // UI clean; everything "post-sync" shows up together after
-            // executeSync() commits a new lastSyncedHeight.
-            const h = dpfSync.loadLastSyncedHeight();
-            if (h > 0) {
-                row.style.display = 'block';
-                label.textContent = `synced to height ${h.toLocaleString()}`;
-            } else {
-                row.style.display = 'none';
-            }
-        }
-
-        async function queryUtxos() {
-            if (!client || !client.isConnected()) {
-                throw new Error('DPF query requires a connection');
-            }
-
-            const textarea = document.getElementById('scriptPubkeys');
-            const rawLines = textarea.value.trim().split('\n')
-                .map(l => l.trim())
-                .filter(l => l.length > 0);
-
-            if (rawLines.length === 0) {
-                log('Please enter at least one address or scriptPubKey', 'error');
-                return;
-            }
-
-            // Auto-detect addresses and convert to scriptPubKey hex
-            const lines = [];
-            let converted = 0;
-            const convNote = document.getElementById('conversionNote');
-            for (const raw of rawLines) {
-                // If it looks like hex (all hex chars, even length), use as-is
-                if (/^[0-9a-fA-F]+$/.test(raw) && raw.length % 2 === 0) {
-                    lines.push(raw.toLowerCase());
-                } else {
-                    // Try to decode as a Bitcoin address
-                    const spk = addressToScriptPubKey(raw);
-                    if (spk) {
-                        lines.push(spk);
-                        converted++;
-                        log(`Converted address → scriptPubKey: ${raw} → ${spk}`, 'info');
-                    } else {
-                        log(`Unrecognized input (not valid hex or Bitcoin address): ${raw}`, 'error');
-                    }
-                }
-            }
-            if (converted > 0) {
-                convNote.textContent = `✓ Converted ${converted} address${converted > 1 ? 'es' : ''} to scriptPubKey hex`;
-                convNote.style.display = 'block';
-                setTimeout(() => { convNote.style.display = 'none'; }, 5000);
-            }
-
-            if (lines.length === 0) {
-                log('No valid inputs found', 'error');
-                return;
-            }
-
-            // Reset results
-            const resultsContainer = document.getElementById('resultsContainer');
-            resultsContainer.innerHTML = '';
-            document.getElementById('queryBtn').disabled = true;
-
-            const N = lines.length;
-            log(`Starting batched query for ${N} addresses...`, 'info');
-
-            try {
-                const dbId = parseInt(document.getElementById('dbSelect')?.value ?? '0') || 0;
-                const queryClient = client;
-                const dbEntry = queryClient.getCatalogEntry(dbId);
-                const isDelta = dbEntry?.dbType === 1;
-                // Compute all script keys up front.
-                const scriptHashes = scriptKeys(lines);
-
-                setProgress(5, `Batching ${N} queries${isDelta ? ` (delta db ${dbId})` : ''}...`);
-
-                // One batched call — all queries packed into shared batches
-                const results = isDelta
-                    ? await queryClient.queryDelta(scriptHashes, dbId, (step, detail) => {
-                        let pct = 5;
-                        if (step === 'Level 1') pct = 15;
-                        else if (step === 'Level 2') pct = 50;
-                        else if (step === 'Decode') pct = 90;
-                        setProgress(pct, `${step}: ${detail}`);
-                    })
-                    : await queryClient.queryBatch(scriptHashes, (step, detail) => {
-                        let pct = 5;
-                        if (step === 'Level 1') pct = 15;
-                        else if (step === 'Level 2') pct = 50;
-                        else if (step === 'Decode') pct = 90;
-                        setProgress(pct, `${step}: ${detail}`);
-                    }, dbId);
-
-                let found = 0;
-
-                if (isDelta) {
-                    // Delta header
-                    const hdr = document.createElement('div');
-                    hdr.style.cssText = 'padding: 10px 14px; background: #e8f4fd; border: 1px solid #bee5eb; border-radius: 6px; margin-bottom: 10px; font-size: 14px; color: #0c5460;';
-                    hdr.textContent = `Delta: ${dbEntry.baseHeight.toLocaleString()} \u2192 ${dbEntry.height.toLocaleString()} (${dbEntry.name})`;
-                    resultsContainer.appendChild(hdr);
-                }
-
-                for (let qi = 0; qi < N; qi++) {
-                    const spkHex = lines[qi];
-                    const result = results[qi];
-                    if (isDelta ? hasDeltaChanges(result) : hasUtxos(result)) found++;
-
-                    const section = isDelta
-                        ? renderDeltaResult(resultsContainer, spkHex, result)
-                        : renderResult(resultsContainer, spkHex, result);
-                    setResultMerkleState(section, !result || result.merkleVerified ? 'verified' : 'failed');
-                }
-
-                const verb = isDelta ? 'changed' : 'found';
-                setProgress(100, `Done! ${found}/${N} addresses ${verb}`);
-                setTimeout(hideProgress, 2000);
-                log(`Batch complete: ${found}/${N} ${verb}`, 'success');
-            } catch (error) {
-                log(`Batch error: ${error.message}`, 'error');
-                setProgress(0, '');
-                hideProgress();
-                throw error;
-            }
-
-            document.getElementById('queryBtn').disabled = false;
-        }
-
-        async function runDpfQuery() {
-            const button = document.getElementById('queryBtn');
-            if (button.disabled) return;
-            button.disabled = true;
-            button.textContent = 'Querying…';
-            try {
-                await runProductQuery('dpf', ensureDpfConnection, queryUtxos);
-            } catch (error) {
-                log(`DPF query: ${error.message}`, 'error');
-            } finally {
-                button.disabled = false;
-                button.textContent = queryButtonLabel();
-            }
-        }
-
-        // ════════════════════════════════════════════════════════════════════
-        // Sync flow: delegates to the shared SyncController (sync-controller.ts)
-        // ════════════════════════════════════════════════════════════════════
-
-        // Pending plan staged for confirmation. Captured here so the Confirm
-        // handler can re-use the same scriptHashes/lines that the user typed
-        // when they clicked "Sync to latest".
-        let pendingSync = null;
-
-        // Parse the DPF textarea into lines + scriptHashes. Returns null on
-        // empty/invalid input (already logged).
+        // Parse a query textarea into lines. Returns null on empty/invalid input (already logged).
         function parseScriptInputs(textareaId) {
             const textarea = document.getElementById(textareaId);
             const rawLines = textarea.value.trim().split('\n')
@@ -3062,222 +2490,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             return { lines };
         }
 
-        async function planSync() {
-            const parsed = parseScriptInputs('scriptPubkeys');
-            if (!parsed) return;
-            const { lines } = parsed;
-
-            try {
-                await ensureDpfConnection();
-            } catch (error) {
-                log(`DPF connect: ${error.message}`, 'error');
-                return;
-            }
-            const catalog = client.getCatalog();
-            if (!catalog || catalog.databases.length === 0) {
-                log('No catalog available', 'error');
-                return;
-            }
-            const scriptHashes = scriptKeys(lines);
-
-            // computePlan applies the page-refresh safety rule: if the in-memory
-            // cache does NOT hold snapshots for every scripthash, it treats the
-            // persisted lastSyncedHeight as 0 and returns a fresh-sync plan.
-            let plan;
-            try {
-                plan = dpfSync.computePlan(catalog, scriptHashes);
-            } catch (e) {
-                log(`Sync plan failed: ${e.message}`, 'error');
-                return;
-            }
-
-            const planBox = document.getElementById('syncPlanBox');
-            const planText = document.getElementById('syncPlanText');
-
-            if (plan.steps.length === 0) {
-                planText.textContent = `Already at tip (height ${plan.targetHeight.toLocaleString()}). Nothing to do.`;
-                planBox.style.display = 'block';
-                document.getElementById('syncConfirmBtn').style.display = 'none';
-                document.getElementById('syncCancelBtn').textContent = 'Close';
-                pendingSync = null;
-                log(`Sync: already at height ${plan.targetHeight}`, 'info');
-                return;
-            }
-
-            const pretty = plan.steps.map(s => describeStep(s)).join('  then  ');
-            const persistedHeight = dpfSync.loadLastSyncedHeight();
-            const cacheComplete = scriptHashes.every(sh => dpfSync.hasSnapshotFor(sh));
-            const fromTxt = plan.isFreshSync
-                ? (persistedHeight > 0 && !cacheComplete
-                    ? 'from scratch (cache empty after reload)'
-                    : 'from scratch')
-                : `from height ${persistedHeight.toLocaleString()}`;
-            renderSyncPlanTextV1(
-                planText,
-                `Sync plan ${fromTxt} \u2192 ${plan.targetHeight.toLocaleString()}${plan.isFreshSync ? ' (fresh sync)' : ''}:`,
-                pretty,
-            );
-            planBox.style.display = 'block';
-            document.getElementById('syncConfirmBtn').style.display = '';
-            document.getElementById('syncCancelBtn').textContent = 'Cancel';
-
-            pendingSync = { plan, lines, scriptHashes };
-            log(`Sync plan staged: ${plan.steps.length} step(s) to height ${plan.targetHeight}`, 'info');
-        }
-
-        function cancelSync() {
-            pendingSync = null;
-            document.getElementById('syncPlanBox').style.display = 'none';
-        }
-
-        async function executeSync() {
-            if (!pendingSync || !client || !client.isConnected()) return;
-            const { plan, lines, scriptHashes } = pendingSync;
-            const N = scriptHashes.length;
-
-            document.getElementById('syncBtn').disabled = true;
-            document.getElementById('queryBtn').disabled = true;
-            document.getElementById('syncConfirmBtn').disabled = true;
-            document.getElementById('syncCancelBtn').disabled = true;
-            document.getElementById('resetSyncBtn').disabled = true;
-
-            const resultsContainer = document.getElementById('resultsContainer');
-            resultsContainer.innerHTML = '';
-
-            try {
-                const { merged, verifiableSteps, preStepSnapshots } = await dpfSync.execute(plan, {
-                    scriptHashes,
-                    queryStep: async (step, si) => {
-                        const stepLabel = describeStep(step, si + 1, plan.steps.length);
-                        log(stepLabel, 'info');
-                        setProgress(5, stepLabel);
-                        const progressFn = (s, d) => {
-                            let pct = 5;
-                            if (s === 'Level 1') pct = 15;
-                            else if (s === 'Level 2') pct = 50;
-                            else if (s === 'Decode') pct = 90;
-                            setProgress(pct, `${stepLabel} \u2014 ${s}: ${d}`);
-                        };
-                        return step.dbType === 'full'
-                            ? client.queryBatch(scriptHashes, progressFn, step.dbId)
-                            : client.queryDelta(scriptHashes, step.dbId, progressFn);
-                    },
-                    mergeStep: (snapshot, delta) =>
-                        mergeDeltaIntoSnapshot(snapshot, delta, (msg) => log(msg, 'error')),
-                    onError: (msg) => log(msg, 'error'),
-                });
-
-                // Render merged results + per-address delta activity cards.
-                let found = 0;
-                for (let qi = 0; qi < N; qi++) {
-                    const spkHex = lines[qi];
-                    const r = merged[qi];
-                    if (r && !r.isWhale && r.entries.length > 0) found++;
-                    renderResult(resultsContainer, spkHex, r);
-
-                    // Append a "delta activity" card for each delta step that
-                    // touched this address, showing spent UTXOs with their
-                    // pre-delta amounts cross-referenced from the snapshot
-                    // captured just before the delta ran. This makes "the
-                    // delta spent my UTXOs" visible even when the merged
-                    // post-delta state is empty.
-                    for (let si = 0; si < verifiableSteps.length; si++) {
-                        const vs = verifiableSteps[si];
-                        if (vs.step.dbType !== 'delta') continue;
-                        renderDeltaActivity(
-                            resultsContainer,
-                            spkHex,
-                            vs.step.name,
-                            { base: vs.step.baseHeight, tip: vs.step.tipHeight },
-                            vs.stepResults[qi],
-                            preStepSnapshots[si][qi],
-                        );
-                    }
-                }
-
-                refreshSyncStateUI();
-                // Post-sync reveal: the Advanced DB selector appears once
-                // the user has confirmed a successful sync. Delta example
-                // buttons are NOT gated here — they live directly inside
-                // the Load examples disclosure and are wired at page load
-                // via wireDeltaExampleButtons(), so testers can pick delta
-                // addresses before clicking Sync.
-                populateDbSelector();
-
-                setProgress(100, `Sync complete! ${found}/${N} found at height ${plan.targetHeight.toLocaleString()}`);
-                setTimeout(hideProgress, 2000);
-                log(`Sync complete: ${found}/${N} found at height ${plan.targetHeight}`, 'success');
-                document.getElementById('syncPlanBox').style.display = 'none';
-                pendingSync = null;
-            } catch (error) {
-                log(`Sync error: ${error.message || error}`, 'error');
-                setProgress(0, '');
-                hideProgress();
-                // SyncController only commits state on full success; nothing to roll back.
-            } finally {
-                document.getElementById('syncBtn').disabled = false;
-                document.getElementById('queryBtn').disabled = false;
-                document.getElementById('syncConfirmBtn').disabled = false;
-                document.getElementById('syncCancelBtn').disabled = false;
-                document.getElementById('resetSyncBtn').disabled = false;
-            }
-        }
-
-        function resetSyncState() {
-            dpfSync.reset();
-            refreshSyncStateUI();
-            document.getElementById('syncPlanBox').style.display = 'none';
-            pendingSync = null;
-            log('Sync state reset', 'info');
-        }
-
-        // ─── Example buttons ─────────────────────────────────────────────
-        document.querySelectorAll('.example-btn[data-spk]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                document.getElementById('scriptPubkeys').value = btn.dataset.spk;
-            });
-        });
-
-        // Diverse batch: all P2WSH + some P2SH + P2TR + bare multisig from dataset
-        document.getElementById('loadDiverseBtn').addEventListener('click', () => {
-            const p2wsh = EXAMPLE_SPKS.filter(s => s.startsWith('0020') && s.length === 68);
-            const p2sh = EXAMPLE_SPKS.filter(s => s.startsWith('a914') && s.endsWith('87'));
-            const p2tr = EXAMPLE_SPKS.filter(s => s.startsWith('5120') && s.length === 68);
-            const multisig = EXAMPLE_SPKS.filter(s => s.endsWith('ae') && s.startsWith('51'));
-            const diverse = [
-                ...p2wsh,                         // all 15 P2WSH (likely custody/multisig)
-                ...pickRandom(p2sh, 5),            // 5 random P2SH
-                ...pickRandom(p2tr, 5),            // 5 random P2TR
-                ...pickRandom(multisig, 5),        // 5 random bare multisig
-            ];
-            document.getElementById('scriptPubkeys').value = diverse.join('\n');
-        });
-
-        document.getElementById('pickRandom100Btn').addEventListener('click', () => {
-            document.getElementById('scriptPubkeys').value = pickRandom(EXAMPLE_SPKS, 100).join('\n');
-        });
-        document.getElementById('pickRandomBtn').addEventListener('click', () => {
-            document.getElementById('scriptPubkeys').value = pickRandom(EXAMPLE_SPKS, 50).join('\n');
-        });
-        document.getElementById('pickRandom10Btn').addEventListener('click', () => {
-            document.getElementById('scriptPubkeys').value = pickRandom(EXAMPLE_SPKS, 10).join('\n');
-        });
-        document.getElementById('pickRandom5Btn').addEventListener('click', () => {
-            document.getElementById('scriptPubkeys').value = pickRandom(EXAMPLE_SPKS, 5).join('\n');
-        });
-
-        // ─── Delta example buttons: page-load wiring (shared across tabs) ──
-        // Each tab has three delta example buttons inside its collapsed
-        // "Load examples" disclosure, alongside the main/whale/pick-N-random
-        // buttons. We wire them once at page load from the FIRST delta_<A>_<B>
-        // entry in example_spks.json — our current server configuration ships
-        // exactly one delta database, so hardcoding "first" here is fine.
-        //
-        // These buttons are ALWAYS visible (no sync-gating) because the
-        // delta-example addresses are known good demo targets that testers
-        // can load before clicking Sync. The delta step in the sync plan
-        // must still run before any "delta activity" cards render — but
-        // selecting the addresses is pre-sync.
+        // ─── Delta example buttons: page-load wiring ─────────────────────
         function wireDeltaExampleButtons(tabPrefix, textareaId) {
             const labelEl = document.getElementById(`${tabPrefix}deltaExampleLabel`);
             const allBtn = document.getElementById(`${tabPrefix}loadDeltaAllBtn`);
@@ -3287,7 +2500,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
 
             const delta = primaryDeltaExamples();
             if (!delta) {
-                // No delta examples shipped in example_spks.json — hide the row.
                 labelEl.style.display = 'none';
                 allBtn.style.display = 'none';
                 r10Btn.style.display = 'none';
@@ -3297,7 +2509,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
 
             labelEl.textContent = `Delta examples (${delta.name} — spent or new UTXOs, visible after applying the delta):`;
             allBtn.textContent = `Load all ${delta.spks.length} delta`;
-            // Hide pick-N buttons that are meaningless for small lists.
             r10Btn.style.display = delta.spks.length > 10 ? '' : 'none';
             r5Btn.style.display = delta.spks.length > 5 ? '' : 'none';
 
@@ -3306,17 +2517,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             r10Btn.addEventListener('click', () => { target.value = pickRandom(delta.spks, 10).join('\n'); });
             r5Btn.addEventListener('click', () => { target.value = pickRandom(delta.spks, 5).join('\n'); });
         }
-        // Wire the two tabs' delta buttons immediately (DOM is ready because
-        // this script block is at the bottom of <body>, after every element).
-        wireDeltaExampleButtons('', 'scriptPubkeys');
         wireDeltaExampleButtons('op-', 'op-scriptPubkeys');
-
-        // ─── Main buttons (DPF) ────────────────────────────────────────
-        document.getElementById('queryBtn').addEventListener('click', runDpfQuery);
-        document.getElementById('syncBtn').addEventListener('click', planSync);
-        document.getElementById('syncConfirmBtn').addEventListener('click', executeSync);
-        document.getElementById('syncCancelBtn').addEventListener('click', cancelSync);
-        document.getElementById('resetSyncBtn').addEventListener('click', resetSyncState);
 
         // ═══════════════════════════════════════════════════════════════
         // Tab switching
@@ -4149,7 +3350,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
     <script>
         // ── Scheme metadata (drives the terminal label) ──
         const _SCHEME_NAMES = {
-            dpf: "DPF-PIR",
             onionpir: "OnionPIR",
             oram: "ORAM TEE",
         };

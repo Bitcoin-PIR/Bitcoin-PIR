@@ -21,7 +21,7 @@ fn assertion() -> DirectoryOperatorAssertionV1 {
 
 fn hints() -> Vec<DirectoryCatalogHintV1> {
     vec![DirectoryCatalogHintV1 {
-        backend: DirectoryBackendV1::Dpf,
+        backend: DirectoryBackendV1::Onion,
         role: DirectoryServerRoleV1::Secondary,
         access: DirectoryAccessClassV1::Free,
         attestation: DirectoryAttestationV1::None,

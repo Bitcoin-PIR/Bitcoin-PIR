@@ -7,7 +7,7 @@
  */
 
 import {
-  requireDbV3,
+  requireDbV4,
   type DatabaseCatalog,
   type DatabaseCatalogEntry,
 } from './server-info.js';
@@ -45,10 +45,10 @@ const MAX_DELTA_CHAIN_LENGTH = 5;
  *   3. Try to find a chain of deltas from lastSyncedHeight to the latest tip.
  *   4. If no chain or chain too long → fall back to a fresh sync (step 1).
  *
- * Every database must be DB V3: a catalog that lists any other schema is
+ * Every database must be DB V4: a catalog that lists any other schema is
  * rejected, so no step of a plan is a database the script keys do not fit.
  *
- * Same plans as `pir_sdk::compute_sync_plan_for_schema` for DB V3.
+ * Same plans as `pir_sdk::compute_sync_plan_for_schema` for DB V4.
  */
 export function computeSyncPlan(
   catalog: DatabaseCatalog,
@@ -58,7 +58,7 @@ export function computeSyncPlan(
     throw new Error('Empty catalog: no databases available');
   }
   const databases = catalog.databases;
-  databases.forEach(requireDbV3);
+  databases.forEach(requireDbV4);
 
   const fullDbs = databases.filter(db => db.dbType === 0);
   const deltaDbs = databases.filter(db => db.dbType === 1);

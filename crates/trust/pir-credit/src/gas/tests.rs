@@ -11,42 +11,6 @@ fn within(actual: u64, expected: u64, tolerance: f64) {
 }
 
 #[test]
-fn dpf_rounds_reproduce_the_2026_09_measurements() {
-    let t = production_table();
-    within(
-        t.work_gas(0, MeteredOp::DpfIndexRound).unwrap(),
-        1_380,
-        0.02,
-    );
-    within(
-        t.work_gas(0, MeteredOp::DpfChunkRound).unwrap(),
-        4_550,
-        0.02,
-    );
-    let siblings: u64 = [
-        (TableKind::Index, 0),
-        (TableKind::Index, 0),
-        (TableKind::Index, 1),
-        (TableKind::Index, 1),
-        (TableKind::Index, 2),
-        (TableKind::Index, 2),
-        (TableKind::Chunk, 0),
-        (TableKind::Chunk, 1),
-        (TableKind::Chunk, 2),
-    ]
-    .into_iter()
-    .map(|(table, level)| {
-        t.work_gas(0, MeteredOp::DpfSiblingPass { table, level })
-            .unwrap()
-    })
-    .sum();
-    // Measured 1,770 ms for the nine sibling passes of one lookup; the
-    // per-cell + per-byte fit lands 18% above it (docs/CREDITS.md).
-    within(siblings, 1_770, 0.2);
-    assert_eq!(t.work_gas(0, MeteredOp::TreeTops), Some(5));
-}
-
-#[test]
 fn onion_queries_reproduce_the_2026_09_measurements() {
     let t = production_table();
     within(
@@ -69,7 +33,6 @@ fn onion_queries_reproduce_the_2026_12_d2_measurements() {
     databases.insert(
         0,
         DatabaseGeometry {
-            cuckoo: None,
             onion: Some(OnionGeometry {
                 index_ntt_bytes: 11_206_659_668,
                 chunk_ntt_bytes: 13_340_016_640,
@@ -103,7 +66,6 @@ fn oram_and_missing_backends() {
     databases.insert(
         3,
         DatabaseGeometry {
-            cuckoo: None,
             onion: None,
             oram: Some(OramGeometry {
                 slots_per_lookup: 256,
@@ -112,16 +74,7 @@ fn oram_and_missing_backends() {
     );
     let t = GasTable::new(Calibration::PIR1_2026_09, databases);
     assert_eq!(t.work_gas(3, MeteredOp::OramLookup), Some(512));
-    assert_eq!(t.work_gas(3, MeteredOp::DpfIndexRound), None);
     assert_eq!(t.work_gas(3, MeteredOp::OnionIndexQuery), None);
-    assert_eq!(t.work_gas(3, MeteredOp::TreeTops), None);
-}
-
-#[test]
-fn wire_level_helpers() {
-    assert_eq!(dpf_sibling_round(0), Some((TableKind::Index, 0)));
-    assert_eq!(dpf_sibling_round(102), Some((TableKind::Chunk, 2)));
-    assert_eq!(dpf_sibling_round(200), None);
 }
 
 #[test]
@@ -133,33 +86,10 @@ fn rate_card_2026_09() {
     let credits = |work: u64, frames: u64, egress_bytes: u64| {
         p.credits_to_cover(work + frames * p.base_gas_per_frame + p.egress_gas(egress_bytes))
     };
-    // OnionPIR single-address lookup on a fresh client: register keys,
-    // INDEX, CHUNK, two tree-top fetches; 6.5 MB down.
     let onion = gas(MeteredOp::OnionRegisterKeys)
         + gas(MeteredOp::OnionIndexQuery)
         + gas(MeteredOp::OnionChunkQuery)
         + 2 * gas(MeteredOp::OnionTreeTops);
     assert_eq!(credits(onion, 5, 6_500_000), 9);
-    // DPF single-address lookup, per server: INDEX, CHUNK, nine sibling
-    // passes, tree tops; 4.8 MB down.
-    let dpf = gas(MeteredOp::DpfIndexRound)
-        + gas(MeteredOp::DpfChunkRound)
-        + [
-            (TableKind::Index, 0u8),
-            (TableKind::Index, 0),
-            (TableKind::Index, 1),
-            (TableKind::Index, 1),
-            (TableKind::Index, 2),
-            (TableKind::Index, 2),
-            (TableKind::Chunk, 0),
-            (TableKind::Chunk, 1),
-            (TableKind::Chunk, 2),
-        ]
-        .into_iter()
-        .map(|(table, level)| gas(MeteredOp::DpfSiblingPass { table, level }))
-        .sum::<u64>()
-        + gas(MeteredOp::TreeTops);
-    assert_eq!(credits(dpf, 11, 4_800_000), 1);
-    // ORAM single-address lookup.
     assert_eq!(credits(gas(MeteredOp::OramLookup), 1, 50_000), 1);
 }

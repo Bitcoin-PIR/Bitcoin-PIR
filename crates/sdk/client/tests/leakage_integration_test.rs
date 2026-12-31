@@ -19,23 +19,18 @@
 //!
 //! What's covered today (Phase 2.2):
 //!
-//! * **(a) Per-message invariant** assertions — `Index` rounds always
-//!   carry K groups with the per-backend per-group constant
-//!   (DPF/Onion: 2); `IndexMerkleSiblings` rounds always
-//!   carry K groups with one DPF or FHE key per group; the
-//!   `INDEX_CUCKOO_NUM_HASHES = 2` invariant from CLAUDE.md is encoded
-//!   directly.
+//!   * **(a) Per-message invariant** assertions — `Index` rounds always
+//!     carry K groups with the per-backend per-group constant (Onion: 2).
 //! * **(b) Simulator property** — two not-found queries with different
 //!   scripthashes must produce structurally equal profiles (same
 //!   number of rounds, same kinds, same items shapes). Bytes are
-//!   compared too: DPF / FHE ciphertexts are fixed-length per param
-//!   set, so two not-found queries should produce byte-identical
-//!   transcripts.
+//!   compared too: FHE ciphertexts are fixed-length per param set, so
+//!   two not-found queries should produce byte-identical transcripts.
 //! * **(c) CHUNK Round-Presence Symmetry P1** — the wire transcript's
 //!   round count depends only on batch size, never on per-query
 //!   found/not-found classification. Encoded by:
-//!     - `*_per_message_invariants_not_found` asserting ≥1 (Onion) /
-//!       ≥2 (DPF) K_CHUNK-padded CHUNK rounds even for not-found;
+//!     - `*_per_message_invariants_not_found` asserting ≥1 K_CHUNK-padded
+//!       CHUNK round even for not-found;
 //!     - `*_found_vs_not_found_have_same_round_count` asserting the
 //!       found and not-found profiles emit equal CHUNK and total
 //!       round counts;
@@ -43,14 +38,17 @@
 //!       integration-level binding of the helper-level Kani harness on
 //!       `items_from_trace`.
 
+#[cfg(feature = "onion")]
 use std::sync::Arc;
 
 use pir_core::hash::derive_groups_3_v3;
-use pir_sdk::{BufferingLeakageRecorder, LeakageProfile, PirError, RoundKind, ScriptHash};
-use pir_sdk_client::{DatabaseProofPolicy, DpfClient, PirClient};
+use pir_sdk::ScriptHash;
+#[cfg(feature = "onion")]
+use pir_sdk::{BufferingLeakageRecorder, LeakageProfile, PirClient, PirError, RoundKind};
 
 // Live-server session helpers (attest, secure channel, database proof).
 // See `tests/common/mod.rs`.
+#[cfg(feature = "onion")]
 mod common;
 
 #[cfg(feature = "onion")]
@@ -58,17 +56,9 @@ use pir_sdk_client::OnionClient;
 
 // ─── Server URL helpers (mirror integration_test.rs) ────────────────────────
 
-const DEFAULT_DPF_SERVER0: &str = "wss://weikeng1.bitcoinpir.org";
-const DEFAULT_DPF_SERVER1: &str = "wss://bitcoin-pir-weikeng-laptop.chenweikeng.com";
 #[cfg(feature = "onion")]
 const DEFAULT_ONION_URL: &str = "wss://weikeng1.bitcoinpir.org";
 
-fn dpf_server0_url() -> String {
-    std::env::var("PIR_DPF_SERVER0_URL").unwrap_or_else(|_| DEFAULT_DPF_SERVER0.into())
-}
-fn dpf_server1_url() -> String {
-    std::env::var("PIR_DPF_SERVER1_URL").unwrap_or_else(|_| DEFAULT_DPF_SERVER1.into())
-}
 #[cfg(feature = "onion")]
 fn onion_url() -> String {
     std::env::var("PIR_ONION_URL").unwrap_or_else(|_| DEFAULT_ONION_URL.into())
@@ -80,6 +70,7 @@ fn onion_url() -> String {
 /// on-chain, so both queries follow the not-found path. The
 /// simulator-property test compares their profiles for structural
 /// equality.
+#[cfg(feature = "onion")]
 fn not_found_pair() -> (ScriptHash, ScriptHash) {
     let mut a = [0u8; 32];
     let mut b = [0u8; 32];
@@ -103,6 +94,7 @@ fn not_found_pair() -> (ScriptHash, ScriptHash) {
 /// tests below will degrade to NOT-FOUND (CHUNK rounds disappear); the
 /// `found_query_includes_chunk_rounds` assertion fires loudly so the
 /// drift is caught rather than silently weakening the corpus.
+#[cfg(feature = "onion")]
 fn found_pair() -> (ScriptHash, ScriptHash) {
     // SHA-256(76a91484407a2fe50de7b97ef1a80613b41d06af8fa38788ac) — P2PKH
     let a = hex_to_array("67bf476f5298e049e161c21fcf1e1e466c80a249696608ed6e26d2d45c154375");
@@ -124,6 +116,7 @@ fn hex_to_array(hex: &str) -> ScriptHash {
 /// a separate K (the one for DPF, but a *different* one
 /// for OnionPIR — `level_info.k` from the per-DB Merkle metadata
 /// rather than the main PIR `index_k`/`chunk_k`).
+#[cfg(feature = "onion")]
 fn assert_pir_k_padding(profile: &LeakageProfile, k_index: usize, k_chunk: usize) {
     for (i, r) in profile.rounds.iter().enumerate() {
         match r.kind {
@@ -154,6 +147,7 @@ fn assert_pir_k_padding(profile: &LeakageProfile, k_index: usize, k_chunk: usize
 /// Merkle level without requiring the test to know what K_merkle is —
 /// a server-driven parameter (`level_info.k`) that is constant per
 /// (level, tree) for a given DB but may differ from K_pir.
+#[cfg(feature = "onion")]
 fn assert_merkle_per_level_uniform(profile: &LeakageProfile) {
     use std::collections::HashMap;
     // Key: (variant_kind, level). Value: first observed items.len() for
@@ -188,27 +182,6 @@ fn assert_merkle_per_level_uniform(profile: &LeakageProfile) {
     }
 }
 
-/// Assert per-group item-count uniformity within each round of the
-/// given kind. The expected value is whatever `items[0]` is — we
-/// don't hardcode INDEX_CUCKOO_NUM_HASHES (DPF/Onion)
-/// here because some are computed per-DB. Catches any drift between
-/// groups within a single round.
-fn assert_per_round_uniform(profile: &LeakageProfile, kind_match: &RoundKind) {
-    for (i, r) in profile.rounds_of_kind(kind_match).enumerate() {
-        if r.items.is_empty() {
-            continue;
-        }
-        let first = r.items[0];
-        for (g, &v) in r.items.iter().enumerate() {
-            assert_eq!(
-                v, first,
-                "round[{} of {:?}] group[{}]={}, expected uniform (first={})",
-                i, r.kind, g, v, first,
-            );
-        }
-    }
-}
-
 /// Assert the simulator property at structural level: two profiles
 /// agree on every wire-observable shape (round kinds, server ids,
 /// db_ids, item shapes, byte counts).
@@ -218,6 +191,7 @@ fn assert_per_round_uniform(profile: &LeakageProfile, kind_match: &RoundKind) {
 /// transcripts. If this assertion fires it means somewhere a query
 /// hash leaks into the encoding length, which would be a real
 /// finding.
+#[cfg(feature = "onion")]
 fn assert_profiles_equivalent(a: &LeakageProfile, b: &LeakageProfile) {
     assert_eq!(
         a.rounds.len(),
@@ -285,8 +259,10 @@ fn assert_profiles_equivalent(a: &LeakageProfile, b: &LeakageProfile) {
 // Net: retry only ever converts a transport flake into another attempt at
 // observing the *true* profile; it can never turn a failing assertion
 // green.
+#[cfg(feature = "onion")]
 const TRANSPORT_RETRY_ATTEMPTS: usize = 4;
 
+#[cfg(feature = "onion")]
 async fn with_transport_retry<F, Fut, T>(what: &str, mut attempt: F) -> T
 where
     F: FnMut() -> Fut,
@@ -316,36 +292,13 @@ where
 /// per-message tests assert against. Produced by the per-backend
 /// `*_query_profile` helpers under `with_transport_retry`, so every
 /// caller gets transparent transport-flake retry.
+#[cfg(feature = "onion")]
 struct QueryProfile {
     profile: LeakageProfile,
     k_index: usize,
     k_chunk: usize,
 }
 
-/// Run a DPF `query_batch` through a fresh client + recorder and return
-/// its leakage profile, retrying transient transport flakes.
-async fn dpf_query_profile(shs: &[ScriptHash]) -> QueryProfile {
-    with_transport_retry("dpf query_batch", move || async move {
-        let recorder = Arc::new(BufferingLeakageRecorder::new());
-        let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
-        client.set_leakage_recorder(Some(recorder.clone()));
-        client.connect().await?;
-        let catalog = client.fetch_catalog().await?;
-        let main = common::main_db(&catalog)?;
-        let (k_index, k_chunk, db_id) = (main.index_k as usize, main.chunk_k as usize, main.db_id);
-        common::admit_dpf_live(&mut client, db_id, &DatabaseProofPolicy::mainnet()).await?;
-        client.query_batch(shs, db_id).await?;
-        client.disconnect().await.ok();
-        Ok(QueryProfile {
-            profile: recorder.take_profile("dpf"),
-            k_index,
-            k_chunk,
-        })
-    })
-    .await
-}
-
-/// OnionPIR equivalent of [`dpf_query_profile`].
 #[cfg(feature = "onion")]
 async fn onion_query_profile(shs: &[ScriptHash]) -> QueryProfile {
     with_transport_retry("onion query_batch", move || async move {
@@ -356,7 +309,6 @@ async fn onion_query_profile(shs: &[ScriptHash]) -> QueryProfile {
         let catalog = client.fetch_catalog().await?;
         let main = common::main_db(&catalog)?;
         let (k_index, k_chunk, db_id) = (main.index_k as usize, main.chunk_k as usize, main.db_id);
-        common::admit_onion_live(&mut client, db_id, &DatabaseProofPolicy::mainnet()).await?;
         client.query_batch(shs, db_id).await?;
         client.disconnect().await.ok();
         Ok(QueryProfile {
@@ -368,189 +320,27 @@ async fn onion_query_profile(shs: &[ScriptHash]) -> QueryProfile {
     .await
 }
 
-/// Fetch just the catalog K values for OnionPIR (no query), retrying
-/// transient transport flakes. Used by the multi-query collision test,
-/// which needs `(k_index, k_chunk)` to assert K-padding on profiles it
-/// already captured via [`run_onion_batch_query`].
 #[cfg(feature = "onion")]
 async fn onion_catalog_k() -> (usize, usize) {
-    with_transport_retry("onion catalog probe", || async {
+    with_transport_retry("onion fetch_catalog", || async {
         let mut client = OnionClient::new(&onion_url());
         client.connect().await?;
         let catalog = client.fetch_catalog().await?;
         let main = common::main_db(&catalog)?;
-        let k = (main.index_k as usize, main.chunk_k as usize);
+        let ks = (main.index_k as usize, main.chunk_k as usize);
         client.disconnect().await.ok();
-        Ok(k)
+        Ok(ks)
     })
     .await
 }
 
-// ─── DPF tests ──────────────────────────────────────────────────────────────
-
-/// Drive a single not-found DPF query and assert per-message invariants.
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn dpf_per_message_invariants_not_found() {
-    let (sh, _) = not_found_pair();
-    let QueryProfile {
-        profile,
-        k_index,
-        k_chunk,
-    } = dpf_query_profile(&[sh]).await;
-    println!(
-        "dpf not-found profile: {} rounds — {:?}",
-        profile.rounds.len(),
-        profile.rounds.iter().map(|r| r.kind).collect::<Vec<_>>()
-    );
-
-    // Sanity: at least the catalog/info round + one INDEX round per server.
-    assert!(
-        profile.count_of_kind(&RoundKind::Index) >= 2,
-        "expected ≥2 Index rounds (one per DPF server), got {}",
-        profile.count_of_kind(&RoundKind::Index),
-    );
-    // CHUNK Round-Presence Symmetry: not-found queries also emit
-    // K_CHUNK-padded CHUNK rounds (one per server) so a wire observer
-    // cannot distinguish found vs not-found at the round-count level.
-    // Pre-fix this asserted == 0; the symmetry fix flipped it.
-    let chunk_rounds = profile.count_of_kind(&RoundKind::Chunk);
-    assert!(
-        chunk_rounds >= 2,
-        "expected ≥2 Chunk rounds for not-found post-fix (one per server), got {} \
-         — CHUNK Round-Presence Symmetry violated (pre-fix behavior?)",
-        chunk_rounds,
-    );
-    // Each emitted CHUNK round must still be K_CHUNK-padded.
-    // `assert_pir_k_padding` below would also catch this, but make it
-    // explicit since it is the invariant the symmetry fix preserves.
-    for r in profile.rounds_of_kind(&RoundKind::Chunk) {
-        assert_eq!(
-            r.items.len(),
-            k_chunk,
-            "DPF not-found Chunk round items.len()={}, expected K_CHUNK={}",
-            r.items.len(),
-            k_chunk,
-        );
-    }
-
-    assert_pir_k_padding(&profile, k_index, k_chunk);
-    assert_merkle_per_level_uniform(&profile);
-    // DPF INDEX shape: items[g] = INDEX_CUCKOO_NUM_HASHES = 2.
-    for r in profile.rounds_of_kind(&RoundKind::Index) {
-        assert!(
-            r.items_uniform(k_index, 2),
-            "DPF Index round violates items_uniform(K={}, 2): {:?}",
-            k_index,
-            r.items,
-        );
-    }
-    // DPF Merkle sibling shape: items[g] = 1 (one DPF key per group per pass).
-    let merkle_kind = RoundKind::IndexMerkleSiblings { level: 0 };
-    for r in profile.rounds_of_kind(&merkle_kind) {
-        assert!(
-            r.items_uniform(k_index, 1),
-            "DPF IndexMerkleSiblings round violates items_uniform(K={}, 1): {:?}",
-            k_index,
-            r.items,
-        );
-    }
-    assert_per_round_uniform(&profile, &RoundKind::Index);
-}
-
-/// Two not-found scripthashes must produce structurally equal
-/// (and byte-identical) leakage profiles.
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn dpf_simulator_property_two_not_found() {
-    let (sh_a, sh_b) = not_found_pair();
-    let profile_a = run_dpf_single_query(sh_a).await;
-    let profile_b = run_dpf_single_query(sh_b).await;
-    assert_profiles_equivalent(&profile_a, &profile_b);
-}
-
-async fn run_dpf_single_query(sh: ScriptHash) -> LeakageProfile {
-    dpf_query_profile(&[sh]).await.profile
-}
-
-// ─── Multi-query batch leakage observation ─────────────────────────────────
-
-/// Multi-query batch profile capture — print-only.
-///
-/// Originally introduced to expose what the wire reveals on the
-/// `index_max_items_per_group_per_level` axis (single-query corpora
-/// cannot exercise the per-batch collision pattern). Post-Option-B
-/// closure (this commit) the axis is structurally trivial: the PBC
-/// plan routes each scripthash to a unique-per-batch `pbc_group` and
-/// `max_items_per_group_per_level = 2` independently of input. The
-/// closure regression test is `dpf_simulator_property_multi_query_collision`;
-/// this print-only test stays as a quick-glance audit on the
-/// per-message wire shape of any multi-query batch.
-///
-/// Asserts the structural invariants we DO know hold:
-///   - K-padding on every Index / Chunk / Merkle round (per-message)
-///   - `Index` rounds emit `items_uniform(K, 2)` (CLAUDE.md INDEX-Merkle
-///     Item-Count Symmetry)
-///   - At least 2 Index rounds (one per server, single batched call) —
-///     after closure this is exactly 2 (= 1 PBC round × 2 servers)
-///     instead of 4 (was 1 per scripthash × 2 servers pre-closure).
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn dpf_per_message_invariants_batch_2_not_found() {
-    let (sh_a, sh_b) = not_found_pair();
-    let QueryProfile {
-        profile,
-        k_index,
-        k_chunk,
-    } = dpf_query_profile(&[sh_a, sh_b]).await;
-    println!(
-        "dpf 2-query not-found profile: {} rounds — kinds: {:?}",
-        profile.rounds.len(),
-        profile.rounds.iter().map(|r| r.kind).collect::<Vec<_>>()
-    );
-    let merkle_index_rounds_per_level: std::collections::HashMap<u8, usize> = profile
-        .rounds_of_kind(&RoundKind::IndexMerkleSiblings { level: 0 })
-        .fold(std::collections::HashMap::new(), |mut acc, r| {
-            if let RoundKind::IndexMerkleSiblings { level } = r.kind {
-                *acc.entry(level).or_insert(0) += 1;
-            }
-            acc
-        });
-    println!(
-        "dpf 2-query IndexMerkleSiblings per level: {:?} \
-         (per-level pass count = leak.index_max_items_per_group_per_level × 2 servers)",
-        merkle_index_rounds_per_level,
-    );
-
-    assert_pir_k_padding(&profile, k_index, k_chunk);
-    assert_merkle_per_level_uniform(&profile);
-    assert!(
-        profile.count_of_kind(&RoundKind::Index) >= 2,
-        "expected ≥2 Index rounds (one per DPF server) for a single-call batch",
-    );
-    for r in profile.rounds_of_kind(&RoundKind::Index) {
-        assert!(
-            r.items_uniform(k_index, 2),
-            "DPF Index round violates items_uniform(K={}, 2): {:?}",
-            k_index,
-            r.items,
-        );
-    }
-}
-
 // ─── Multi-query simulator-property test (curated colliding pairs) ─────────
 
-/// Six script keys curated by `examples/find_colliding_scripthashes.rs`
+/// Six script keys curated for `onion_simulator_property_multi_query_collision`
 /// (seed = 0xCAFE_BABE_DEAD_BEEF, N = 1000, K = 75). The first four share
 /// `derive_groups_3_v3(_, K)[0] = 0`, so `batch_A = (a1, a2)` and
-/// `batch_B = (b1, b2)` both place all four INDEX Merkle items in PBC
-/// group 0 → `max_items_per_group_per_level = 4`. The last two have
-/// distinct assigned groups (1 and 2) so `batch_C = (c1, c2)` gives
-/// `max_items_per_group_per_level = 2`.
-///
-/// If `K` ever changes, re-run `find_colliding_scripthashes` and
-/// re-pin these constants — `assert_curated_collision_pattern` below
-/// catches drift before the test makes any network call.
+/// `batch_B = (b1, b2)` both place all four INDEX items in PBC group 0.
+/// The last two have distinct assigned groups (1 and 2).
 const SH_A1_HEX: &str = "c4a24d324045160ce492158a094d3ecc13a5b1fe50456d93282c2899b2a5a607";
 const SH_A2_HEX: &str = "141a815f1dfd281864314f7c7e594b7e1ddd8f5afd46f9634f253111bb4b6265";
 const SH_B1_HEX: &str = "c5388d7624230232b645bcaf08f4ccbf163f0d59e92afdc68724317a015f8965";
@@ -573,148 +363,23 @@ fn curated_batches() -> ([ScriptHash; 2], [ScriptHash; 2], [ScriptHash; 2]) {
 }
 
 /// Re-derive `assigned_group = derive_groups_3_v3(sh, K)[0]` for each pinned
-/// scripthash and assert the (4-collision, 2-distinct) pattern. Pinned
-/// values are tied to `K = INDEX_PARAMS.k = 75`; if either changes,
-/// `find_colliding_scripthashes` must be re-run.
+/// scripthash and assert the (4-collision, 2-distinct) pattern.
 fn assert_curated_collision_pattern(shs: &[ScriptHash; 6]) {
-    let k = pir_core::params::INDEX_PARAMS.k;
+    let k = pir_core::params::K;
     let groups: Vec<usize> = shs.iter().map(|sh| derive_groups_3_v3(sh, k)[0]).collect();
-    // a1, a2, b1, b2 must all share one group.
-    assert_eq!(
-        groups[0], groups[1],
-        "curated SH_A1 and SH_A2 should share assigned_group (got {} vs {}); \
-         re-run examples/find_colliding_scripthashes",
-        groups[0], groups[1],
-    );
-    assert_eq!(
-        groups[0], groups[2],
-        "curated SH_A1 and SH_B1 should share assigned_group (got {} vs {})",
-        groups[0], groups[2],
-    );
-    assert_eq!(
-        groups[0], groups[3],
-        "curated SH_A1 and SH_B2 should share assigned_group (got {} vs {})",
-        groups[0], groups[3],
-    );
-    // c1 != c2 != a1.
-    assert_ne!(
-        groups[4], groups[5],
-        "curated SH_C1 and SH_C2 should fall in distinct assigned_groups (both = {})",
-        groups[4],
-    );
-    assert_ne!(
-        groups[4], groups[0],
-        "curated SH_C1 should not share assigned_group {} with the colliding bucket",
-        groups[0],
-    );
-    assert_ne!(
-        groups[5], groups[0],
-        "curated SH_C2 should not share assigned_group {} with the colliding bucket",
-        groups[0],
-    );
-}
-
-/// Drive a multi-query batch through a fresh DPF client and capture its
-/// `LeakageProfile`. Mirror of `run_dpf_single_query` for the multi-query
-/// case used by the simulator-property collision test.
-async fn run_dpf_batch_query(scripthashes: &[ScriptHash]) -> LeakageProfile {
-    dpf_query_profile(scripthashes).await.profile
+    assert_eq!(groups[0], groups[1]);
+    assert_eq!(groups[0], groups[2]);
+    assert_eq!(groups[0], groups[3]);
+    assert_ne!(groups[4], groups[5]);
+    assert_ne!(groups[4], groups[0]);
+    assert_ne!(groups[5], groups[0]);
 }
 
 /// Cheap, no-network sanity check that the pinned hex constants still
-/// witness the (4-collision, 2-distinct) pattern. Runs on every
-/// `cargo test` invocation (no `--ignored` flag needed) so a `K` change
-/// in `INDEX_PARAMS` fires here long before the integration test would.
+/// witness the (4-collision, 2-distinct) pattern.
 #[test]
 fn curated_scripthashes_match_collision_pattern() {
     let _ = curated_batches();
-}
-
-/// Multi-query simulator-property witness for the
-/// `index_max_items_per_group_per_level` axis CLOSURE.
-///
-/// Pre-closure (commit `6eda18a`), the curated `batch_A`/`batch_B` (which
-/// shared a colliding `derive_groups_3[0]` bucket) emitted 2× the
-/// `IndexMerkleSiblings` rounds of the non-colliding `batch_C` —
-/// `max_items_per_group_per_level` was DPF's `derive_groups_3[0]`
-/// collision pattern, directly observable on the wire. The empirical
-/// witness was DPF A=24 / C=12.
-///
-/// Post-closure (this commit), DPF's INDEX phase routes each scripthash
-/// to its PBC-plan-assigned group (one of the three `derive_groups_3`
-/// candidates) instead of always to `[0]`. The plan distributes
-/// scripthashes across distinct groups within a round, so each
-/// scripthash's two INDEX Merkle items inherit a UNIQUE-per-batch
-/// `pbc_group`. `max_items_per_group_per_level = 2` independently of
-/// the batch's collision pattern.
-///
-/// All three curated batches now produce **byte-identical** profiles:
-///   - `profile_A == profile_B` — already held pre-closure.
-///   - `profile_A == profile_C` — only holds POST-closure; pre-closure
-///     this was `assert_ne!`.
-///
-/// This test is the regression guard for the closure: any future change
-/// that re-introduces `derive_groups_3[0]` coupling (or breaks the PBC
-/// plan) will flip these assertions.
-///
-/// Empirical against `wss://weikeng1.bitcoinpir.org` (post-closure):
-///   `total rounds A=B=C=19; IndexMerkleSiblings A=B=C=12`
-///   = 2 max_items_per_group × 2 servers × 3 Merkle levels.
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn dpf_simulator_property_multi_query_collision() {
-    let (batch_a, batch_b, batch_c) = curated_batches();
-
-    let profile_a = run_dpf_batch_query(&batch_a).await;
-    let profile_b = run_dpf_batch_query(&batch_b).await;
-    let profile_c = run_dpf_batch_query(&batch_c).await;
-
-    let a_merkle = profile_a.count_of_kind(&RoundKind::IndexMerkleSiblings { level: 0 });
-    let b_merkle = profile_b.count_of_kind(&RoundKind::IndexMerkleSiblings { level: 0 });
-    let c_merkle = profile_c.count_of_kind(&RoundKind::IndexMerkleSiblings { level: 0 });
-    println!(
-        "dpf multi-query collision (post-closure): total rounds A={} B={} C={}; \
-         IndexMerkleSiblings A={} B={} C={}",
-        profile_a.rounds.len(),
-        profile_b.rounds.len(),
-        profile_c.rounds.len(),
-        a_merkle,
-        b_merkle,
-        c_merkle,
-    );
-
-    // Post-closure: all three profiles must be byte-identical. The PBC
-    // plan routes colliding scripthashes to alternate candidate groups,
-    // so the wire-observable axis is constant across collision patterns.
-    assert_profiles_equivalent(&profile_a, &profile_b);
-    assert_profiles_equivalent(&profile_a, &profile_c);
-
-    // Per-axis sanity: IndexMerkleSiblings count is the same across all
-    // three batches (= 2 max_items_per_group × n_servers × n_levels). If
-    // a future regression re-couples Merkle items to derive_groups_3[0],
-    // a_merkle would jump to 2× c_merkle and `assert_profiles_equivalent`
-    // above would fire first; this assertion is a clearer error signal
-    // when that happens.
-    assert!(
-        c_merkle > 0,
-        "expected ≥1 IndexMerkleSiblings round in batch_C profile (DB has Merkle?); got 0",
-    );
-    assert_eq!(
-        a_merkle, c_merkle,
-        "expected batch_A and batch_C IndexMerkleSiblings counts to match \
-         post-closure (got A={}, C={}); if A == 2*C, the PBC plan regressed \
-         to derive_groups_3[0] coupling",
-        a_merkle, c_merkle,
-    );
-
-    // Assertion 1 already covered byte-identity for B vs A; print B's
-    // merkle count too as a sanity record.
-    assert_eq!(
-        a_merkle, b_merkle,
-        "expected batch_A and batch_B IndexMerkleSiblings counts to match \
-         (got {} vs {}) — same colliding bucket should produce same wire shape",
-        a_merkle, b_merkle,
-    );
 }
 
 // ─── OnionPIR tests (feature-gated) ─────────────────────────────────────────
@@ -858,56 +523,6 @@ async fn onion_simulator_property_multi_query_collision() {
         assert_pir_k_padding(&profile_a, k_index, k_chunk);
         assert_merkle_per_level_uniform(&profile_a);
     }
-}
-
-// ─── Phase 2.2 hardening: FOUND path + admitted-leak validation ─────────────
-
-/// M=16 padding REMOVED (see docs/VERIFICATION_OVERVIEW.md). A FOUND
-/// query with a SMALL chunk count (1 chunk — the common case) and a
-/// NOT-FOUND query still produce **byte-identical** leakage
-/// profiles, because:
-///   * round-presence — a not-found query still does one CHUNK
-///     round + one all-dummy CHUNK-Merkle pass (the guard in
-///     `merkle_verify.rs`);
-///   * each round/pass is K_CHUNK-padded, so its recorded `items` /
-///     `request_bytes` / `response_bytes` are fixed regardless of
-///     how many slots are real.
-/// A found address with MANY chunks diverges (more CHUNK rounds /
-/// CHUNK-Merkle passes) — the now-admitted per-query UTXO-count
-/// leak. The public `found_pair()` examples are small.
-///
-/// Primary guard: the not-found profile must contain >=1
-/// ChunkMerkleSiblings round — if 0, the found-vs-not-found guard
-/// regressed (the all-dummy CHUNK-Merkle pass was skipped).
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn dpf_found_vs_not_found_have_byte_identical_profiles() {
-    let (sh_found, _) = found_pair();
-    let (sh_nf, _) = not_found_pair();
-    let p_found = run_dpf_single_query(sh_found).await;
-    let p_nf = run_dpf_single_query(sh_nf).await;
-
-    let nf_cms = p_nf.count_of_kind(&RoundKind::ChunkMerkleSiblings { level: 0 });
-    println!(
-        "dpf found-vs-not-found byte-identity: total={} vs {}, ChunkMerkleSiblings={} vs {}",
-        p_found.rounds.len(),
-        p_nf.rounds.len(),
-        p_found.count_of_kind(&RoundKind::ChunkMerkleSiblings { level: 0 }),
-        nf_cms,
-    );
-
-    // Phase-1 found-vs-not-found guard: the not-found path must
-    // still emit a CHUNK-Merkle pass. If this is 0, the
-    // `chunk_sub_items.is_empty()` skip was reintroduced.
-    assert!(
-        nf_cms >= 1,
-        "not-found emitted 0 ChunkMerkleSiblings rounds — found-vs-not-found guard regressed",
-    );
-
-    // For a small (1-chunk) found example the full profiles are
-    // byte-identical. A large found example would diverge — the
-    // admitted UTXO-count leak (see the doc comment).
-    assert_profiles_equivalent(&p_found, &p_nf);
 }
 
 // ─── Phase 2.2 hardening (Onion) ────────────────────────────────────────────

@@ -5,7 +5,7 @@
 use pir_core::hash::{
     cuckoo_hash_int, cuckoo_hash_v3, derive_cuckoo_key, derive_groups_3_v3, derive_int_groups_3,
 };
-use pir_core::params::{CHUNK_CUCKOO_NUM_HASHES, INDEX_CUCKOO_NUM_HASHES, K, K_CHUNK, NUM_HASHES};
+use pir_core::params::{INDEX_CUCKOO_NUM_HASHES, K, K_CHUNK, NUM_HASHES};
 
 /// Any master seed: the properties below hold for every one.
 const MASTER_SEED: u64 = 0;
@@ -20,7 +20,7 @@ fn cuckoo_hash_handles_single_bin_tables() {
             let key = derive_cuckoo_key(MASTER_SEED, group_id, h);
             assert_eq!(cuckoo_hash_v3(&sh, key, 1), 0);
         }
-        for h in 0..CHUNK_CUCKOO_NUM_HASHES {
+        for h in 0..6 {
             let key = derive_cuckoo_key(MASTER_SEED ^ 1, group_id, h);
             assert_eq!(cuckoo_hash_int(group_id as u32, key, 1), 0);
         }

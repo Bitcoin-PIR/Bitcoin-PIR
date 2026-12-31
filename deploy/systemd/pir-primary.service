@@ -1,10 +1,10 @@
-# pir1 (Hetzner, no TEE) as it runs: DPF server 0 and OnionPIR. The binary is installed
+# pir1 (Hetzner, no TEE) as it runs: OnionPIR. The binary is installed
 # content-addressed under /opt/bitcoinpir/unified-server/<sha256>/ (Flow D in
 # docs/PRODUCTION_OPERATIONS.md); the identity and database paths keep their
 # Payment V1 names. Startup to `Listening` takes about 2 min 20 s. A node of
 # your own: docs/OPERATOR_GUIDE.md.
 [Unit]
-Description=BitcoinPIR unified server (primary: DPF-0 + OnionPIR)
+Description=BitcoinPIR unified server (primary: OnionPIR)
 After=network-online.target
 Wants=network-online.target
 
@@ -32,7 +32,6 @@ ExecStart=/opt/bitcoinpir/unified-server/<sha256>/unified_server \
     --credit-issuer-pubkey /etc/bitcoinpir/issuer/grant.pub \
     --credit-issuer-url https://cashier.bitcoinpir.org \
     --require-credits \
-    --access dpf=best-effort:2 \
     --access onion=best-effort:1:3000000 \
     --api-key-file /etc/bitcoinpir/api-keys \
     --free-threads 2

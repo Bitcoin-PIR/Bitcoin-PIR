@@ -3,8 +3,8 @@
 //! wire up the `unified_server` / CLI client binaries in `src/bin/`.
 //!
 //! The library surface exists so the `src/bin/*` entry points can import
-//! through `use runtime::{protocol, table, handler, eval, ...};`. Its
+//! through `use runtime::{protocol, table, handler, ...};`. Its
 //! role is deliberately thin: publishable server primitives are re-exported
 //! from `pir-runtime-core`, while deployment-only glue stays here.
 
-pub use pir_runtime_core::{config, db_proof, eval, onionpir, protocol, table};
+pub use pir_runtime_core::{config, db_proof, onionpir, protocol, table};

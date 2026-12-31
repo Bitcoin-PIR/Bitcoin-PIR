@@ -1,7 +1,7 @@
 //! Browser Iroh transport using the public N0 relay preset.
 //!
-//! Each DPF session shares one endpoint, while each server leg owns an
-//! independent connection and an inner WebSocket byte stream.
+//! Opens one QUIC connection and bidirectional stream carrying an inner
+//! WebSocket byte stream to a single server endpoint.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -17,29 +17,20 @@ use std::sync::Arc;
 
 pub struct WasmIrohTransport {
     inner: Box<dyn PirTransport>,
-    // Keep the shared endpoint alive until both legs have been dropped.
     _endpoint: Endpoint,
     connection: Connection,
     closed: bool,
 }
 
 impl WasmIrohTransport {
-    /// Connect a DPF pair through the public N0 relay/discovery preset.
-    pub async fn connect_pair(ticket0: &str, ticket1: &str) -> PirResult<(Self, Self)> {
-        let addr0 = parse_ticket(ticket0, "server0")?;
-        let addr1 = parse_ticket(ticket1, "server1")?;
+    /// Connect to a single server endpoint through the public N0 relay/discovery preset.
+    pub async fn connect(ticket: &str) -> PirResult<Self> {
+        let addr = parse_ticket(ticket, "server")?;
         let endpoint = Endpoint::bind(presets::N0)
             .await
             .map_err(|e| PirError::ConnectionFailed(format!("Iroh endpoint bind: {e}")))?;
 
-        let result = async {
-            let transport0 =
-                Self::connect_with_endpoint(endpoint.clone(), addr0, "server0").await?;
-            let transport1 =
-                Self::connect_with_endpoint(endpoint.clone(), addr1, "server1").await?;
-            Ok((transport0, transport1))
-        }
-        .await;
+        let result = Self::connect_with_endpoint(endpoint.clone(), addr, "server").await;
         if result.is_err() {
             endpoint.close().await;
         }

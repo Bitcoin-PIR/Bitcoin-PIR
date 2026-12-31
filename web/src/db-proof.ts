@@ -10,7 +10,6 @@ export interface VerifiedDatabaseProof {
   height: number;
   blockHashHex: string;
   muhashHex: string;
-  bucketSuperRootHex: string;
   onionSuperRootHex: string;
   paramsHashHex: string;
   networkMagicHex: string;
@@ -36,7 +35,6 @@ export interface DatabaseProofPin {
   fromBlockHashHex: string;
   blockHashHex: string;
   muhashHex: string;
-  bucketSuperRootHex: string;
   onionSuperRootHex: string;
   paramsHashHex: string;
   networkMagicHex: string;
@@ -45,7 +43,7 @@ export interface DatabaseProofPin {
   /** Present in current attested-builder evidence; optional for older/static
    * manifest-derived pins that predate this field. */
   onionEntrySize?: number;
-  /** BuildEvidence version of the proof (3 for a DB V3 database) and its
+  /** BuildEvidence version of the proof (4 for a DB V4 database) and its
    * typed Onion layout. When present, every value exposed by the verified
    * WASM proof must match before the handle can be installed. */
   proofVersion?: number;
@@ -82,7 +80,6 @@ export function verifiedDatabaseProofFromWasm(proof: WasmDatabaseProof): Verifie
     height: proof.height,
     blockHashHex: proof.blockHashHex,
     muhashHex: proof.muhashHex,
-    bucketSuperRootHex: proof.bucketSuperRootHex,
     onionSuperRootHex: proof.onionSuperRootHex,
     paramsHashHex: proof.paramsHashHex,
     networkMagicHex: proof.networkMagicHex,
@@ -125,7 +122,6 @@ export function verifyDatabaseProofAgainstPin(
   cmp('fromBlockHashHex', true);
   cmp('blockHashHex', true);
   cmp('muhashHex', true);
-  cmp('bucketSuperRootHex', true);
   cmp('onionSuperRootHex', true);
   cmp('paramsHashHex', true);
   cmp('networkMagicHex', true);

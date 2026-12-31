@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# Read-only pir1 SSH health, a public attest of the pir2 MacBook node, and the
-# Direct ORAM TEE host's VPSBG status plus its pinned SEV-SNP attest.
+# Read-only pir1 SSH health and the Direct ORAM TEE host's VPSBG status plus
+# its pinned SEV-SNP attest.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
 usage: scripts/production-status.sh [--server-id ID]
 
-Prints pir1 systemd/port/disk health over SSH, then attests the pir2
-MacBook node over its public endpoint against PIR2_MACBOOK_PIN. Then it
-shows the Direct ORAM TEE host's VPSBG control-plane status
-(scripts/vpsbg-production-status.sh, default server 26939) and attests the
-host against the pins ORAM_PROVIDER names (MEASUREMENT, binary, AMD ARK)
-and the platform floor the browser applies to its ARK.
+Prints pir1 systemd/port/disk health over SSH, then shows the Direct ORAM TEE
+host's VPSBG control-plane status (scripts/vpsbg-production-status.sh, default
+server 26939) and attests the host against the pins ORAM_PROVIDER names
+(MEASUREMENT, binary, AMD ARK) and the platform floor the browser applies to
+its ARK.
 Endpoints and pins come from web/src (scripts/production-pins.py); while
 ORAM_PROVIDER is null the ORAM host is skipped. Every stage runs even when
 an earlier one fails (an offline node does not hide the others); the exit
@@ -62,24 +61,6 @@ printf 'pir1_port_8091=%s\n' "$port"
 printf 'pir1_disk_used=%s\n' "$(df -P /home/pir | awk 'NR==2 { print $5 }')"
 REMOTE
 then :; else echo 'pir1 health failed' >&2; status=1; fi
-
-echo '[stage] pir2 MacBook node attest'
-if attest_out=$("${admin[@]}" attest "$(pin pir2_url)" 2>&1); then
-  printf '%s\n' "$attest_out"
-  running=$(awk '$1 == "binary_sha256:" { print tolower($2) }' <<<"$attest_out")
-  if [[ "$running" == "$(pin pir2_binary)" ]]; then
-    echo '✓ binary_sha256 matches PIR2_MACBOOK_PIN'
-  elif [[ "$running" == "$(pin pir2_transition)" ]]; then
-    echo '✓ binary_sha256 matches the transition build of PIR2_MACBOOK_PIN (switch pending)'
-  else
-    echo "✗ pir2 binary_sha256 ${running:-unavailable} matches neither build PIR2_MACBOOK_PIN accepts" >&2
-    status=1
-  fi
-else
-  printf '%s\n' "$attest_out"
-  echo 'pir2 attest failed' >&2
-  status=1
-fi
 
 echo '[stage] Direct ORAM TEE host'
 if [[ "$(pin oram_url)" == - ]]; then

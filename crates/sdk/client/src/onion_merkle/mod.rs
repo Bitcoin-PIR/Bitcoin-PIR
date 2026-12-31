@@ -183,7 +183,7 @@ impl ConnectionTreeTops {
 ///
 /// `Ok(None)` when the JSON has no `onionpir_merkle` section: the server
 /// publishes no OnionPIR Merkle commitment for this DB, and its results stay
-/// unverified (analogous to `has_bucket_merkle = false`).
+/// unverified.
 ///
 /// A section that is present must describe the in-bin layout: binary trees,
 /// 8 sibling levels in every bin, one CHUNK tree. Anything else, a missing
@@ -303,8 +303,7 @@ fn extract_json_object<'a>(json: &'a str, key: &str) -> Option<&'a str> {
 /// Parse the tree-top blob `merkle_onion_tree_tops.bin`: the INDEX trees
 /// first, then the CHUNK tree.
 ///
-/// Wire format (identical to the shared per-bucket tree-tops blob —
-/// `crate::merkle_verify::parse_tree_tops`):
+/// Wire format:
 ///
 /// ```text
 /// [4B num_trees LE]

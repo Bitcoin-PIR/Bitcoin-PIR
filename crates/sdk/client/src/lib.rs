@@ -1,59 +1,10 @@
 //! PIR SDK Client: Native Rust client for PIR queries.
 //!
-//! This crate provides PIR client implementations for supported backends:
+//! This crate provides client implementations for supported backends:
 //!
-//! - **DPF** (`DpfClient`): Two-server client using Distributed Point Functions.
-//!   This is the recommended backend for production use.
 //! - **OnionPIR** (`OnionClient`): Single-server FHE-based client.
-//!
-//! # Quick Start
-//!
-//! ```ignore
-//! use pir_sdk_client::{DpfClient, PirClient, ScriptHash};
-//!
-//! #[tokio::main]
-//! async fn main() {
-//!     // Create client with two server URLs
-//!     let mut client = DpfClient::new("ws://server0:8091", "ws://server1:8092");
-//!     client.connect().await.unwrap();
-//!
-//!     // Query for a script hash
-//!     // SHA-256 of the scriptPubKey to look up
-//!     let script_hash: ScriptHash = [0u8; 32];
-//!     let result = client.sync(&[script_hash], None).await.unwrap();
-//!
-//!     // Process results
-//!     if let Some(query_result) = &result.results[0] {
-//!         for entry in &query_result.entries {
-//!             println!("UTXO: {} sats at {}:{}", entry.amount_sats, hex::encode(entry.txid), entry.vout);
-//!         }
-//!         println!("Total balance: {} sats", query_result.total_balance());
-//!     }
-//! }
-//! ```
-//!
-//! # Delta Synchronization
-//!
-//! The SDK supports efficient delta sync - if you have results from a previous
-//! height, you only need to query the changes. A delta plan only carries the
-//! changes, so it runs on the previous results through `sync_with_plan`
-//! (`sync` keeps no results and rejects a height):
-//!
-//! ```ignore
-//! // First sync
-//! let previous = client.sync(&script_hashes, None).await?;
-//!
-//! // Later: only query changes since `previous.synced_height`
-//! let catalog = client.fetch_catalog().await?;
-//! let plan = client.compute_sync_plan(&catalog, Some(previous.synced_height))?;
-//! let updated = client
-//!     .sync_with_plan(&script_hashes, &plan, Some(&previous.results))
-//!     .await?;
-//! ```
+//! - **Direct ORAM** (`OramClient`): Single-server TEE-backed oblivious client.
 
-// `connection` hosts WebSocket framing over established byte streams on all
-// targets. Native TCP/TLS dialing is cfg-gated; the browser's DOM WebSocket
-// transport remains in `wasm_transport`, while Iroh streams reuse `connection`.
 pub mod announce;
 pub mod attest;
 pub mod channel;
@@ -64,14 +15,12 @@ pub mod credits;
 pub mod db_proof;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod directory;
-mod dpf;
-mod merkle_verify;
 mod onion;
 #[cfg(feature = "onion")]
 mod onion_merkle;
 mod oram;
-mod platform_time;
 mod protocol;
+#[cfg(any(feature = "onion", test))]
 mod tag_matches;
 mod transport;
 mod verified_roots;
@@ -92,7 +41,6 @@ pub use db_proof::{
     fetch_database_proof_v2, verify_database_proof_v2, verify_database_proof_v2_response,
     DatabaseProofBundle, DatabaseProofPolicy, VerifiedDatabaseRoots,
 };
-pub use dpf::DpfClient;
 pub use onion::OnionClient;
 pub use oram::{OramClient, OramLookupItem, OramLookupResult, OramLookupSlot};
 pub use transport::PirTransport;

@@ -9,9 +9,8 @@ use crate::onionpir::{
     REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, REQ_REGISTER_KEYS,
 };
 use crate::protocol::{
-    REQ_ANNOUNCE, REQ_API_KEY, REQ_ATTEST, REQ_ATTEST_V3, REQ_BUCKET_MERKLE_SIB_BATCH,
-    REQ_BUCKET_MERKLE_TREE_TOPS, REQ_CHUNK_BATCH, REQ_CREDIT_PRESENT, REQ_GET_DB_CATALOG_V2,
-    REQ_GET_DB_PROOF_V2, REQ_GET_INFO, REQ_HANDSHAKE, REQ_HANDSHAKE_V2, REQ_INDEX_BATCH,
+    REQ_ANNOUNCE, REQ_API_KEY, REQ_ATTEST, REQ_ATTEST_V3, REQ_CREDIT_PRESENT,
+    REQ_GET_DB_CATALOG_V2, REQ_GET_DB_PROOF_V2, REQ_GET_INFO, REQ_HANDSHAKE, REQ_HANDSHAKE_V2,
     REQ_ORAM_LOOKUP_V2, REQ_PING, RESP_ERROR,
 };
 use pir_channel::ENCRYPTED_FRAME_MAGIC;
@@ -34,12 +33,8 @@ pub const LIVE_OPCODES: &[u8] = &[
     REQ_HANDSHAKE_V2,
     REQ_ANNOUNCE,
     REQ_GET_DB_PROOF_V2,
-    REQ_INDEX_BATCH,
     REQ_CREDIT_PRESENT,
     REQ_API_KEY,
-    REQ_CHUNK_BATCH,
-    REQ_BUCKET_MERKLE_SIB_BATCH,
-    REQ_BUCKET_MERKLE_TREE_TOPS,
     REQ_REGISTER_KEYS,
     REQ_ONIONPIR_INDEX_QUERY,
     REQ_ONIONPIR_CHUNK_QUERY,
@@ -56,16 +51,19 @@ pub const LIVE_OPCODES: &[u8] = &[
 /// - `0x0a`: database proof bundle version 1
 /// - `0x0b`: v1 session grant (#345, #346)
 /// - `0x0d`..=`0x10`: Payment V1 policy/auth/PoW/attach (#270, #272, #273)
+/// - `0x11`, `0x21`: DPF-PIR INDEX and CHUNK batch queries (removed)
 /// - `0x30`: legacy OnionPIR RegisterKeys (moved to `0x50`)
 /// - `0x31`..=`0x32`: legacy global N-ary Merkle / early OnionPIR
+/// - `0x33`, `0x34`: per-bucket Merkle sibling batch and tree-tops (removed with DPF-PIR)
 /// - `0x40`..=`0x44`, `0x46`..=`0x49`: HarmonyPIR backend (removed)
 /// - `0x53`, `0x55`: OnionPIR Merkle sibling queries (INDEX, DATA)
 /// - `0x60`: Direct ORAM lookup of 20-byte script keys
 /// - `0x70`: pir2 sealed-identity receipt (#397)
 /// - `0x80`..=`0x85`: admin database upload (#413, #414)
 pub const RETIRED_OPCODES: &[u8] = &[
-    0x02, 0x04, 0x08, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x0f, 0x10, 0x30, 0x31, 0x32, 0x40, 0x41, 0x42,
-    0x43, 0x44, 0x46, 0x47, 0x48, 0x49, 0x53, 0x55, 0x60, 0x70, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85,
+    0x02, 0x04, 0x08, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x21, 0x30, 0x31, 0x32, 0x33,
+    0x34, 0x40, 0x41, 0x42, 0x43, 0x44, 0x46, 0x47, 0x48, 0x49, 0x53, 0x55, 0x60, 0x70, 0x80, 0x81,
+    0x82, 0x83, 0x84, 0x85,
 ];
 
 /// Framing/channel/error markers that must never be assigned as normal opcodes.

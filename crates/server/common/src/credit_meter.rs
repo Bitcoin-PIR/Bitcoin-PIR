@@ -17,8 +17,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::Sink;
 use pir_credit::gas::{
-    dpf_sibling_round, CuckooGeometry, DatabaseGeometry, GasTable, MeteredOp, OnionGeometry,
-    OramGeometry, SubTableGeometry, TableKind, GAS_UNIT,
+    DatabaseGeometry, GasTable, MeteredOp, OnionGeometry, OramGeometry, GAS_UNIT,
 };
 use pir_credit::{Calibration, GasParams, MeterSample, MeterWindow};
 use pir_runtime_core::onionpir::{
@@ -26,65 +25,28 @@ use pir_runtime_core::onionpir::{
     REQ_ONIONPIR_MERKLE_DATA_TREE_TOP, REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, REQ_REGISTER_KEYS,
 };
 use pir_runtime_core::protocol::*;
-use pir_runtime_core::table::{MappedDatabase, MappedSubTable, ServerState};
+use pir_runtime_core::table::ServerState;
 use tokio_tungstenite::tungstenite::Message;
 
 /// How often the aggregate report is printed.
 pub const METER_REPORT_INTERVAL: Duration = Duration::from_secs(3600);
 
-fn sub_table_geometry(table: &MappedSubTable) -> SubTableGeometry {
-    let groups = table.params.k as u64;
-    SubTableGeometry {
-        bins_per_group: table.bins_per_table as u64,
-        groups,
-        bytes: (table.table_byte_size as u64).saturating_mul(groups),
-    }
-}
-
-/// The cuckoo tables DPF rounds scan.
-pub fn cuckoo_geometry(db: &MappedDatabase) -> CuckooGeometry {
-    CuckooGeometry {
-        index: sub_table_geometry(&db.index),
-        chunk: sub_table_geometry(&db.chunk),
-        index_siblings: db
-            .bucket_merkle_index_siblings
-            .iter()
-            .map(sub_table_geometry)
-            .collect(),
-        chunk_siblings: db
-            .bucket_merkle_chunk_siblings
-            .iter()
-            .map(sub_table_geometry)
-            .collect(),
-    }
-}
-
-/// Geometry of every loaded database: cuckoo tables from the server state,
-/// OnionPIR NTT sizes per database (`onion[db_id]`, `None` where a database
-/// has no OnionPIR data), ORAM slots per lookup from the direct ORAM tables
-/// (`db_id → padded slots`).
+/// Geometry of every loaded database: OnionPIR NTT sizes per database
+/// (`onion[db_id]`, `None` where a database has no OnionPIR data), ORAM slots
+/// per lookup from the direct ORAM tables (`db_id → padded slots`).
 pub fn database_geometries(
     state: &ServerState,
     onion: &[Option<OnionGeometry>],
     oram_slots: &BTreeMap<u8, u64>,
-    oram_only: bool,
 ) -> BTreeMap<u8, DatabaseGeometry> {
     let mut out = BTreeMap::new();
-    for (index, db) in state.databases.iter().enumerate() {
+    for (index, _db) in state.databases.iter().enumerate() {
         let db_id = index as u8;
         let onion = onion.get(index).copied().flatten();
         let oram = oram_slots.get(&db_id).map(|slots| OramGeometry {
             slots_per_lookup: *slots,
         });
-        out.insert(
-            db_id,
-            DatabaseGeometry {
-                // An ORAM-only server prices no DPF work.
-                cuckoo: (!oram_only).then(|| cuckoo_geometry(db)),
-                onion,
-                oram,
-            },
-        );
+        out.insert(db_id, DatabaseGeometry { onion, oram });
     }
     out
 }
@@ -95,22 +57,11 @@ pub fn database_geometries(
 /// with the decode error).
 pub fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(MeteredOp, u8)> {
     match variant {
-        REQ_INDEX_BATCH | REQ_CHUNK_BATCH | REQ_BUCKET_MERKLE_SIB_BATCH | REQ_ORAM_LOOKUP_V2 => {
-            match Request::decode(payload).ok()? {
-                Request::IndexBatch(q) => Some((MeteredOp::DpfIndexRound, q.db_id)),
-                Request::ChunkBatch(q) => Some((MeteredOp::DpfChunkRound, q.db_id)),
-                Request::BucketMerkleSibBatch(q) => {
-                    let (table, level) = dpf_sibling_round(q.round_id)?;
-                    Some((MeteredOp::DpfSiblingPass { table, level }, q.db_id))
-                }
-                Request::OramLookupV3(q) => Some((MeteredOp::OramLookup, q.db_id)),
-                _ => None,
-            }
-        }
+        REQ_ORAM_LOOKUP_V2 => match Request::decode(payload).ok()? {
+            Request::OramLookupV3(q) => Some((MeteredOp::OramLookup, q.db_id)),
+            _ => None,
+        },
         // Tree-top blobs carry an optional db_id byte after the variant.
-        REQ_BUCKET_MERKLE_TREE_TOPS => {
-            Some((MeteredOp::TreeTops, payload.get(1).copied().unwrap_or(0)))
-        }
         REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP | REQ_ONIONPIR_MERKLE_DATA_TREE_TOP => Some((
             MeteredOp::OnionTreeTops,
             payload.get(1).copied().unwrap_or(0),
@@ -182,12 +133,8 @@ impl CreditMeterV1 {
         state: &ServerState,
         onion: &[Option<OnionGeometry>],
         oram_slots: &BTreeMap<u8, u64>,
-        oram_only: bool,
     ) -> Self {
-        Self::new(
-            params,
-            database_geometries(state, onion, oram_slots, oram_only),
-        )
+        Self::new(params, database_geometries(state, onion, oram_slots))
     }
 
     #[cfg(test)]
@@ -256,57 +203,7 @@ impl CreditMeterV1 {
 
     fn per_database_entries(&self, db_id: u8) -> Vec<(&'static str, String)> {
         let gas = |op| self.table.work_gas(db_id, op);
-        let list = |values: Vec<Option<u64>>| -> Option<String> {
-            let values: Option<Vec<u64>> = values.into_iter().collect();
-            values.map(|v| {
-                format!(
-                    "[{}]",
-                    v.iter()
-                        .map(|g| g.to_string())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                )
-            })
-        };
-        let cuckoo = self.table.geometry(db_id).and_then(|g| g.cuckoo.as_ref());
-        let index_levels = cuckoo.map(|c| c.index_siblings.len()).unwrap_or(0);
-        let chunk_levels = cuckoo.map(|c| c.chunk_siblings.len()).unwrap_or(0);
         let mut entries: Vec<(&'static str, Option<String>)> = vec![
-            (
-                "dpf_index_round",
-                gas(MeteredOp::DpfIndexRound).map(|g| g.to_string()),
-            ),
-            (
-                "dpf_chunk_round",
-                gas(MeteredOp::DpfChunkRound).map(|g| g.to_string()),
-            ),
-            (
-                "dpf_index_sibling_pass",
-                list(
-                    (0..index_levels)
-                        .map(|level| {
-                            gas(MeteredOp::DpfSiblingPass {
-                                table: TableKind::Index,
-                                level: level as u8,
-                            })
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "dpf_chunk_sibling_pass",
-                list(
-                    (0..chunk_levels)
-                        .map(|level| {
-                            gas(MeteredOp::DpfSiblingPass {
-                                table: TableKind::Chunk,
-                                level: level as u8,
-                            })
-                        })
-                        .collect(),
-                ),
-            ),
-            ("tree_tops", gas(MeteredOp::TreeTops).map(|g| g.to_string())),
             (
                 "onion_register_keys",
                 gas(MeteredOp::OnionRegisterKeys).map(|g| g.to_string()),
@@ -318,6 +215,10 @@ impl CreditMeterV1 {
             (
                 "onion_chunk_query",
                 gas(MeteredOp::OnionChunkQuery).map(|g| g.to_string()),
+            ),
+            (
+                "onion_tree_tops",
+                gas(MeteredOp::OnionTreeTops).map(|g| g.to_string()),
             ),
             (
                 "oram_lookup",

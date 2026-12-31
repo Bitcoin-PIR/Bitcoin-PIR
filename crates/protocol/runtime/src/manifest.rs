@@ -20,8 +20,8 @@
 //! generated_at = "2026-05-02T13:50:00Z"
 //!
 //! [files]
-//! "batch_pir_cuckoo.bin" = "abc123…"
-//! "chunk_pir_cuckoo.bin" = "def456…"
+//! "onion_index_meta.bin" = "abc123…"
+//! "onion_chunk_cuckoo.bin" = "def456…"
 //! ```
 //!
 //! Verification rules:
@@ -74,7 +74,7 @@ pub struct ManifestMeta {
     pub generated_at: Option<String>,
 }
 
-/// `version` of a `[direct_oram]` section: the Direct ORAM source of a DB V3
+/// `version` of a `[direct_oram]` section: the Direct ORAM source of a DB V4
 /// database, with 32-byte script keys.
 pub const DIRECT_ORAM_VERSION: u32 = 2;
 
@@ -119,13 +119,13 @@ impl DirectOramManifestV1 {
     pub fn validate(&self) -> Result<ValidatedDirectOramManifestV1, ManifestError> {
         if self.version != DIRECT_ORAM_VERSION {
             return Err(ManifestError::InvalidDirectOram(format!(
-                "unsupported direct_oram version {}: only version {DIRECT_ORAM_VERSION} (DB V3) is served",
+                "unsupported direct_oram version {}: only version {DIRECT_ORAM_VERSION} (DB V4) is served",
                 self.version
             )));
         }
         if self.script_hash_len != pir_core::params::SCRIPT_HASH_V3_SIZE as u32 {
             return Err(ManifestError::InvalidDirectOram(format!(
-                "unsupported script_hash_len {}: a DB V3 script key is {} bytes",
+                "unsupported script_hash_len {}: a DB V4 script key is {} bytes",
                 self.script_hash_len,
                 pir_core::params::SCRIPT_HASH_V3_SIZE
             )));
@@ -296,9 +296,8 @@ impl DbManifest {
     /// Write `MANIFEST.toml` into `base_dir` listing every regular file
     /// below it (recursively, excluding `MANIFEST.toml`), the way
     /// `scripts/build_db_manifest.sh` does without Direct ORAM options:
-    /// paths with forward slashes in byte order, `*_cuckoo.bin` files with
-    /// an all-zero hash (only their presence is verified), every other file
-    /// with its SHA-256. Returns the manifest root.
+    /// paths with forward slashes in byte order, each file with its SHA-256.
+    /// Returns the manifest root.
     pub fn write_for_dir(base_dir: &Path, generated_at: &str) -> std::io::Result<Hash256> {
         fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
             for entry in fs::read_dir(dir)? {
@@ -329,11 +328,7 @@ impl DbManifest {
             "[manifest]\nversion = {SUPPORTED_VERSION}\ngenerated_at = \"{generated_at}\"\n\n[files]\n"
         );
         for rel in files {
-            let hash = if is_cuckoo_table(&rel) {
-                [0u8; HASH_SIZE]
-            } else {
-                sha256_file(&base_dir.join(&rel))?
-            };
+            let hash = sha256_file(&base_dir.join(&rel))?;
             text.push_str(&format!("\"{}\" = \"{}\"\n", rel, hex_encode(&hash)));
         }
         fs::write(base_dir.join(MANIFEST_FILENAME), text.as_bytes())?;
@@ -362,20 +357,11 @@ impl DbManifest {
     }
 
     /// Verify every listed file exists and matches its expected SHA-256.
-    ///
-    /// Files ending in `_cuckoo.bin` are the multi-GB cuckoo table mmap
-    /// files; hashing them would add about 50 s to startup, so only their
-    /// presence is checked. Clients verify the bins they read against the
-    /// bucket-Merkle roots, which the manifest hash-binds.
     pub fn verify_dir_contents(&self, base_dir: &Path) -> Result<(), ManifestError> {
-        // Every listed file must exist; non-cuckoo files must also hash-match.
         for (rel, expected_hex) in &self.files {
             let full = base_dir.join(rel);
             if !full.exists() {
                 return Err(ManifestError::MissingFile { path: rel.clone() });
-            }
-            if is_cuckoo_table(rel) {
-                continue;
             }
             if expected_hex.len() != HASH_SIZE * 2
                 || !expected_hex.chars().all(|c| c.is_ascii_hexdigit())
@@ -400,11 +386,6 @@ impl DbManifest {
         }
         Ok(())
     }
-}
-
-/// Files ending in `_cuckoo.bin` are the large cuckoo table mmap files.
-fn is_cuckoo_table(rel: &str) -> bool {
-    rel.ends_with("_cuckoo.bin")
 }
 
 /// SHA-256 of a file, streamed through a fixed 1 MiB buffer. Hashed

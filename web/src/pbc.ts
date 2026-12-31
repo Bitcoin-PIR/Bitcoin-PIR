@@ -1,7 +1,7 @@
 /**
  * PBC (Probabilistic Batch Code) cuckoo placement utilities.
  *
- * Shared across the PBC-based PIR protocol clients (DPF, OnionPIR).
+ * Used by the PBC-based OnionPIR client.
  * These are pure functions with no protocol-specific dependencies.
  */
 

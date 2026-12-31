@@ -1,22 +1,12 @@
 //! Client-side classification of outgoing request frames for credits
 //! (docs/CREDITS.md "Metering on the server"): the mirror of the server's
 //! `metered_op_for_frame`, reading only the header fields a price depends
-//! on. The server's classifier decodes every request in full; this one
-//! must agree with it on every frame a client sends, which the server's
-//! test suite checks against the real encoders.
-//!
-//! Also here: the response-size estimates a client pre-funds before a
-//! metered frame, so a pipelined follow-up is never refused for egress the
-//! server charges after the response.
+//! on.
 
-use pir_credit::gas::{dpf_sibling_round, MeteredOp, TableKind};
+use pir_credit::gas::MeteredOp;
 
 // Request opcodes, mirroring `pir_runtime_core::protocol` and
 // `pir_runtime_core::onionpir`. Retired opcodes never appear here.
-const REQ_INDEX_BATCH: u8 = 0x11;
-const REQ_CHUNK_BATCH: u8 = 0x21;
-const REQ_BUCKET_MERKLE_SIB_BATCH: u8 = 0x33;
-const REQ_BUCKET_MERKLE_TREE_TOPS: u8 = 0x34;
 const REQ_REGISTER_KEYS: u8 = 0x50;
 const REQ_ONIONPIR_INDEX_QUERY: u8 = 0x51;
 const REQ_ONIONPIR_CHUNK_QUERY: u8 = 0x52;
@@ -59,10 +49,6 @@ impl<'a> Cursor<'a> {
         Some(())
     }
 
-    /// The optional trailing `db_id` byte every multi-database request
-    /// appends only when it is not 0: exactly one byte left means that
-    /// byte, none means database 0, anything else is not a frame the
-    /// server would accept.
     fn trailing_db_id(&self) -> Option<u8> {
         match self.data.len() - self.pos {
             0 => Some(0),
@@ -72,16 +58,6 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// Skip `count` `[len u16][bytes]` items.
-fn skip_u16_items(cursor: &mut Cursor<'_>, count: usize) -> Option<()> {
-    for _ in 0..count {
-        let len = usize::from(cursor.u16()?);
-        cursor.skip(len)?;
-    }
-    Some(())
-}
-
-/// Skip `count` `[len u32][bytes]` items.
 fn skip_u32_items(cursor: &mut Cursor<'_>, count: usize) -> Option<()> {
     for _ in 0..count {
         let len = usize::try_from(cursor.u32()?).ok()?;
@@ -111,30 +87,13 @@ pub fn classify_frame(frame: &[u8]) -> Option<(MeteredOp, u8)> {
 pub fn classify_payload(variant: u8, body: &[u8]) -> Option<(MeteredOp, u8)> {
     let mut cursor = Cursor::new(body);
     match variant {
-        REQ_INDEX_BATCH | REQ_CHUNK_BATCH | REQ_BUCKET_MERKLE_SIB_BATCH => {
-            let round_id = cursor.u16()?;
-            let num_groups = usize::from(cursor.u8()?);
-            let keys_per_group = usize::from(cursor.u8()?);
-            skip_u16_items(&mut cursor, num_groups * keys_per_group)?;
-            let db_id = cursor.trailing_db_id()?;
-            let op = match variant {
-                REQ_INDEX_BATCH => MeteredOp::DpfIndexRound,
-                REQ_CHUNK_BATCH => MeteredOp::DpfChunkRound,
-                _ => {
-                    let (table, level) = dpf_sibling_round(round_id)?;
-                    MeteredOp::DpfSiblingPass { table, level }
-                }
-            };
-            Some((op, db_id))
-        }
-        REQ_BUCKET_MERKLE_TREE_TOPS => Some((MeteredOp::TreeTops, cursor.trailing_db_id()?)),
         REQ_ORAM_LOOKUP_V2 => Some((MeteredOp::OramLookup, cursor.u8()?)),
         REQ_REGISTER_KEYS => {
-            skip_u32_items(&mut cursor, 2)?; // galois keys, gsw keys
+            skip_u32_items(&mut cursor, 2)?;
             Some((MeteredOp::OnionRegisterKeys, cursor.trailing_db_id()?))
         }
         REQ_ONIONPIR_INDEX_QUERY | REQ_ONIONPIR_CHUNK_QUERY => {
-            cursor.u16()?; // round_id
+            cursor.u16()?;
             let queries = usize::from(cursor.u8()?);
             skip_u32_items(&mut cursor, queries)?;
             let db_id = cursor.trailing_db_id()?;
@@ -151,22 +110,11 @@ pub fn classify_payload(variant: u8, body: &[u8]) -> Option<(MeteredOp, u8)> {
     }
 }
 
-/// Response bytes a client pre-funds for `op` before sending it, so the
-/// egress the server charges after the response never leaves a pipelined
-/// follow-up refused. Sized from the checkpoint-948454 corpora
-/// (docs/CREDITS.md "Measurements") with headroom; a connection replaces
-/// them with what it observed once a response of the same kind arrived.
-/// The OnionPIR query estimates are exact sizes rounded up: every answer is
-/// 24,576 bytes plus 4 of framing, 150 per INDEX frame and 80 per CHUNK
-/// frame.
+/// Response bytes a client pre-funds for `op` before sending it.
 pub fn expected_response_bytes(op: MeteredOp) -> u64 {
     const KB: u64 = 1024;
     const MB: u64 = 1024 * 1024;
     match op {
-        MeteredOp::DpfIndexRound => 16 * KB,
-        MeteredOp::DpfChunkRound => 32 * KB,
-        MeteredOp::DpfSiblingPass { .. } => 32 * KB,
-        MeteredOp::TreeTops => 12 * MB,
         MeteredOp::OnionRegisterKeys => KB,
         MeteredOp::OnionIndexQuery => 4 * MB,
         MeteredOp::OnionChunkQuery => 2 * MB,
@@ -175,28 +123,14 @@ pub fn expected_response_bytes(op: MeteredOp) -> u64 {
     }
 }
 
-/// A stable key for "responses of this kind", used to remember observed
-/// response sizes per connection.
+/// A stable key for "responses of this kind".
 pub(crate) fn op_family(op: MeteredOp) -> u32 {
     match op {
-        MeteredOp::DpfIndexRound => 0x11,
-        MeteredOp::DpfChunkRound => 0x21,
-        MeteredOp::DpfSiblingPass { table, level } => {
-            0x3300 + table_code(table) * 0x10 + u32::from(level)
-        }
-        MeteredOp::TreeTops => 0x34,
         MeteredOp::OnionRegisterKeys => 0x50,
         MeteredOp::OnionIndexQuery => 0x51,
         MeteredOp::OnionChunkQuery => 0x52,
         MeteredOp::OnionTreeTops => 0x54,
         MeteredOp::OramLookup => 0x61,
-    }
-}
-
-fn table_code(table: TableKind) -> u32 {
-    match table {
-        TableKind::Index => 0,
-        TableKind::Chunk => 1,
     }
 }
 

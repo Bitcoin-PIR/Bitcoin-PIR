@@ -596,8 +596,7 @@ pub(super) fn parse_onion_params_from_opi(opi: &str) -> Option<OnionDbParams> {
 /// Looks for a top-level `"onionpir_merkle"` sub-object (main DB, db_id=0)
 /// and each entry in `"databases":[ ... ]` with a nested `"onionpir_merkle"`
 /// object. Returns an empty map if the server has no Merkle commitment at
-/// all — callers treat that as "skip verification" (analogous to
-/// `DatabaseInfo::has_bucket_merkle=false`). A section that does not describe
+/// all — callers treat that as "skip verification". A section that does not describe
 /// the in-bin layout is an error.
 #[cfg(feature = "onion")]
 pub(super) fn parse_onion_merkle_per_db(
@@ -713,9 +712,6 @@ pub(super) fn build_catalog(
                 index_k: opi_index_k,
                 chunk_k: opi_chunk_k,
                 tag_seed: opi_tag_seed,
-                dpf_n_index: pir_core::params::compute_dpf_n(opi_bins_idx as usize),
-                dpf_n_chunk: pir_core::params::compute_dpf_n(opi_bins_chunk as usize),
-                has_bucket_merkle: false,
                 index_master_seed: opi_index_seed.unwrap_or(d.index_master_seed),
                 chunk_master_seed: opi_chunk_seed.unwrap_or(d.chunk_master_seed),
                 anchor_kind: d.anchor_kind,

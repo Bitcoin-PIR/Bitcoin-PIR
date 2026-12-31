@@ -5553,7 +5553,7 @@ mod tests {
                 );
             // The version is the first two bytes of the evidence.
             let mut evidence = fs::read(&evidence_file).unwrap();
-            assert_eq!(evidence[..2], [3, 0]);
+            assert_eq!(evidence[..2], [4, 0]);
             evidence[0] = evidence_version;
             fs::write(&evidence_file, evidence).unwrap();
             let error = build_direct_images(
@@ -5620,10 +5620,10 @@ mod tests {
                 "unsupported server DB direct_oram script_hash_len 20: only 32-byte",
             ),
         ] {
-            let error = refused(section_head, 3);
+            let error = refused(section_head, 4);
             assert!(error.contains(expected), "{error}");
         }
-        for version in [1, 2] {
+        for version in [1, 2, 3] {
             let error = refused("version = 2\nscript_hash_len = 32\n", version);
             assert!(
                 error.contains(&format!(
@@ -5635,7 +5635,7 @@ mod tests {
 
         // Sixteen 25-byte records: the INDEX of a database with 20-byte keys.
         fs::write(&index_file, [0x5a; 16 * 25]).unwrap();
-        let error = refused("version = 2\nscript_hash_len = 32\n", 3);
+        let error = refused("version = 2\nscript_hash_len = 32\n", 4);
         assert!(
             error.contains("not a multiple of the 37-byte record of 32-byte script keys"),
             "{error}"
@@ -5871,7 +5871,7 @@ mod tests {
         out.extend_from_slice(&numbered_hash(0x20));
         out.extend_from_slice(&1_780_000_000i64.to_le_bytes());
         out.extend_from_slice(&1u16.to_le_bytes());
-        let label = b"dpf/index/super_root";
+        let label = b"merkle/onion/super_root";
         out.push(label.len() as u8);
         out.extend_from_slice(label);
         out.extend_from_slice(&numbered_hash(0x70));
@@ -5928,7 +5928,7 @@ mod tests {
             CertifiedBuildKind::Delta => pir_db_attest::BuildKind::Delta,
         };
         let evidence = pir_db_attest::BuildEvidence {
-            version: pir_db_attest::EVIDENCE_VERSION_V3,
+            version: pir_db_attest::EVIDENCE_VERSION_V4,
             builder_git_commit: "0123456789abcdef".into(),
             builder_binary_sha256: numbered_hash(0x80),
             tee_platform: "test".into(),
@@ -5950,10 +5950,7 @@ mod tests {
             dust_threshold_sats: 576,
             max_utxos_per_spk: 100,
             params_hash: numbered_hash(0x20),
-            index_bins_per_table: 1,
-            chunk_bins_per_table: 1,
             onion_entry_size: 3840,
-            bucket_super_root: numbered_hash(0x30),
             onion_super_root: numbered_hash(0x40),
             root_bundle_payload_sha256: sha256_bytes(&payload),
             signed_root_bundle_sha256: None,
@@ -5977,7 +5974,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_binding_takes_predecessor_free_full_builds_of_version_3_only() {
+    fn strict_binding_takes_predecessor_free_full_builds_of_version_4_only() {
         let root = tempfile::tempdir().unwrap();
         let index = root.path().join("utxo_chunks_index_nodust.bin");
         let chunks = root.path().join("utxo_chunks_nodust.bin");
@@ -5991,17 +5988,18 @@ mod tests {
             numbered_hash(0x30),
         );
         let encoded = fs::read(evidence_path).unwrap();
-        assert_eq!(encoded[..2], [3, 0]);
+        assert_eq!(encoded[..2], [4, 0]);
         let binding = decode_db_build_evidence_binding(&encoded, true).unwrap();
         assert_eq!(binding.to_muhash, numbered_hash(0x30));
 
-        // Evidence of versions 2 and 1 (its first two bytes; version 1 ends
-        // 15 bytes earlier) is not read, strict or not.
+        // Evidence of versions 3, 2 and 1 is not read, strict or not.
+        let mut version_3 = encoded.clone();
+        version_3[0] = 3;
         let mut version_2 = encoded.clone();
         version_2[0] = 2;
         let mut version_1 = encoded[..encoded.len() - 15].to_vec();
         version_1[0] = 1;
-        for (version, bytes) in [(2, &version_2), (1, &version_1)] {
+        for (version, bytes) in [(3, &version_3), (2, &version_2), (1, &version_1)] {
             for strict in [true, false] {
                 let error = decode_db_build_evidence_binding(bytes, strict)
                     .unwrap_err()

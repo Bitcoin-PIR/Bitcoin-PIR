@@ -81,10 +81,6 @@ pub struct ExpectedProofArgs {
     #[arg(long)]
     expect_muhash: Option<String>,
 
-    /// Expected bucket Merkle super-root, raw hex.
-    #[arg(long)]
-    expect_bucket_root: Option<String>,
-
     /// Expected OnionPIR Merkle super-root, raw hex.
     #[arg(long)]
     expect_onion_root: Option<String>,
@@ -202,9 +198,6 @@ fn apply_expectations(args: &ExpectedProofArgs, proof: &ProofDirectory) -> Resul
     if let Some(expected) = &args.expect_muhash {
         expect_display_hash("muhash", expected, &evidence.utxo_muhash)?;
     }
-    if let Some(expected) = &args.expect_bucket_root {
-        expect_hex32("bucket_super_root", expected, &evidence.bucket_super_root)?;
-    }
     if let Some(expected) = &args.expect_onion_root {
         expect_hex32("onion_super_root", expected, &evidence.onion_super_root)?;
     }
@@ -289,10 +282,7 @@ fn print_summary_body(proof: &ProofDirectory) -> Result<(), String> {
     println!("params_hash={}", hex32(&evidence.params_hash));
     println!("dust_threshold_sats={}", evidence.dust_threshold_sats);
     println!("max_utxos_per_spk={}", evidence.max_utxos_per_spk);
-    println!("index_bins_per_table={}", evidence.index_bins_per_table);
-    println!("chunk_bins_per_table={}", evidence.chunk_bins_per_table);
     println!("onion_entry_size={}", evidence.onion_entry_size);
-    println!("bucket_super_root={}", hex32(&evidence.bucket_super_root));
     println!("onion_super_root={}", hex32(&evidence.onion_super_root));
     if let Some(layout) = &evidence.onion_layout_v2 {
         println!("onion_total_packed_entries={}", layout.total_packed_entries);

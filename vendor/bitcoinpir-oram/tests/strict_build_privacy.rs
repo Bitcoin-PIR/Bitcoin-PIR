@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use pir_db_attest::{
-    BuildEvidence, BuildKind, ChainAnchor, EvidenceMode, OnionQueryLayoutV2, EVIDENCE_VERSION_V3,
+    BuildEvidence, BuildKind, ChainAnchor, EvidenceMode, OnionQueryLayoutV2, EVIDENCE_VERSION_V4,
 };
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -182,7 +182,7 @@ fn write_certified_inputs(
     let manifest_path = dir.join("MANIFEST.toml");
     fs::write(&manifest_path, manifest.as_bytes()).unwrap();
     let evidence = BuildEvidence {
-        version: EVIDENCE_VERSION_V3,
+        version: EVIDENCE_VERSION_V4,
         builder_git_commit: "strict-privacy-test".into(),
         builder_binary_sha256: [0x80; 32],
         tee_platform: "test".into(),
@@ -204,10 +204,7 @@ fn write_certified_inputs(
         dust_threshold_sats: 576,
         max_utxos_per_spk: 100,
         params_hash: [0x20; 32],
-        index_bins_per_table: 1,
-        chunk_bins_per_table: 1,
         onion_entry_size: 3_840,
-        bucket_super_root: [0x30; 32],
         onion_super_root: [0x40; 32],
         root_bundle_payload_sha256: sha256(&payload),
         signed_root_bundle_sha256: None,
@@ -239,7 +236,7 @@ fn root_payload(muhash: [u8; 32]) -> Vec<u8> {
     out.extend_from_slice(&[0x20; 32]);
     out.extend_from_slice(&1_780_000_000i64.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
-    let label = b"dpf/index/super_root";
+    let label = b"merkle/onion/super_root";
     out.push(label.len() as u8);
     out.extend_from_slice(label);
     out.extend_from_slice(&[0x70; 32]);

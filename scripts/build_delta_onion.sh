@@ -3,8 +3,8 @@
 #
 # Prerequisite: scripts/build_delta.sh has already been run for the same
 # <start_height> <end_height>, producing the grouped delta at
-# /Volumes/Bitcoin/data/intermediate/delta_grouped_<A>_<B>.bin and the
-# DPF delta dir at /Volumes/Bitcoin/data/deltas/<A>_<B>/.
+# /Volumes/Bitcoin/data/intermediate/delta_grouped_<A>_<B>.bin and creating
+# /Volumes/Bitcoin/data/deltas/<A>_<B>/.
 #
 # Pipeline:
 #   1. delta_gen_1_onion           — pack delta into OnionPIR entries + 39B index
@@ -39,8 +39,8 @@
 #   DERIVED.toml                    — FHE parameters and the hash of every
 #                                     raw file and derived table
 #
-# The database is DB V3 (32-byte SHA-256 script keys). DB_SCHEMA may be unset
-# or 3; any other value stops the script.
+# The database is DB V4 (OnionPIR-only, 32-byte SHA-256 script keys).
+# DB_SCHEMA may be unset or 4; any other value stops the script.
 
 set -euo pipefail
 
@@ -69,17 +69,15 @@ fi
 
 if [[ ! -d "$DELTA_OUT_DIR" ]]; then
     echo "ERROR: delta output dir not found: $DELTA_OUT_DIR" >&2
-    echo "Run scripts/build_delta.sh first (it creates the DPF artifacts)." >&2
+    echo "Run scripts/build_delta.sh first." >&2
     exit 1
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# The stages build DB V3 and nothing else, and each checks the schema marker
-# of its input. A caller that asks for another schema is stopped here.
-if [[ "${DB_SCHEMA:-3}" != 3 ]]; then
-    echo "ERROR: DB_SCHEMA=$DB_SCHEMA is not supported: this pipeline builds DB V3 only (unset DB_SCHEMA, or set it to 3)" >&2
+if [[ "${DB_SCHEMA:-4}" != 4 ]]; then
+    echo "ERROR: DB_SCHEMA=$DB_SCHEMA is not supported: this pipeline builds DB V4 only (unset DB_SCHEMA, or set it to 4)" >&2
     exit 1
 fi
 
@@ -89,7 +87,7 @@ echo "========================================"
 echo "Bitcoin PIR — OnionPIR Delta Build"
 echo "========================================"
 echo "Range:      $START_HEIGHT -> $END_HEIGHT"
-echo "DB schema:  V3"
+echo "DB schema:  V4"
 echo "Input:      $DELTA_GROUPED_FILE"
 echo "Output dir: $DELTA_OUT_DIR"
 echo ""

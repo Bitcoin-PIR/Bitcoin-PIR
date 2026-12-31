@@ -29,12 +29,12 @@ fn services_are_edited_in_the_node_toml_the_desktop_reads() {
     // The first command creates node.toml with the desktop's default service.
     assert!(stdout(&bpir_node(&config, &["show"])).contains("ws://127.0.0.1:8091"));
 
-    assert!(bpir_node(&config, &["add", "dpf"]).status.success());
+    assert!(bpir_node(&config, &["add", "secondary"]).status.success());
     let set = bpir_node(
         &config,
         &[
             "set",
-            "dpf",
+            "secondary",
             "--role",
             "secondary",
             "--serve-queries",
@@ -47,21 +47,21 @@ fn services_are_edited_in_the_node_toml_the_desktop_reads() {
     assert!(set.status.success(), "{}", stderr(&set));
 
     let store = ConfigStore::load(config.clone(), config.join("data")).unwrap();
-    let dpf = store.service("dpf").unwrap();
-    assert_eq!(dpf.port, 8092);
-    assert_eq!(dpf.role, NodeRole::Secondary);
-    assert!(dpf.serve_queries);
-    assert_eq!(dpf.extra_args, ["--max-connections", "16"]);
+    let secondary = store.service("secondary").unwrap();
+    assert_eq!(secondary.port, 8092);
+    assert_eq!(secondary.role, NodeRole::Secondary);
+    assert!(secondary.serve_queries);
+    assert_eq!(secondary.extra_args, ["--max-connections", "16"]);
     assert_eq!(store.settings().data_dir, config.join("data"));
 
     let rejected = bpir_node(&config, &["add", "Not A Name"]);
     assert!(!rejected.status.success());
     assert!(stderr(&rejected).contains("a-z, 0-9"));
-    let twice = bpir_node(&config, &["add", "dpf"]);
+    let twice = bpir_node(&config, &["add", "secondary"]);
     assert!(stderr(&twice).contains("used twice"));
 
     assert!(bpir_node(&config, &["remove", "node"]).status.success());
-    let last = bpir_node(&config, &["remove", "dpf"]);
+    let last = bpir_node(&config, &["remove", "secondary"]);
     assert!(stderr(&last).contains("at least one"));
     let store = ConfigStore::load(config.clone(), config.join("data")).unwrap();
     assert_eq!(store.settings().services.len(), 1);

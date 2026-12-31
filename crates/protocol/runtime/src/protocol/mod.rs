@@ -11,18 +11,11 @@ use std::io;
 
 pub const REQ_PING: u8 = 0x00;
 pub const REQ_GET_INFO: u8 = 0x01;
-pub const REQ_INDEX_BATCH: u8 = 0x11;
-pub const REQ_CHUNK_BATCH: u8 = 0x21;
-// 0x31 (REQ_MERKLE_SIBLING_BATCH) and 0x32 (REQ_MERKLE_TREE_TOP) are
-// RETIRED. They served the legacy global N-ary tree Merkle, superseded by
-// the per-bucket bin Merkle (0x33/0x34). Do not reuse these opcode values:
-// pre-removal clients may still probe them, and the OnionPIR codes were
-// deliberately placed at 0x50+ to avoid this range (see `onionpir.rs`).
-pub const REQ_BUCKET_MERKLE_SIB_BATCH: u8 = 0x33;
-pub const REQ_BUCKET_MERKLE_TREE_TOPS: u8 = 0x34;
-
-// 0x40..=0x44, 0x46..=0x49 (HarmonyPIR) are retired. Do not reuse these
-// values (see `opcodes::RETIRED_OPCODES`).
+// 0x11 (REQ_INDEX_BATCH), 0x21 (REQ_CHUNK_BATCH), 0x33
+// (REQ_BUCKET_MERKLE_SIB_BATCH), and 0x34 (REQ_BUCKET_MERKLE_TREE_TOPS) are
+// retired with DPF-PIR. 0x31/0x32 (legacy global N-ary tree Merkle) and
+// 0x40..=0x44, 0x46..=0x49 (HarmonyPIR) are also retired. Do not reuse any
+// of these values (see `opcodes::RETIRED_OPCODES`).
 
 // ─── TEE ORAM request variants ─────────────────────────────────────────────
 
@@ -154,31 +147,10 @@ pub const RESP_HANDSHAKE: u8 = 0x06;
 pub const RESP_HANDSHAKE_V2: u8 = 0x14;
 pub const RESP_ATTEST_V3: u8 = 0x15;
 pub const RESP_ANNOUNCE: u8 = 0x07;
-pub const RESP_INDEX_BATCH: u8 = 0x11;
-pub const RESP_CHUNK_BATCH: u8 = 0x21;
-// 0x31 / 0x32 RETIRED (legacy N-ary tree Merkle) — see REQ section above.
-pub const RESP_BUCKET_MERKLE_SIB_BATCH: u8 = 0x33;
-pub const RESP_BUCKET_MERKLE_TREE_TOPS: u8 = 0x34;
 pub const RESP_ERROR: u8 = 0xFF;
 pub const RESP_ORAM_LOOKUP_V2: u8 = 0x61;
 
 // ─── Request types ──────────────────────────────────────────────────────────
-
-/// A batch of DPF keys for one level.
-/// Each group has N DPF keys (one per cuckoo hash function).
-#[derive(Clone, Debug)]
-pub struct BatchQuery {
-    /// 0 for index, 1 for chunk
-    pub level: u8,
-    /// Round ID (only meaningful for chunk level; 0 for index)
-    pub round_id: u16,
-    /// Database ID (0 = main UTXO, 1+ = delta databases).
-    /// Defaults to 0 for backward compatibility.
-    pub db_id: u8,
-    /// Per-group: list of DPF keys. Length = K (75) or K_CHUNK (80).
-    /// Inner Vec length = number of cuckoo hash functions (2 for index, 3 for chunks).
-    pub keys: Vec<Vec<Vec<u8>>>,
-}
 
 /// Maximum scripthashes accepted in one native ORAM lookup request.
 ///
@@ -300,9 +272,6 @@ pub enum Request {
         ct_static: Box<[u8; pir_channel::MLKEM768_CT_LEN]>,
         nonce: [u8; 32],
     },
-    IndexBatch(BatchQuery),
-    ChunkBatch(BatchQuery),
-    BucketMerkleSibBatch(BatchQuery),
     OramLookupV3(OramLookupRequestV3),
     /// Operator-signed identity announce. Body is empty — the server
     /// returns its cached, pre-encoded `pir_identity::AnnouncementBundle`
@@ -361,14 +330,7 @@ pub struct DatabaseCatalogEntry {
     pub chunk_k: u8,
     /// Tag seed for INDEX-level fingerprints.
     pub tag_seed: u64,
-    /// DPF domain exponent for INDEX level.
-    pub dpf_n_index: u8,
-    /// DPF domain exponent for CHUNK level.
-    pub dpf_n_chunk: u8,
-    /// Whether this database has per-bucket bin Merkle verification data.
-    pub has_bucket_merkle: bool,
-    /// INDEX cuckoo master seed (read from the DB header): the seed the
-    /// client computes placements with.
+    /// INDEX cuckoo master seed (read from the DB header).
     pub index_master_seed: u64,
     /// CHUNK cuckoo master seed (read from the DB header).
     pub chunk_master_seed: u64,
@@ -448,14 +410,6 @@ pub struct AttestResult {
 }
 
 #[derive(Clone, Debug)]
-pub struct BatchResult {
-    pub level: u8,
-    pub round_id: u16,
-    /// Per-group: list of results. Same structure as request keys.
-    pub results: Vec<Vec<Vec<u8>>>,
-}
-
-#[derive(Clone, Debug)]
 pub enum Response {
     Pong,
     Info(ServerInfo),
@@ -473,9 +427,6 @@ pub enum Response {
     /// is opaque to this enum so a future bundle version bump doesn't
     /// require touching the protocol layer.
     Announce(Vec<u8>),
-    IndexBatch(BatchResult),
-    ChunkBatch(BatchResult),
-    BucketMerkleSibBatch(BatchResult),
     Error(String),
     OramLookupResultV3(OramLookupResult),
     /// Credits accepted: `gas_added` gas bought, `gas_balance` the
@@ -537,18 +488,6 @@ impl Request {
                     ct_static,
                     nonce,
                 );
-            }
-            Request::IndexBatch(q) => {
-                payload.push(REQ_INDEX_BATCH);
-                encode_batch_query(&mut payload, q);
-            }
-            Request::ChunkBatch(q) => {
-                payload.push(REQ_CHUNK_BATCH);
-                encode_batch_query(&mut payload, q);
-            }
-            Request::BucketMerkleSibBatch(q) => {
-                payload.push(REQ_BUCKET_MERKLE_SIB_BATCH);
-                encode_batch_query(&mut payload, q);
             }
             Request::OramLookupV3(q) => {
                 payload.push(REQ_ORAM_LOOKUP_V2);
@@ -634,19 +573,6 @@ impl Request {
                 })
             }
             REQ_HANDSHAKE_V2 => pq::decode_handshake_v2_request(&data[1..]),
-            REQ_INDEX_BATCH => {
-                // INDEX groups must carry both cuckoo-position keys.
-                let q = decode_batch_query(&data[1..], pir_core::params::INDEX_CUCKOO_NUM_HASHES)?;
-                Ok(Request::IndexBatch(q))
-            }
-            REQ_CHUNK_BATCH => {
-                let q = decode_batch_query(&data[1..], 0)?;
-                Ok(Request::ChunkBatch(q))
-            }
-            REQ_BUCKET_MERKLE_SIB_BATCH => {
-                let q = decode_batch_query(&data[1..], 0)?;
-                Ok(Request::BucketMerkleSibBatch(q))
-            }
             REQ_ORAM_LOOKUP_V2 => {
                 let q = decode_oram_lookup_request_v3(&data[1..])?;
                 Ok(Request::OramLookupV3(q))
@@ -745,18 +671,6 @@ impl Response {
                 payload.push(RESP_ANNOUNCE);
                 payload.extend_from_slice(&(bundle_bytes.len() as u32).to_le_bytes());
                 payload.extend_from_slice(bundle_bytes);
-            }
-            Response::IndexBatch(r) => {
-                payload.push(RESP_INDEX_BATCH);
-                encode_batch_result(&mut payload, r);
-            }
-            Response::ChunkBatch(r) => {
-                payload.push(RESP_CHUNK_BATCH);
-                encode_batch_result(&mut payload, r);
-            }
-            Response::BucketMerkleSibBatch(r) => {
-                payload.push(RESP_BUCKET_MERKLE_SIB_BATCH);
-                encode_batch_result(&mut payload, r);
             }
             Response::Error(msg) => {
                 payload.push(RESP_ERROR);
@@ -866,18 +780,6 @@ impl Response {
                 }
                 Ok(Response::Announce(data[5..5 + blen].to_vec()))
             }
-            RESP_INDEX_BATCH => {
-                let r = decode_batch_result(&data[1..])?;
-                Ok(Response::IndexBatch(r))
-            }
-            RESP_CHUNK_BATCH => {
-                let r = decode_batch_result(&data[1..])?;
-                Ok(Response::ChunkBatch(r))
-            }
-            RESP_BUCKET_MERKLE_SIB_BATCH => {
-                let r = decode_batch_result(&data[1..])?;
-                Ok(Response::BucketMerkleSibBatch(r))
-            }
             RESP_CREDIT_OK => {
                 // [opcode][gas_added:u64 LE][gas_balance:i64 LE]; exact length.
                 if data.len() != 1 + 8 + 8 {
@@ -922,13 +824,11 @@ pub use pq::{AttestV3Result, HandshakeV2Result};
 
 mod wire;
 use wire::{
-    decode_anchor_ext, decode_attest_result, decode_batch_query, decode_batch_result,
-    decode_db_catalog, decode_db_proof_bundle, decode_oram_lookup_request_v3,
-    decode_oram_lookup_result, encode_anchor_ext, encode_attest_result, encode_batch_query,
-    encode_batch_result, encode_db_catalog, encode_db_proof_bundle, encode_oram_lookup_request,
+    decode_anchor_ext, decode_attest_result, decode_db_catalog, decode_db_proof_bundle,
+    decode_oram_lookup_request_v3, decode_oram_lookup_result, encode_anchor_ext,
+    encode_attest_result, encode_db_catalog, encode_db_proof_bundle, encode_oram_lookup_request,
     encode_oram_lookup_result,
 };
-pub use wire::{validate_dpf_key_bytes, MAX_DPF_DOMAIN_N, MIN_DPF_DOMAIN_N};
 
 #[cfg(test)]
 mod tests;

@@ -108,11 +108,11 @@ load_kv_file "$CONFIG" \
 
 MODE=${MODE:-}
 # The database schema the builder is asked for, and with it the BuildEvidence
-# version the run must end with: DB V3 (32-byte SHA-256 script keys, in-bin
-# OnionPIR Merkle), evidence version 3.
-DB_SCHEMA=3
+# version the run must end with: DB V4 (OnionPIR-only, 32-byte SHA-256 script
+# keys, in-bin OnionPIR Merkle), evidence version 4.
+DB_SCHEMA=4
 case "$MODE" in
-    native-full-build-v3-snapshot)
+    native-full-build-v4-snapshot)
         BUILD_KIND=snapshot
         PIPELINE=$SNAPSHOT_PIPELINE
         require_env SNAPSHOT
@@ -125,7 +125,7 @@ case "$MODE" in
         [[ "$NETWORK_MAGIC" =~ ^[0-9a-fA-F]{8}$ ]] || fail "NETWORK_MAGIC must be 8 hex chars"
         [[ "$ANCHOR_HEIGHT" =~ ^[0-9]+$ ]] || fail "ANCHOR_HEIGHT must be an integer"
         ;;
-    *) fail "MODE must be native-full-build-v3-snapshot, got: ${MODE:-(unset)}" ;;
+    *) fail "MODE must be native-full-build-v4-snapshot, got: ${MODE:-(unset)}" ;;
 esac
 
 require_env CORE_VERSION
@@ -263,7 +263,7 @@ echo "[bpir-builder-run] verifying build evidence and SEV-SNP report_data"
 # Production Direct ORAM requires the native pipeline to have emitted
 # predecessor-free full-build evidence of the version of the schema this mode
 # builds. Fail closed before publishing `latest` or an eligibility claim: a
-# builder that does not know DB_SCHEMA does not build DB V3.
+# builder that does not know DB_SCHEMA does not build DB V4.
 evidence_version=$(verified_evidence_field "$OUT_DIR/build-evidence.verify.txt" evidence_version)
 evidence_mode=$(verified_evidence_field "$OUT_DIR/build-evidence.verify.txt" evidence_mode)
 predecessor_evidence=$(verified_evidence_field \

@@ -1,15 +1,15 @@
-//! Sidecar marker binding an intermediate artifact to DB V3.
+//! Sidecar marker binding an intermediate artifact to DB V4.
 //!
 //! The intermediate files (flat UTXO set, INDEX records, grouped delta) are
 //! headerless, and a length check cannot tell a file with 32-byte SHA-256
 //! script keys from one with keys of another width: a file of 25 × 37 bytes
 //! divides both ways. An artifact `<file>` therefore has a sidecar
-//! `<file>.schema` holding `3`, and a stage refuses an input without it.
+//! `<file>.schema` holding `4`, and a stage refuses an input without it.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-const V3: &[u8] = b"3\n";
+const V4: &[u8] = b"4\n";
 
 /// `<artifact>.schema`.
 pub fn sidecar(artifact: &Path) -> PathBuf {
@@ -18,20 +18,20 @@ pub fn sidecar(artifact: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Mark `artifact` as a DB V3 artifact.
+/// Mark `artifact` as a DB V4 artifact.
 pub fn record(artifact: &Path) -> Result<(), String> {
     let path = sidecar(artifact);
-    std::fs::write(&path, V3).map_err(|error| format!("schema marker {}: {error}", path.display()))
+    std::fs::write(&path, V4).map_err(|error| format!("schema marker {}: {error}", path.display()))
 }
 
-/// Check that `artifact` is marked as a DB V3 artifact.
+/// Check that `artifact` is marked as a DB V4 artifact.
 pub fn require(artifact: &Path) -> Result<(), String> {
     let path = sidecar(artifact);
     match std::fs::read(&path) {
-        Ok(bytes) if bytes == V3 => Ok(()),
-        Ok(_) => Err(format!("schema marker {} is not `3`", path.display())),
+        Ok(bytes) if bytes == V4 => Ok(()),
+        Ok(_) => Err(format!("schema marker {} is not `4`", path.display())),
         Err(error) if error.kind() == ErrorKind::NotFound => Err(format!(
-            "{} is not marked DB V3 ({} is missing): only DB V3 inputs can be built from",
+            "{} is not marked DB V4 ({} is missing): only DB V4 inputs can be built from",
             artifact.display(),
             path.display()
         )),

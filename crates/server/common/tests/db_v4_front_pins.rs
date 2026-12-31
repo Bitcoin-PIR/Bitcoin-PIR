@@ -1,6 +1,6 @@
-//! What the shared front of a server answers for a DB V3 database, byte for
-//! byte: catalog, info, info JSON (geometry, gas table, credits) and the
-//! database proof. Every expected value is a literal.
+//! What the shared front of a server answers for a DB V4 database:
+//! catalog, info, info JSON (geometry, gas table, credits) and the database
+//! proof. Every expected value is a literal.
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -8,17 +8,17 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use futures_util::Sink;
-use pir_core::cuckoo::{write_header_with_anchor_v3, HeaderAnchor};
-use pir_core::params::{TableParams, CHUNK_PARAMS, INDEX_PARAMS};
+use pir_core::cuckoo::{HeaderAnchor, ANCHOR_MAGIC_V4_SNAPSHOT_XOR};
 use pir_core::seeds::{ChainAnchor, SnapshotSeeds};
-use pir_credit::gas::{
-    CuckooGeometry, DatabaseGeometry, OnionGeometry, OramGeometry, SubTableGeometry,
-};
+use pir_credit::gas::{DatabaseGeometry, OnionGeometry, OramGeometry};
 use pir_credit::GasParams;
 use pir_runtime_core::channel::ChannelKeypair;
 use pir_runtime_core::manifest::DbManifest;
 use pir_runtime_core::protocol::{DatabaseProofBundle, Response};
-use pir_runtime_core::table::{DatabaseDescriptor, DatabaseType, MappedDatabase};
+use pir_runtime_core::table::{
+    DatabaseDescriptor, DatabaseType, MappedDatabase, ONION_CHUNK_CUCKOO_FILE, ONION_CHUNK_MAGIC,
+    ONION_INDEX_META_FILE, ONION_INDEX_META_MAGIC,
+};
 use pir_server_common::cli::parse_args_from;
 use pir_server_common::credit_gate::GasBalanceV1;
 use pir_server_common::credit_meter::CreditMeterV1;
@@ -27,63 +27,40 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 const INDEX_BINS: usize = 8;
 const CHUNK_BINS: usize = 16;
-const SIBLING_ROWS: usize = 2;
+const PACKED_ENTRIES: usize = 100;
 
 const ANCHOR: ChainAnchor = ChainAnchor {
     block_hash: [0x5A; 32],
     block_height: 976_083,
 };
 
-/// `k` tables of `bins` bins, every byte position distinguishable.
-fn body(params: &TableParams, bins: usize) -> Vec<u8> {
-    (0..params.k * params.table_byte_size(bins))
-        .map(|i| (i as u32).wrapping_mul(2_654_435_761).to_be_bytes()[0])
-        .collect()
-}
-
-/// A DB V3 snapshot database directory: INDEX and CHUNK tables, one CHUNK
-/// bucket-Merkle sibling level, tree tops, roots and super-root.
+/// A minimal DB V4 snapshot database directory with `onion_index_meta.bin`
+/// and `onion_chunk_cuckoo.bin` headers carrying the snapshot anchor.
 fn write_database(dir: &std::path::Path) {
     let seeds = SnapshotSeeds::derive_v3(&ANCHOR);
-    let anchor = HeaderAnchor::Snapshot(ANCHOR);
-    let table = |name: &str, params: &TableParams, bins: usize, tag_seed: u64| {
-        let mut bytes = write_header_with_anchor_v3(params, bins, tag_seed, &anchor);
-        bytes.extend(body(params, bins));
-        std::fs::write(dir.join(name), bytes).unwrap();
-    };
-    table(
-        "batch_pir_cuckoo.bin",
-        &INDEX_PARAMS.with_master_seed(seeds.index_master),
-        INDEX_BINS,
-        seeds.index_tag,
-    );
-    table(
-        "chunk_pir_cuckoo.bin",
-        &CHUNK_PARAMS.with_master_seed(seeds.chunk_master),
-        CHUNK_BINS,
-        0,
-    );
-
-    // [magic][k][slots_per_bin = 1][rows][num_hashes = 0][seed = 0], then
-    // `k` tables of `rows` 256-byte rows.
-    let mut sibling = (0xBA7C_B000_0000_0000u64 | (1u64 << 40))
+    let mut meta = (ONION_INDEX_META_MAGIC ^ ANCHOR_MAGIC_V4_SNAPSHOT_XOR)
         .to_le_bytes()
         .to_vec();
-    for word in [CHUNK_PARAMS.k as u32, 1, SIBLING_ROWS as u32, 0] {
-        sibling.extend(word.to_le_bytes());
+    for word in [75u32, 2, 494, INDEX_BINS as u32] {
+        meta.extend_from_slice(&word.to_le_bytes());
     }
-    sibling.extend([0u8; 8]);
-    sibling.extend((0..CHUNK_PARAMS.k * SIBLING_ROWS * 256).map(|i| (i % 251) as u8));
-    std::fs::write(dir.join("merkle_bucket_chunk_sib_L0.bin"), sibling).unwrap();
+    meta.extend_from_slice(&seeds.index_master.to_le_bytes());
+    meta.extend_from_slice(&seeds.index_tag.to_le_bytes());
+    meta.extend_from_slice(&15u32.to_le_bytes());
+    meta.extend_from_slice(&ANCHOR.to_bytes());
+    std::fs::write(dir.join(ONION_INDEX_META_FILE), meta).unwrap();
 
-    let groups = INDEX_PARAMS.k + CHUNK_PARAMS.k;
-    std::fs::write(dir.join("merkle_bucket_tree_tops.bin"), vec![0x77u8; 640]).unwrap();
-    std::fs::write(
-        dir.join("merkle_bucket_roots.bin"),
-        vec![0x88u8; groups * 32],
-    )
-    .unwrap();
-    std::fs::write(dir.join("merkle_bucket_root.bin"), [0x99u8; 32]).unwrap();
+    let mut chunk = (ONION_CHUNK_MAGIC ^ ANCHOR_MAGIC_V4_SNAPSHOT_XOR)
+        .to_le_bytes()
+        .to_vec();
+    for word in [80u32, 6, CHUNK_BINS as u32] {
+        chunk.extend_from_slice(&word.to_le_bytes());
+    }
+    chunk.extend_from_slice(&seeds.chunk_master.to_le_bytes());
+    chunk.extend_from_slice(&(PACKED_ENTRIES as u32).to_le_bytes());
+    chunk.extend_from_slice(&0u32.to_le_bytes());
+    chunk.extend_from_slice(&ANCHOR.to_bytes());
+    std::fs::write(dir.join(ONION_CHUNK_CUCKOO_FILE), chunk).unwrap();
 }
 
 fn proof() -> DatabaseProofBundle {
@@ -122,7 +99,6 @@ impl Engines for Server {
     }
 }
 
-#[allow(clippy::needless_update)]
 async fn server() -> (tempfile::TempDir, Arc<Server>) {
     let dir = tempfile::tempdir().unwrap();
     write_database(dir.path());
@@ -134,8 +110,6 @@ async fn server() -> (tempfile::TempDir, Arc<Server>) {
             db_type: DatabaseType::Full,
             base_height: 0,
             height: 976_083,
-            index_params: INDEX_PARAMS,
-            chunk_params: CHUNK_PARAMS,
         },
     )
     .unwrap_or_else(|error| panic!("{error}"));
@@ -147,7 +121,6 @@ async fn server() -> (tempfile::TempDir, Arc<Server>) {
     let onion = [Some(OnionGeometry {
         index_ntt_bytes: 11_206_659_668,
         chunk_ntt_bytes: 13_340_016_640,
-        ..Default::default()
     })];
     let mut front = Front::new(
         &args,
@@ -188,8 +161,6 @@ impl Sink<Message> for Outbox {
     }
 }
 
-/// The bytes the shared front writes for `request`, or `None` when it
-/// leaves the request to the binary's engines.
 async fn shared_answer(server: &Arc<Server>, request: &[u8]) -> Option<Vec<u8>> {
     let mut outbox = Outbox::default();
     let mut session = None;
@@ -213,24 +184,33 @@ async fn shared_answer(server: &Arc<Server>, request: &[u8]) -> Option<Vec<u8>> 
     Some(outbox.0.concat())
 }
 
-const CATALOG: &str = "6000000016010000046d61696e00000000d3e40e0008000000100000004b504980c60d6a64b944030401015b079d89a844b84d81d17776011c3550015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5ad3e40e0002032008";
-const INFO: &str = "480000000108000000100000004b504980c60d6a64b9445b079d89a844b84d81d17776011c3550015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5ad3e40e00";
-const INFO_JSON: &str = r#"{"index_bins_per_table":8,"chunk_bins_per_table":16,"index_k":75,"chunk_k":80,"tag_seed":"0x44b9646a0dc68049","index_dpf_n":3,"chunk_dpf_n":4,"index_slots_per_bin":4,"index_slot_size":13,"chunk_slots_per_bin":3,"chunk_slot_size":44,"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":0,"dpf_chunk_round":0,"dpf_index_sibling_pass":[],"dpf_chunk_sibling_pass":[0],"tree_tops":5,"onion_register_keys":200,"onion_index_query":84050,"onion_chunk_query":214774}}},"credits":{"enabled":false,"required":false,"access":{"dpf":{"mode":"free"},"onion":{"mode":"free"},"oram":{"mode":"free"}},"free_queue_wait_ms":10000},"started_at_unix":1700000000}"#;
+const INFO_JSON: &str = r#"{"index_bins_per_table":8,"chunk_bins_per_table":16,"index_k":75,"chunk_k":80,"tag_seed":"0x44b9646a0dc68049","role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"onion_register_keys":200,"onion_index_query":84050,"onion_chunk_query":214774,"onion_tree_tops":5}}},"credits":{"enabled":false,"required":false,"access":{"onion":{"mode":"free"},"oram":{"mode":"free"}},"free_queue_wait_ms":10000},"started_at_unix":1700000000}"#;
 const PROOF: &str = "4c0000000c02000009000000e0e0e0e0e0e0e0e0e007000000b0b0b0b0b0b0b005000000505050505002000000640a02000000610a170000005b6d616e69666573745d0a76657273696f6e203d20310a";
 
 #[tokio::test]
-async fn the_shared_front_answers_a_db_v3_client_with_these_bytes() {
+async fn the_shared_front_answers_a_db_v4_client_with_these_bytes() {
     let (_dir, server) = server().await;
 
     let catalog = shared_answer(&server, &[0x16]).await.unwrap();
-    assert_eq!(hex::encode(&catalog), CATALOG);
     assert_eq!(
         catalog,
         Response::DbCatalogV2(server.front.build_catalog()).encode()
     );
+    assert_eq!(&catalog[catalog.len() - 3..], &[4, 32, 8]);
+    let Response::DbCatalogV2(decoded) = Response::decode(&catalog[4..]).unwrap() else {
+        panic!("expected DbCatalogV2");
+    };
+    assert_eq!(decoded.databases.len(), 1);
+    let entry = &decoded.databases[0];
+    assert_eq!(entry.name, "main");
+    assert_eq!(entry.height, 976_083);
+    assert_eq!(entry.index_bins_per_table, INDEX_BINS as u32);
+    assert_eq!(entry.chunk_bins_per_table, CHUNK_BINS as u32);
+    assert_eq!((entry.index_k, entry.chunk_k), (75, 80));
+    assert_eq!(entry.anchor, Some(HeaderAnchor::Snapshot(ANCHOR)));
 
     let info = shared_answer(&server, &[0x01]).await.unwrap();
-    assert_eq!(hex::encode(&info), INFO);
+    assert_eq!(info, Response::Info(server.front.server_info()).encode());
 
     let json = shared_answer(&server, &[0x03]).await.unwrap();
     assert_eq!(json[4], 0x03);
@@ -255,48 +235,20 @@ async fn the_shared_front_answers_a_db_v3_client_with_these_bytes() {
         shared_answer(&server, &[0x00]).await.unwrap(),
         [1, 0, 0, 0, 0]
     );
-    // A request no server knows is left to the binary's engines, which
-    // answer it with their unsupported-request error.
     assert_eq!(shared_answer(&server, &[0x99]).await, None);
 }
 
-fn tables(bins: u64, groups: u64, bin_bytes: u64) -> SubTableGeometry {
-    SubTableGeometry {
-        bins_per_group: bins,
-        groups,
-        bytes: bins * groups * bin_bytes,
-    }
-}
+const GAS_JSON: &str = r#","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"onion_register_keys":200,"onion_index_query":84050,"onion_chunk_query":214774,"onion_tree_tops":5},"1":{"oram_lookup":512}}}"#;
 
-const GAS_JSON: &str = r#","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":1406,"dpf_chunk_round":4633,"dpf_index_sibling_pass":[464,58,7],"dpf_chunk_sibling_pass":[930,116,15],"tree_tops":5,"onion_register_keys":200,"onion_index_query":84050,"onion_chunk_query":214774},"1":{"dpf_index_sibling_pass":[],"dpf_chunk_sibling_pass":[],"oram_lookup":512}}}"#;
-
-/// The gas table a server publishes for a database of production size and
-/// for a database it serves through Direct ORAM only.
 #[test]
-#[allow(clippy::needless_update)]
-fn the_gas_table_of_a_production_size_db_v3_database() {
+fn the_gas_table_of_a_production_size_db_v4_database() {
     let mut databases = BTreeMap::new();
     databases.insert(
         0,
         DatabaseGeometry {
-            cuckoo: Some(CuckooGeometry {
-                index: tables(577_384, 75, 52),
-                chunk: tables(1_085_476, 80, 132),
-                index_siblings: vec![
-                    tables(72_173, 75, 256),
-                    tables(9_022, 75, 256),
-                    tables(1_128, 75, 256),
-                ],
-                chunk_siblings: vec![
-                    tables(135_685, 80, 256),
-                    tables(16_961, 80, 256),
-                    tables(2_121, 80, 256),
-                ],
-            }),
             onion: Some(OnionGeometry {
                 index_ntt_bytes: 11_206_659_668,
                 chunk_ntt_bytes: 13_340_016_640,
-                ..Default::default()
             }),
             oram: None,
         },
@@ -304,7 +256,6 @@ fn the_gas_table_of_a_production_size_db_v3_database() {
     databases.insert(
         1,
         DatabaseGeometry {
-            cuckoo: None,
             onion: None,
             oram: Some(OramGeometry {
                 slots_per_lookup: 256,

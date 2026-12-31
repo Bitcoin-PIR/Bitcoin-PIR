@@ -1,8 +1,8 @@
-//! The OnionPIR CHUNK table must use the DB V3 seed domain and header magic,
-//! like every other table of a build.
+//! The OnionPIR CHUNK table uses the DB V3/V4 seed domain and DB V4 header
+//! magic, like every other table of a build.
 
 use build::onion_schema::{anchored_magic, chunk_master_seed};
-use pir_core::cuckoo::{HeaderAnchor, ANCHOR_MAGIC_V3_DELTA_XOR, ANCHOR_MAGIC_V3_SNAPSHOT_XOR};
+use pir_core::cuckoo::{HeaderAnchor, ANCHOR_MAGIC_V4_DELTA_XOR, ANCHOR_MAGIC_V4_SNAPSHOT_XOR};
 use pir_core::seeds::{ChainAnchor, DeltaAnchor, DeltaSeeds, SnapshotSeeds};
 
 const ONION_CHUNK_MAGIC: u64 = 0xBA7C_0010_0000_0001;
@@ -38,10 +38,9 @@ fn header_magic_records_schema_and_anchor_kind() {
 
     assert_eq!(
         magic(&snapshot),
-        ONION_CHUNK_MAGIC ^ ANCHOR_MAGIC_V3_SNAPSHOT_XOR
+        ONION_CHUNK_MAGIC ^ ANCHOR_MAGIC_V4_SNAPSHOT_XOR
     );
-    assert_eq!(magic(&delta), ONION_CHUNK_MAGIC ^ ANCHOR_MAGIC_V3_DELTA_XOR);
-    // The markers a DB V3 header is told apart by.
-    assert_eq!(magic(&snapshot), 0xBA7C_0013_0000_0001);
-    assert_eq!(magic(&delta), 0xBA7C_0014_0000_0001);
+    assert_eq!(magic(&delta), ONION_CHUNK_MAGIC ^ ANCHOR_MAGIC_V4_DELTA_XOR);
+    assert_eq!(magic(&snapshot), 0xBA7C_0015_0000_0001);
+    assert_eq!(magic(&delta), 0xBA7C_0016_0000_0001);
 }

@@ -6,8 +6,8 @@
 
 // ─── Database schema ──────────────────────────────────────────────────────────
 
-/** The database schema this client queries: DB V3. */
-export const DB_SCHEMA_VERSION = 3;
+/** The database schema this client queries: DB V4. */
+export const DB_SCHEMA_VERSION = 4;
 
 /** Bytes of a script key: SHA-256(scriptPubKey). */
 export const SCRIPT_KEY_LENGTH = 32;

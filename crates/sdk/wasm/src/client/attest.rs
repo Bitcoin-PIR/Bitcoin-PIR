@@ -2,7 +2,7 @@ use super::*;
 
 // ─── WasmAttestVerification ────────────────────────────────────────────────
 
-/// JS-visible result of a `WasmDpfClient.attest()` call.
+/// JS-visible result of a `WasmOramClient.attest()` call.
 ///
 /// Carries the server's self-reported binary hash + git rev + per-DB
 /// manifest roots + V2 channel pubkey, plus the SEV-SNP report binding
@@ -103,7 +103,7 @@ impl WasmAttestVerification {
 
     /// X25519 public key the server uses for the encrypted channel.
     /// Returns the raw 32 bytes — pass directly to
-    /// [`WasmDpfClient::upgrade_to_secure_channel`]. All-zero if the
+    /// [`WasmOramClient::upgrade_to_secure_channel`]. All-zero if the
     /// server doesn't yet have a channel key.
     #[wasm_bindgen(getter, js_name = serverStaticPub)]
     pub fn server_static_pub(&self) -> Uint8Array {
@@ -569,11 +569,6 @@ impl WasmDatabaseProof {
         self.inner.muhash_hex()
     }
 
-    #[wasm_bindgen(getter, js_name = bucketSuperRootHex)]
-    pub fn bucket_super_root_hex(&self) -> String {
-        self.inner.bucket_super_root_hex()
-    }
-
     #[wasm_bindgen(getter, js_name = onionSuperRootHex)]
     pub fn onion_super_root_hex(&self) -> String {
         self.inner.onion_super_root_hex()
@@ -586,11 +581,7 @@ impl WasmDatabaseProof {
 
     #[wasm_bindgen(getter, js_name = proofVersion)]
     pub fn proof_version(&self) -> u8 {
-        match self.inner.onion_layout_v2 {
-            Some(layout) if layout.in_bin_merkle_levels != 0 => 3,
-            Some(_) => 2,
-            None => 1,
-        }
+        4
     }
 
     #[wasm_bindgen(getter, js_name = onionTotalPackedEntries)]
@@ -683,7 +674,7 @@ pub fn verify_database_proof_v2_response(
 
 // ─── WasmAnnounceVerification ──────────────────────────────────────────────
 
-/// JS-visible result of a `WasmDpfClient.announce()` call.
+/// JS-visible result of a `WasmOramClient.announce()` call.
 ///
 /// Carries the parsed operator-signed bundle:
 /// - `IdentityCert` (Tier 1): operator's offline Ed25519 key endorses
@@ -864,7 +855,7 @@ impl WasmAnnounceVerification {
 /// running the in-bundle chain check. Throws on a wire-format violation
 /// or a server `RESP_ERROR` envelope (e.g. "announce not configured").
 ///
-/// This is for transports that don't go through `WasmDpfClient` — the
+/// This is for transports that don't go through `WasmOramClient` — the
 /// standalone TS `OnionPirWebClient` does its own REQ_ANNOUNCE
 /// round-trip over its WebSocket and hands the response bytes here, so
 /// it reuses the exact same Rust parsing + chain verification (and the

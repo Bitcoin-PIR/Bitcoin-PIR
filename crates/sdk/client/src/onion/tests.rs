@@ -14,9 +14,6 @@ fn proof_test_db(index_bins: u32, chunk_bins: u32, height: u32) -> DatabaseInfo 
         index_k: 75,
         chunk_k: 80,
         tag_seed: 7,
-        dpf_n_index: pir_core::params::compute_dpf_n(index_bins as usize),
-        dpf_n_chunk: pir_core::params::compute_dpf_n(chunk_bins as usize),
-        has_bucket_merkle: true,
         index_master_seed: 0,
         chunk_master_seed: 0,
         anchor_kind: 0,
@@ -59,15 +56,12 @@ fn standard_catalog_response(db: &DatabaseInfo) -> Vec<u8> {
     payload.push(db.index_k);
     payload.push(db.chunk_k);
     payload.extend_from_slice(&db.tag_seed.to_le_bytes());
-    payload.push(db.dpf_n_index);
-    payload.push(db.dpf_n_chunk);
-    payload.push(u8::from(db.has_bucket_merkle));
     // Seed extension block, then the schema extension block.
     payload.push(0x01);
     payload.extend_from_slice(&db.index_master_seed.to_le_bytes());
     payload.extend_from_slice(&db.chunk_master_seed.to_le_bytes());
     payload.push(0);
-    payload.extend_from_slice(&[0x02, 3, 32, 8]);
+    payload.extend_from_slice(&[0x02, 4, 32, 8]);
     framed_response(payload)
 }
 
@@ -81,7 +75,6 @@ fn proof_test_roots(height: u32) -> VerifiedDatabaseRoots {
         height,
         block_hash: [1; 32],
         muhash: [2; 32],
-        bucket_super_root: [3; 32],
         onion_super_root: [4; 32],
         onion_entry_size: 3328,
         onion_layout_v2: Some(pir_db_attest::OnionQueryLayoutV2::v3(

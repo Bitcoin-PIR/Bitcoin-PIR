@@ -1,7 +1,7 @@
 //! WASM bindings for `tracing` spans.
 //!
 //! Phase 2+ observability tail: wires a [`tracing-wasm`] subscriber into the
-//! browser so the `#[tracing::instrument]` spans laid down on `DpfClient`,
+//! browser so the `#[tracing::instrument]` spans laid down on `OramClient`,
 //! `OnionClient`, `WsConnection`, and
 //! `WasmWebSocketTransport` in Phase 1 surface in the browser DevTools
 //! console.

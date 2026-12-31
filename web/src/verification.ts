@@ -23,7 +23,7 @@ import {
   type VerifiedDatabaseProof,
 } from './db-proof.js';
 import { DB_SCHEMA_VERSION } from './constants.js';
-import { isDbV3, type DatabaseCatalog } from './server-info.js';
+import { isDbV4, type DatabaseCatalog } from './server-info.js';
 import {
   requireSdkWasm,
   type WasmAnnounceVerification,
@@ -202,7 +202,7 @@ function pinFailure(
 export const HYBRID_CHANNEL_REQUIRED =
   'a server pin requires the hybrid X25519 + ML-KEM-768 channel, which was not established';
 
-/** The BuildEvidence version of a DB V3 database's proof. */
+/** The BuildEvidence version of a DB V4 database's proof. */
 const DB_PROOF_VERSION = DB_SCHEMA_VERSION;
 
 type Log = (msg: string, level: 'info' | 'success' | 'error') => void;
@@ -312,120 +312,6 @@ export function arkFingerprint(configured: Uint8Array | null | undefined): Uint8
   return AMD_TURIN_ARK_FINGERPRINT;
 }
 
-/** The WASM client methods a two-server client needs for `attestPair`. */
-export interface AttestingPairClient {
-  attest(serverIndex: number): Promise<WasmAttestVerification>;
-  /** `undefined` when the server has no hybrid channel. */
-  attestV3(serverIndex: number): Promise<WasmAttestVerification | undefined>;
-  upgradeToSecureChannel(pub0: Uint8Array, pub1: Uint8Array): Promise<void>;
-  upgradeToSecureChannelV2(pub0: Uint8Array, kemEk0: Uint8Array, pub1: Uint8Array, kemEk1: Uint8Array): Promise<void>;
-  announce(serverIndex: number): Promise<WasmAnnounceVerification>;
-}
-
-export interface PairChecks {
-  attestation: [ServerAttestation, ServerAttestation];
-  operatorIdentity: [OperatorIdentity, OperatorIdentity];
-  secureChannel: boolean;
-  /** The key exchange of the encrypted channel; absent in cleartext. */
-  keyExchange?: KeyExchange;
-  /** Set when the connection must be refused ([`HYBRID_CHANNEL_REQUIRED`]):
-   * the caller reports the attestations and closes both connections. */
-  refusal?: string;
-}
-
-/** Attest both servers, upgrade to the encrypted channel when both present a
- * channel key, and check each server's operator identity when its operator
- * key is given. Outcomes are reported in the result.
- *
- * The channel is the hybrid X25519 + ML-KEM-768 one when both servers offer
- * it, and the classical one otherwise: one call upgrades both connections,
- * so a pair with one classical-only server is classical on both.
- *
- * When either pin sets `requireHybridChannel`, the pair is hybrid or the
- * result carries a `refusal`: set that flag on both pins of a pair, once
- * both servers run a build with the hybrid channel. */
-export async function attestPair(
-  client: AttestingPairClient,
-  options: {
-    pins: [ServerAttestPin | undefined, ServerAttestPin | undefined];
-    operatorPins: [Uint8Array | undefined, Uint8Array | undefined];
-    arkFingerprint: Uint8Array | null;
-    maxAnnounceAgeSeconds?: number;
-    log: (msg: string, level: 'info' | 'success' | 'error') => void;
-  },
-): Promise<PairChecks> {
-  const attestV3 = (idx: 0 | 1) => attempt(`attestV3(server${idx})`, () => client.attestV3(idx), options.log);
-  const attest = (idx: 0 | 1) => attempt(`attest(server${idx})`, () => client.attest(idx), options.log);
-  // Sequential: every call borrows the same native client.
-  let atts: [WasmAttestVerification | null, WasmAttestVerification | null] = [await attestV3(0), await attestV3(1)];
-  const kemEks = [atts[0]?.serverStaticKemEk, atts[1]?.serverStaticKemEk] as const;
-  const hybrid = kemEks[0] !== undefined && kemEks[1] !== undefined;
-  if (!hybrid) {
-    // A classical attestation replaces the hybrid one of its server.
-    atts[0]?.free();
-    atts[1]?.free();
-    atts = [await attest(0), await attest(1)];
-  }
-  try {
-    const checks: PairChecks = {
-      attestation: [
-        summariseAttestation(atts[0], options.pins[0], options.arkFingerprint),
-        summariseAttestation(atts[1], options.pins[1], options.arkFingerprint),
-      ],
-      operatorIdentity: [{ state: 'not-checked' }, { state: 'not-checked' }],
-      secureChannel: false,
-    };
-
-    const mustBeHybrid = options.pins.some((pin) => pin?.requireHybridChannel === true);
-    const refuse = (): PairChecks => {
-      checks.refusal = HYBRID_CHANNEL_REQUIRED;
-      options.log(`Connection refused: ${HYBRID_CHANNEL_REQUIRED}`, 'error');
-      return checks;
-    };
-    const keyed = !!atts[0] && !!atts[1] && hasChannelKey(atts[0]) && hasChannelKey(atts[1]);
-    if (mustBeHybrid && !(keyed && hybrid)) return refuse();
-
-    if (atts[0] && atts[1] && keyed) {
-      try {
-        if (hybrid) {
-          await client.upgradeToSecureChannelV2(
-            atts[0].serverStaticPub,
-            kemEks[0]!,
-            atts[1].serverStaticPub,
-            kemEks[1]!,
-          );
-          options.log('Upgraded to the hybrid encrypted channel (X25519 + ML-KEM-768)', 'success');
-        } else {
-          await client.upgradeToSecureChannel(atts[0].serverStaticPub, atts[1].serverStaticPub);
-          options.log('Upgraded to the encrypted channel (X25519)', 'success');
-        }
-        checks.secureChannel = true;
-        checks.keyExchange = hybrid ? 'x25519-mlkem768' : 'x25519';
-      } catch (error) {
-        options.log(`${hybrid ? 'upgradeToSecureChannelV2' : 'upgradeToSecureChannel'} failed: ${errorMessage(error)}`, 'error');
-      }
-    } else {
-      options.log('Channel left in cleartext: a server has no channel key', 'info');
-    }
-    if (mustBeHybrid && !checks.secureChannel) return refuse();
-
-    for (const idx of [0, 1] as const) {
-      const pin = options.operatorPins[idx];
-      if (!pin) continue;
-      checks.operatorIdentity[idx] = await checkOperatorIdentity(
-        () => client.announce(idx),
-        atts[idx],
-        pin,
-        options.maxAnnounceAgeSeconds ?? 0,
-      );
-    }
-    return checks;
-  } finally {
-    atts[0]?.free();
-    atts[1]?.free();
-  }
-}
-
 /** A same-socket secure channel of the standalone OnionPIR client. */
 export type StandaloneSecureChannel = WasmStandaloneSecureChannelV1 | WasmStandaloneSecureChannelV2;
 
@@ -513,9 +399,9 @@ export interface DatabaseProofClient {
   preflightDatabase?(dbId: number): Promise<void>;
 }
 
-/** The pins that apply to a server: for each DB V3 database it lists, the
- * version 3 proof pin of that `dbId`. A pin for a database the server does
- * not list has nothing to check there, a database that is not DB V3 gets no
+/** The pins that apply to a server: for each DB V4 database it lists, the
+ * version 4 proof pin of that `dbId`. A pin for a database the server does
+ * not list has nothing to check there, a database that is not DB V4 gets no
  * pin, and a pin of another proof version applies to nothing. Without a
  * catalog every pin applies. */
 export function pinsForCatalog(
@@ -525,7 +411,7 @@ export function pinsForCatalog(
   if (!catalog) return [...pins];
   return pins.filter(pin =>
     catalog.databases.some(
-      db => db.dbId === pin.dbId && isDbV3(db) && pin.proofVersion === DB_PROOF_VERSION,
+      db => db.dbId === pin.dbId && isDbV4(db) && pin.proofVersion === DB_PROOF_VERSION,
     ),
   );
 }

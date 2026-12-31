@@ -1,6 +1,6 @@
 /**
  * Generic multi-database sync orchestration shared across the PIR
- * backends (DPF, OnionPIR).
+ * backends (OnionPIR, ORAM).
  *
  * Owns:
  *   - The in-memory snapshot cache keyed by scripthash hex
@@ -78,7 +78,7 @@ export interface SyncControllerConfig {
   /**
    * Closure returning the localStorage key for this backend's sync state.
    * Evaluated on every load/save so server URL changes produce new namespaces.
-   * Example: () => `bitcoinpir.dpf.lastSync:${s0}|${s1}`.
+   * Example: () => `bitcoinpir.onion.lastSync:${server}`.
    */
   storageKey: () => string;
 }

@@ -9,9 +9,7 @@ import {
   AMD_TURIN_ARK_FINGERPRINT,
   AMD_TURIN_ARK_FINGERPRINT_HEX,
   PIR1_PIN,
-  PIR2_MACBOOK_PIN,
   PIR2_TIER3_PIN,
-  PRODUCTION_ONION_DB_PROOF_V2_PINS,
   PRODUCTION_ONIONPIR_DB_PROOF_PINS,
   PRODUCTION_ORAM_DB_PROOF_V2_PINS,
   applySevSnpPlatformFloor,
@@ -102,20 +100,18 @@ describe('pin prose hygiene', () => {
     };
     addHex(AMD_TURIN_ARK_FINGERPRINT_HEX);
     addHex(AMD_MILAN_ARK_FINGERPRINT_HEX);
-    for (const pin of [PIR1_PIN, PIR2_MACBOOK_PIN, PIR2_TIER3_PIN]) {
+    for (const pin of [PIR1_PIN, PIR2_TIER3_PIN]) {
       addHex(pin.measurementHex);
       addHex(pin.binarySha256Hex);
       addHex(pin.transitionBinarySha256Hex);
     }
     for (const pin of [
-      ...PRODUCTION_ONION_DB_PROOF_V2_PINS,
       ...PRODUCTION_ONIONPIR_DB_PROOF_PINS,
       ...PRODUCTION_ORAM_DB_PROOF_V2_PINS,
     ]) {
       addHex(pin.fromBlockHashHex);
       addHex(pin.blockHashHex);
       addHex(pin.muhashHex);
-      addHex(pin.bucketSuperRootHex);
       addHex(pin.onionSuperRootHex);
       addHex(pin.paramsHashHex);
       addHex(pin.builderBinarySha256Hex);

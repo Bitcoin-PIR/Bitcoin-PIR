@@ -4,11 +4,7 @@
 //! One gas is one CPU-millisecond of work on the reference machine (pir1:
 //! Intel i7-8700, six cores / twelve threads, CPU time summed over all
 //! threads). Gas is *work*, not money: a provider on faster or slower
-//! hardware changes only its price per gas, never the table. Every formula
-//! takes public geometry (bins, groups, table bytes, NTT bytes, ORAM slots)
-//! so a database of any size prices itself; the constants in
-//! [`Calibration`] were fitted to measurements of the production databases
-//! on 2026-09-09 (docs/CREDITS.md "Measurements").
+//! hardware changes only its price per gas, never the table.
 
 use std::collections::BTreeMap;
 
@@ -18,28 +14,21 @@ pub const GAS_UNIT: &str = "cpu_ms_pir1";
 /// Per-primitive costs on the reference machine.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Calibration {
-    /// DPF evaluation: nanoseconds per (group, bin) pair evaluated.
-    pub dpf_ns_per_bin: f64,
-    /// DPF evaluation: milliseconds per 10^9 bytes of table scanned.
-    pub dpf_ms_per_gb: f64,
     /// OnionPIR INDEX query: milliseconds per 10^9 bytes of NTT-form INDEX data.
     pub onion_index_ms_per_gb: f64,
     /// OnionPIR CHUNK query: milliseconds per 10^9 bytes of NTT-form CHUNK data.
     pub onion_chunk_ms_per_gb: f64,
     /// OnionPIR key registration: milliseconds per registration.
     pub onion_register_keys_ms: f64,
-    /// Direct ORAM lookup: milliseconds per request slot (provisional
-    /// analytical figure; pir2 cannot be sampled from outside).
+    /// Direct ORAM lookup: milliseconds per request slot.
     pub oram_ms_per_slot: f64,
-    /// Serving the per-bucket Merkle tree-top blob: milliseconds.
+    /// Serving the Merkle tree-top blob: milliseconds.
     pub tree_tops_ms: f64,
 }
 
 impl Calibration {
     /// Fitted on pir1 on 2026-09-09 against checkpoint 948454.
     pub const PIR1_2026_09: Calibration = Calibration {
-        dpf_ns_per_bin: 18.9,
-        dpf_ms_per_gb: 261.0,
         onion_index_ms_per_gb: 15_700.0,
         onion_chunk_ms_per_gb: 26_000.0,
         onion_register_keys_ms: 200.0,
@@ -48,41 +37,12 @@ impl Calibration {
     };
 
     /// Re-fitted on pir1 (Intel Core i7-8700 + Intel HEXL 1.2.6) on 2026-12-10
-    /// against mainnet 976083 with `CONFIG_N4096_K1_COMP` (7680-byte bins,
-    /// `shape=min_cost_16_1175_750_1410_4`):
-    /// - INDEX (`11,206,659,668` B): `83,863` CPU ms (`7.47` s wall) -> `7,500` ms/GB
-    /// - CHUNK (`13,340,016,640` B): `214,923` CPU ms (`18.36` s wall) -> `16,100` ms/GB
+    /// against mainnet 976083 with `CONFIG_N4096_K1_COMP` (7680-byte bins).
     pub const PIR1_2026_12: Calibration = Calibration {
         onion_index_ms_per_gb: 7_500.0,
         onion_chunk_ms_per_gb: 16_100.0,
         ..Self::PIR1_2026_09
     };
-}
-
-/// One PBC cuckoo sub-table family: `groups` groups of `bins_per_group`
-/// bins, `bytes` bytes in total (what one full DPF round scans).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SubTableGeometry {
-    pub bins_per_group: u64,
-    pub groups: u64,
-    pub bytes: u64,
-}
-
-impl SubTableGeometry {
-    /// (group, bin) pairs one DPF round evaluates and one hint set covers.
-    pub fn cells(&self) -> u64 {
-        self.bins_per_group.saturating_mul(self.groups)
-    }
-}
-
-/// The cuckoo tables DPF scans: INDEX, CHUNK, and the
-/// per-bucket Merkle sibling tables per level.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CuckooGeometry {
-    pub index: SubTableGeometry,
-    pub chunk: SubTableGeometry,
-    pub index_siblings: Vec<SubTableGeometry>,
-    pub chunk_siblings: Vec<SubTableGeometry>,
 }
 
 /// OnionPIR NTT stores. A bin carries its Merkle path, so a lookup has no
@@ -103,28 +63,13 @@ pub struct OramGeometry {
 /// Everything a server knows about one database that prices its requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DatabaseGeometry {
-    pub cuckoo: Option<CuckooGeometry>,
     pub onion: Option<OnionGeometry>,
     pub oram: Option<OramGeometry>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TableKind {
-    Index,
-    Chunk,
 }
 
 /// A metered request, reduced to what its price depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeteredOp {
-    /// `REQ_INDEX_BATCH`: one DPF round over the INDEX tables.
-    DpfIndexRound,
-    /// `REQ_CHUNK_BATCH`: one DPF round over the CHUNK tables.
-    DpfChunkRound,
-    /// `REQ_BUCKET_MERKLE_SIB_BATCH`: one DPF pass over one sibling level.
-    DpfSiblingPass { table: TableKind, level: u8 },
-    /// `REQ_BUCKET_MERKLE_TREE_TOPS`.
-    TreeTops,
     /// `REQ_REGISTER_KEYS` (OnionPIR).
     OnionRegisterKeys,
     /// `REQ_ONIONPIR_INDEX_QUERY`.
@@ -135,18 +80,6 @@ pub enum MeteredOp {
     OnionTreeTops,
     /// `REQ_ORAM_LOOKUP_V2`.
     OramLookup,
-}
-
-/// DPF sibling batches encode the table and level in the round id as
-/// `table_type * 100 + level` (0 = INDEX, 1 = CHUNK).
-pub fn dpf_sibling_round(round_id: u16) -> Option<(TableKind, u8)> {
-    let (table, level) = (round_id / 100, round_id % 100);
-    let table = match table {
-        0 => TableKind::Index,
-        1 => TableKind::Chunk,
-        _ => return None,
-    };
-    Some((table, level as u8))
 }
 
 /// Gas per metered request for every database a server serves.
@@ -183,15 +116,6 @@ impl GasTable {
         let db = self.databases.get(&db_id)?;
         let c = &self.calibration;
         let ms = match op {
-            MeteredOp::DpfIndexRound => self.dpf(&db.cuckoo.as_ref()?.index),
-            MeteredOp::DpfChunkRound => self.dpf(&db.cuckoo.as_ref()?.chunk),
-            MeteredOp::DpfSiblingPass { table, level } => {
-                self.dpf(sibling(db.cuckoo.as_ref()?, table, level)?)
-            }
-            MeteredOp::TreeTops => {
-                db.cuckoo.as_ref()?;
-                c.tree_tops_ms
-            }
             MeteredOp::OnionRegisterKeys => {
                 db.onion.as_ref()?;
                 c.onion_register_keys_ms
@@ -210,50 +134,14 @@ impl GasTable {
         };
         Some(ms.round().max(0.0) as u64)
     }
-
-    fn dpf(&self, sub: &SubTableGeometry) -> f64 {
-        let c = &self.calibration;
-        sub.cells() as f64 * c.dpf_ns_per_bin / 1e6 + sub.bytes as f64 / 1e9 * c.dpf_ms_per_gb
-    }
-}
-
-fn sibling(cuckoo: &CuckooGeometry, table: TableKind, level: u8) -> Option<&SubTableGeometry> {
-    match table {
-        TableKind::Index => cuckoo.index_siblings.get(usize::from(level)),
-        TableKind::Chunk => cuckoo.chunk_siblings.get(usize::from(level)),
-    }
 }
 
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
 
-    fn sub(bins: u64, groups: u64, bin_bytes: u64) -> SubTableGeometry {
-        SubTableGeometry {
-            bins_per_group: bins,
-            groups,
-            bytes: bins * groups * bin_bytes,
-        }
-    }
-
-    /// The production checkpoint-948454 geometry from pir1's startup log
-    /// (INDEX 4 × 13 B slots, CHUNK 3 × 44 B, sibling tables one 256 B slot).
     pub(crate) fn checkpoint_948454() -> DatabaseGeometry {
         DatabaseGeometry {
-            cuckoo: Some(CuckooGeometry {
-                index: sub(567_558, 75, 52),
-                chunk: sub(1_066_928, 80, 132),
-                index_siblings: vec![
-                    sub(70_945, 75, 256),
-                    sub(8_869, 75, 256),
-                    sub(1_109, 75, 256),
-                ],
-                chunk_siblings: vec![
-                    sub(133_366, 80, 256),
-                    sub(16_671, 80, 256),
-                    sub(2_084, 80, 256),
-                ],
-            }),
             onion: Some(OnionGeometry {
                 index_ntt_bytes: 12_580_000_000,
                 chunk_ntt_bytes: 15_510_000_000,

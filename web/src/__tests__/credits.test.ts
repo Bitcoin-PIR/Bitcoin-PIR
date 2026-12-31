@@ -49,10 +49,6 @@ const SERVER_INFO = {
     params: { credit_sat: 10, gas_per_credit: 72_000, base_gas_per_frame: 20, egress_gas_per_mb: 1_000 },
     databases: {
       '0': {
-        dpf_index_round: 1380,
-        dpf_chunk_round: 4550,
-        dpf_index_sibling_pass: [456, 57, 7],
-        dpf_chunk_sibling_pass: [914, 114, 14],
         tree_tops: 5,
         onion_register_keys: 200,
         onion_index_query: 197_506,
@@ -131,23 +127,22 @@ describe('gas card and meter', () => {
     expect(card.unit).toBe('cpu_ms_pir1');
     expect(card.params.gasPerCredit).toBe(72_000);
     const meter = new ConnectionCreditMeter(card);
-    expect(meter.frameGas(0, { kind: 'dpf_index_round' })).toBe(1400);
-    expect(meter.frameGas(0, { kind: 'dpf_sibling_pass', table: 'chunk', level: 2 })).toBe(34);
-    expect(meter.frameGas(0, { kind: 'dpf_sibling_pass', table: 'chunk', level: 3 })).toBeNull();
+    expect(meter.frameGas(0, { kind: 'onion_register_keys' })).toBe(220);
+    expect(meter.frameGas(0, { kind: 'onion_index_query' })).toBe(197_526);
     expect(meter.frameGas(0, { kind: 'onion_chunk_query' })).toBe(403_280);
     expect(meter.frameGas(0, { kind: 'onion_tree_tops' })).toBe(25);
     expect(meter.frameGas(1, { kind: 'oram_lookup' })).toBe(532);
     expect(meter.frameGas(0, { kind: 'oram_lookup' })).toBeNull();
     expect(meter.frameGas(2, { kind: 'oram_lookup' })).toBeNull();
-    expect(workGas(card.databases['1'], { kind: 'dpf_index_round' })).toBeNull();
+    expect(workGas(card.databases['1'], { kind: 'onion_index_query' })).toBeNull();
     expect(serverGasCardFromInfo({ role: 'primary' })).toBeNull();
 
-    expect(meter.creditsToPresent(1400, 8192)).toBe(1);
+    expect(meter.creditsToPresent(220, 8192)).toBe(1);
     meter.recordReceipt({ gasAdded: 72_000, gasBalance: 72_000 });
-    expect(meter.creditsToPresent(1400, 8192)).toBe(0);
-    meter.recordFrame(1400);
+    expect(meter.creditsToPresent(220, 8192)).toBe(0);
+    meter.recordFrame(220);
     meter.recordResponse(8192);
-    expect(meter.balance).toBe(72_000 - 1400 - 8);
+    expect(meter.balance).toBe(72_000 - 220 - 8);
     expect(meter.creditsToPresent(403_280, 1_000_000)).toBe(5);
     expect(
       meter.recordRefusal(
@@ -215,7 +210,7 @@ describe('OnionPIR frame classification', () => {
     expect(classifyOnionFrame(bad)).toBeNull();
     expect(expectedResponseBytes({ kind: 'onion_index_query' })).toBeGreaterThan(150 * 24_580 + 8);
     expect(expectedResponseBytes({ kind: 'onion_chunk_query' })).toBeGreaterThan(80 * 24_580 + 8);
-    expect(expectedResponseBytes({ kind: 'tree_tops' })).toBeGreaterThan(9_155_389);
+    expect(expectedResponseBytes({ kind: 'onion_tree_tops' })).toBe(2 * 1024 * 1024);
   });
 });
 
@@ -248,7 +243,7 @@ function fakeOnionServer(card: ReturnType<typeof serverGasCardFromInfo>) {
       return framed(receipt);
     }
     const classified = classifyOnionFrame(frame);
-    const gas = classified && card ? workGas(card.databases[String(classified.dbId)] ?? { dpfIndexSiblingPass: [], dpfChunkSiblingPass: [] }, classified.op) : null;
+    const gas = classified && card ? workGas(card.databases[String(classified.dbId)] ?? {}, classified.op) : null;
     if (classified && gas !== null && card) {
       const needed = gas + card.params.baseGasPerFrame;
       if (state.balance < needed && state.bestEffortBusy === false) {
@@ -368,22 +363,22 @@ describe('access policy', () => {
       enabled: true,
       required: true,
       access: {
-        dpf: { mode: 'best-effort', free_concurrency: 2 },
+        onion: { mode: 'best-effort', free_concurrency: 2 },
         oram: { mode: 'best-effort', free_concurrency: 1, free_gas_per_hour: 7200 },
       },
     };
-    expect(resolveAccess(credits, 'dpf')).toEqual({ mode: 'best-effort', free_concurrency: 2 });
+    expect(resolveAccess(credits, 'onion')).toEqual({ mode: 'best-effort', free_concurrency: 2 });
     expect(resolveAccess(credits, 'oram')).toEqual({ mode: 'best-effort', free_concurrency: 1, free_gas_per_hour: 7200 });
     // Not published: paid because the server says credits are required.
-    expect(resolveAccess(credits, 'onion')).toEqual({ mode: 'paid' });
-    expect(resolveAccess({ enabled: true, required: false }, 'dpf')).toEqual({ mode: 'free' });
+    expect(resolveAccess({ enabled: true, required: true }, 'onion')).toEqual({ mode: 'paid' });
+    expect(resolveAccess({ enabled: true, required: false }, 'onion')).toEqual({ mode: 'free' });
     expect(resolveAccess(undefined, 'onion')).toEqual({ mode: 'free' });
     // A malformed entry is ignored, not trusted.
-    expect(resolveAccess({ enabled: true, required: true, access: { dpf: { mode: 'best-effort', free_concurrency: 0 } } }, 'dpf')).toEqual({ mode: 'paid' });
+    expect(resolveAccess({ enabled: true, required: true, access: { onion: { mode: 'best-effort', free_concurrency: 0 } } }, 'onion')).toEqual({ mode: 'paid' });
   });
 
   it('recognises busy refusals by their prefix', () => {
-    expect(isFreeLaneBusy(`${FREE_LANE_BUSY_PREFIX}: dpf serves 2 free frame(s) at a time`)).toBe(true);
+    expect(isFreeLaneBusy(`${FREE_LANE_BUSY_PREFIX}: onion serves 2 free frame(s) at a time`)).toBe(true);
     expect(isFreeLaneBusy('insufficient gas: this frame needs 25')).toBe(false);
   });
 });

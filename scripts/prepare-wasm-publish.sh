@@ -39,7 +39,7 @@ HOMEPAGE_URL="https://github.com/Bitcoin-PIR/Bitcoin-PIR"
 BUGS_URL="https://github.com/Bitcoin-PIR/Bitcoin-PIR/issues"
 AUTHOR="Bitcoin PIR contributors"
 KEYWORDS_JSON='["pir","privacy","bitcoin","wasm","webassembly","cryptography"]'
-DESCRIPTION="WASM bindings for the PIR SDK: async DPF client, sync planning, delta merging, per-bucket Merkle verification, and lock-free metrics counters."
+DESCRIPTION="WASM bindings for the PIR SDK: sync planning, delta merging, OnionPIR/ORAM verification, and lock-free metrics counters."
 
 # --- Preflight ---------------------------------------------------------
 

@@ -148,7 +148,7 @@ impl OnionDerived {
             if listed != expected {
                 return Err(format!(
                     "{DERIVED_FILENAME} [{section}] lists {listed:?}, expected {expected:?}: \
-                     not the tables of a DB V3 database"
+                     not the tables of a DB V4 database"
                 ));
             }
             for (name, hash) in files {

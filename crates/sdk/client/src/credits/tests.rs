@@ -36,7 +36,7 @@ async fn api_key_presentation_sends_the_key_and_reads_the_answer() {
     assert!(unused.sent.is_empty());
 }
 
-const INFO: &str = r#"{"index_bins_per_table":1,"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":1380,"dpf_chunk_round":4550,"dpf_index_sibling_pass":[456,57,7],"dpf_chunk_sibling_pass":[914,114,14],"tree_tops":5,"onion_register_keys":200,"onion_index_query":197506,"onion_chunk_query":403260},"1":{"oram_lookup":512}}}}"#;
+const INFO: &str = r#"{"index_bins_per_table":1,"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"onion_register_keys":200,"onion_index_query":197506,"onion_chunk_query":403260,"onion_tree_tops":5},"1":{"oram_lookup":512}}}}"#;
 
 #[test]
 fn frame_body_and_response_codecs() {
@@ -82,28 +82,10 @@ fn gas_card_prices_frames_like_the_server() {
     let card = ServerGasCard::from_info_json(INFO).unwrap().unwrap();
     assert_eq!(card.unit, "cpu_ms_pir1");
     assert_eq!(card.params, GasParams::PRODUCTION_2026_09);
-    assert_eq!(card.frame_gas(0, MeteredOp::DpfIndexRound), Some(1_400));
-    assert_eq!(
-        card.frame_gas(
-            0,
-            MeteredOp::DpfSiblingPass {
-                table: TableKind::Chunk,
-                level: 2
-            }
-        ),
-        Some(34)
-    );
-    assert_eq!(
-        card.frame_gas(
-            0,
-            MeteredOp::DpfSiblingPass {
-                table: TableKind::Chunk,
-                level: 3
-            }
-        ),
-        None
-    );
+    assert_eq!(card.frame_gas(0, MeteredOp::OnionRegisterKeys), Some(220));
+    assert_eq!(card.frame_gas(0, MeteredOp::OnionIndexQuery), Some(197_526));
     assert_eq!(card.frame_gas(0, MeteredOp::OnionChunkQuery), Some(403_280));
+    assert_eq!(card.frame_gas(0, MeteredOp::OnionTreeTops), Some(25));
     assert_eq!(card.frame_gas(0, MeteredOp::OramLookup), None);
     assert_eq!(card.frame_gas(1, MeteredOp::OramLookup), Some(532));
     assert_eq!(card.frame_gas(2, MeteredOp::OramLookup), None);
@@ -117,21 +99,18 @@ fn gas_card_prices_frames_like_the_server() {
 fn meter_tops_up_exactly_what_the_next_frame_needs() {
     let card = ServerGasCard::from_info_json(INFO).unwrap().unwrap();
     let mut meter = ConnectionCreditMeter::new(card);
-    let index = meter.frame_gas(0, MeteredOp::DpfIndexRound).unwrap();
-    // 1,400 gas of work plus 8 KiB of egress: one credit.
-    assert_eq!(meter.credits_to_present(index, 8_192), 1);
+    let oram = meter.frame_gas(1, MeteredOp::OramLookup).unwrap();
+    assert_eq!(meter.credits_to_present(oram, 8_192), 1);
     meter.record_receipt(CreditReceipt {
         gas_added: 72_000,
         gas_balance: 72_000,
     });
-    assert_eq!(meter.credits_to_present(index, 8_192), 0);
-    meter.record_frame(index);
+    assert_eq!(meter.credits_to_present(oram, 8_192), 0);
+    meter.record_frame(oram);
     meter.record_response(8_192);
-    assert_eq!(meter.balance(), 72_000 - 1_400 - 8);
-    // An OnionPIR CHUNK query needs six more credits from that balance.
+    assert_eq!(meter.balance(), 72_000 - 532 - 8);
     let chunk = meter.frame_gas(0, MeteredOp::OnionChunkQuery).unwrap();
     assert_eq!(meter.credits_to_present(chunk, 1_000_000), 5);
-    // The server's own numbers win on a refusal.
     assert_eq!(
             meter.record_refusal("insufficient gas: this frame needs 403280 and the connection has 100; present credits with REQ_CREDIT_PRESENT"),
             Some(403_280)

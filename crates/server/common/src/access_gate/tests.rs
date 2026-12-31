@@ -9,8 +9,8 @@ fn gate(policy: AccessPolicy, can_pay: bool) -> AccessGateV1 {
     AccessGateV1::new(policy, can_pay, 1, Duration::from_millis(50)).unwrap()
 }
 
-fn dpf() -> Option<(MeteredOp, u8)> {
-    Some((MeteredOp::DpfIndexRound, 0))
+fn onion() -> Option<(MeteredOp, u8)> {
+    Some((MeteredOp::OnionIndexQuery, 0))
 }
 
 fn policy(entries: &[(Backend, Access)], default: Access) -> AccessPolicy {
@@ -26,7 +26,7 @@ async fn free_and_unmetered_frames_are_never_charged() {
     let g = gate(AccessPolicy::uniform(Access::Free), false);
     let mut balance = GasBalanceV1::new();
     assert!(matches!(
-        g.admit(dpf(), Some(1_400), &mut balance).await,
+        g.admit(onion(), Some(1_400), &mut balance).await,
         Admission::Free
     ));
     assert!(matches!(
@@ -36,7 +36,7 @@ async fn free_and_unmetered_frames_are_never_charged() {
     // A backend this database does not serve prices at None: let it through.
     let g = gate(AccessPolicy::uniform(Access::Paid), true);
     assert!(matches!(
-        g.admit(dpf(), None, &mut balance).await,
+        g.admit(onion(), None, &mut balance).await,
         Admission::Free
     ));
     assert_eq!(balance.gas(), 0);
@@ -46,13 +46,13 @@ async fn free_and_unmetered_frames_are_never_charged() {
 async fn api_key_connections_are_unmetered_on_paid_and_best_effort_backends() {
     for p in [
         AccessPolicy::uniform(Access::Paid),
-        policy(&[(Backend::Dpf, BE1)], Access::Paid),
+        policy(&[(Backend::Onion, BE1)], Access::Paid),
     ] {
         let g = gate(p, true);
         let mut balance = GasBalanceV1::new();
         balance.accept_api_key("owner");
         assert!(matches!(
-            g.admit(dpf(), Some(1_400), &mut balance).await,
+            g.admit(onion(), Some(1_400), &mut balance).await,
             Admission::Free
         ));
         assert_eq!(balance.gas(), 0);
@@ -63,7 +63,7 @@ async fn api_key_connections_are_unmetered_on_paid_and_best_effort_backends() {
 async fn paid_frames_are_charged_or_refused_with_the_gas_numbers() {
     let g = gate(AccessPolicy::uniform(Access::Paid), true);
     let mut balance = GasBalanceV1::new();
-    match g.admit(dpf(), Some(1_400), &mut balance).await {
+    match g.admit(onion(), Some(1_400), &mut balance).await {
         Admission::Refused(message) => assert!(
             message.starts_with("insufficient gas: this frame needs 1400"),
             "{message}"
@@ -72,7 +72,7 @@ async fn paid_frames_are_charged_or_refused_with_the_gas_numbers() {
     }
     balance.top_up(2_000);
     assert!(matches!(
-        g.admit(dpf(), Some(1_400), &mut balance).await,
+        g.admit(onion(), Some(1_400), &mut balance).await,
         Admission::Charged
     ));
     assert_eq!(balance.gas(), 600);
@@ -80,18 +80,18 @@ async fn paid_frames_are_charged_or_refused_with_the_gas_numbers() {
 
 #[tokio::test]
 async fn best_effort_charges_a_covered_frame_and_lanes_an_uncovered_one() {
-    let g = gate(policy(&[(Backend::Dpf, BE1)], Access::Paid), true);
+    let g = gate(policy(&[(Backend::Onion, BE1)], Access::Paid), true);
     let mut paying = GasBalanceV1::new();
     paying.top_up(10_000);
     assert!(matches!(
-        g.admit(dpf(), Some(1_400), &mut paying).await,
+        g.admit(onion(), Some(1_400), &mut paying).await,
         Admission::Charged
     ));
     assert_eq!(paying.gas(), 8_600);
 
     let mut broke = GasBalanceV1::new();
     broke.top_up(100);
-    let ticket = match g.admit(dpf(), Some(1_400), &mut broke).await {
+    let ticket = match g.admit(onion(), Some(1_400), &mut broke).await {
         Admission::FreeLane(ticket) => ticket,
         _ => panic!("expected the free lane"),
     };
@@ -100,7 +100,7 @@ async fn best_effort_charges_a_covered_frame_and_lanes_an_uncovered_one() {
     // The only slot is taken: the next free frame waits, then is refused
     // as busy — while a paying connection still goes straight through.
     let mut other = GasBalanceV1::new();
-    match g.admit(dpf(), Some(1_400), &mut other).await {
+    match g.admit(onion(), Some(1_400), &mut other).await {
         Admission::Refused(message) => {
             assert!(pir_credit::is_free_lane_busy(&message), "{message}");
             assert!(
@@ -115,14 +115,14 @@ async fn best_effort_charges_a_covered_frame_and_lanes_an_uncovered_one() {
         _ => panic!("expected busy"),
     }
     assert!(matches!(
-        g.admit(dpf(), Some(1_400), &mut paying).await,
+        g.admit(onion(), Some(1_400), &mut paying).await,
         Admission::Charged
     ));
 
     // Releasing the slot lets the next free frame in.
     ticket.finish(500);
     assert!(matches!(
-        g.admit(dpf(), Some(1_400), &mut other).await,
+        g.admit(onion(), Some(1_400), &mut other).await,
         Admission::FreeLane(_)
     ));
 }
@@ -168,14 +168,14 @@ async fn an_hourly_budget_stops_the_lane_once_spent() {
         free_concurrency: 4,
         free_gas_per_hour: Some(3_000),
     };
-    let g = gate(policy(&[(Backend::Dpf, be)], Access::Paid), true);
+    let g = gate(policy(&[(Backend::Onion, be)], Access::Paid), true);
     let mut b = GasBalanceV1::new();
-    let t1 = match g.admit(dpf(), Some(1_400), &mut b).await {
+    let t1 = match g.admit(onion(), Some(1_400), &mut b).await {
         Admission::FreeLane(t) => t,
         _ => panic!(),
     };
     t1.finish(1_000); // egress spends from the budget too
-    match g.admit(dpf(), Some(1_400), &mut b).await {
+    match g.admit(onion(), Some(1_400), &mut b).await {
         Admission::Refused(message) => {
             assert!(
                 message.contains("has used its free budget of 3000 gas per hour"),
@@ -187,18 +187,21 @@ async fn an_hourly_budget_stops_the_lane_once_spent() {
 }
 
 #[tokio::test]
-async fn tree_tops_follow_dpf_access() {
-    let g = gate(policy(&[(Backend::Dpf, Access::Free)], Access::Paid), true);
+async fn onion_tree_tops_follow_onion_access() {
+    let g = gate(
+        policy(&[(Backend::Onion, Access::Free)], Access::Paid),
+        true,
+    );
     let mut b = GasBalanceV1::new();
     assert!(matches!(
-        g.admit(Some((MeteredOp::TreeTops, 0)), Some(25), &mut b)
+        g.admit(Some((MeteredOp::OnionTreeTops, 0)), Some(25), &mut b)
             .await,
         Admission::Free
     ));
     let g_paid = gate(AccessPolicy::uniform(Access::Paid), true);
     assert!(matches!(
         g_paid
-            .admit(Some((MeteredOp::TreeTops, 0)), Some(25), &mut b)
+            .admit(Some((MeteredOp::OnionTreeTops, 0)), Some(25), &mut b)
             .await,
         Admission::Refused(_)
     ));
@@ -221,22 +224,22 @@ fn paid_access_needs_an_issuer_and_busy_advice_follows_it() {
     assert!(g.busy_message(lane, "x").ends_with("; retry later"));
     assert_eq!(
         g.startup_lines()[0],
-        "Access: dpf=best-effort:1 onion=best-effort:1 oram=best-effort:1"
+        "Access: onion=best-effort:1 oram=best-effort:1"
     );
 }
 
 #[tokio::test]
 async fn hourly_lines_report_and_reset_each_lane() {
-    let g = gate(policy(&[(Backend::Dpf, BE1)], Access::Paid), true);
+    let g = gate(policy(&[(Backend::Onion, BE1)], Access::Paid), true);
     let mut b = GasBalanceV1::new();
-    if let Admission::FreeLane(t) = g.admit(dpf(), Some(1_400), &mut b).await {
+    if let Admission::FreeLane(t) = g.admit(onion(), Some(1_400), &mut b).await {
         t.finish(600);
     }
     let now = Instant::now() + Duration::from_secs(3_600);
     let lines = g.due_lines(now, Duration::from_secs(3_600)).unwrap();
     assert_eq!(
         lines,
-        vec!["[access dpf] last 3600s: free_served=1 free_gas=2000 busy=0".to_owned()]
+        vec!["[access onion] last 3600s: free_served=1 free_gas=2000 busy=0".to_owned()]
     );
     assert!(g.due_lines(now, Duration::from_secs(3_600)).is_none());
 }

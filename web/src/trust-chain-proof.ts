@@ -14,24 +14,17 @@ import { verifyDatabaseProofAgainstPin } from './db-proof.js';
 import { bytesToHex, sha256 } from './hash.js';
 import { fetchProofArtifactBytesV1 } from './proof-artifact-fetch.js';
 
-/** The trust-chain manifest of the production database: the DB V3 snapshot
- * of mainnet 976,083, db 0. */
-export const DEFAULT_TRUST_CHAIN_MANIFEST_PATH = '/proofs/trust-chain/snapshot_976083_v3_db0.json';
+/** The trust-chain manifest of a snapshot database (none pinned yet for DB V4). */
+export const DEFAULT_TRUST_CHAIN_MANIFEST_PATH = '';
 
 /** The published trust-chain manifest for a verified database proof, if
- * there is one. */
+ * there is one. None is published yet for DB V4. */
 export function trustChainManifestPathForDatabase(
-  proof: Pick<
+  _proof: Pick<
     VerifiedDatabaseProof,
     'dbId' | 'buildKind' | 'fromHeight' | 'height' | 'onionEntrySize' | 'proofVersion'
   >,
 ): string | undefined {
-  if (
-    proof.dbId === 0 && proof.buildKind === 'snapshot' && proof.fromHeight === 0 && proof.height === 976083 &&
-    proof.proofVersion === 3
-  ) {
-    return DEFAULT_TRUST_CHAIN_MANIFEST_PATH;
-  }
   return undefined;
 }
 
@@ -56,7 +49,6 @@ export interface TrustChainManifest {
     height: number;
     blockHashHex: string;
     muhashHex: string;
-    bucketSuperRootHex: string;
     onionSuperRootHex: string;
   };
   databaseProof: {
@@ -247,7 +239,6 @@ export function trustChainPinFromManifest(manifest: TrustChainManifest): Databas
     fromBlockHashHex: manifest.anchor.fromBlockHashHex,
     blockHashHex: manifest.anchor.blockHashHex,
     muhashHex: manifest.anchor.muhashHex,
-    bucketSuperRootHex: manifest.anchor.bucketSuperRootHex,
     onionSuperRootHex: manifest.anchor.onionSuperRootHex,
     paramsHashHex: manifest.databaseProof.paramsHashHex,
     networkMagicHex: manifest.databaseProof.networkMagicHex,
@@ -341,7 +332,6 @@ function compareTrustChainBinding(
   compareHexField('fromBlockHashHex');
   compareHexField('blockHashHex');
   compareHexField('muhashHex');
-  compareHexField('bucketSuperRootHex');
   compareHexField('onionSuperRootHex');
   compareHexField('networkMagicHex');
 }

@@ -279,10 +279,6 @@ export function parseInsufficientGas(message: string): { needed: number; balance
 // ─── Gas card and meter ─────────────────────────────────────────────────────
 
 export interface DatabaseGasCard {
-  dpfIndexRound?: number;
-  dpfChunkRound?: number;
-  dpfIndexSiblingPass: number[];
-  dpfChunkSiblingPass: number[];
   treeTops?: number;
   onionRegisterKeys?: number;
   onionIndexQuery?: number;
@@ -297,10 +293,6 @@ export interface ServerGasCard {
 }
 
 export type MeteredOp =
-  | { kind: 'dpf_index_round' }
-  | { kind: 'dpf_chunk_round' }
-  | { kind: 'dpf_sibling_pass'; table: 'index' | 'chunk'; level: number }
-  | { kind: 'tree_tops' }
   | { kind: 'onion_register_keys' }
   | { kind: 'onion_index_query' }
   | { kind: 'onion_chunk_query' }
@@ -309,10 +301,6 @@ export type MeteredOp =
 
 function optionalNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
-}
-
-function numberList(value: unknown): number[] {
-  return Array.isArray(value) ? value.filter((v): v is number => typeof v === 'number' && v >= 0) : [];
 }
 
 /** The `"gas"` section of a server's info JSON, or `null` on older servers. */
@@ -325,10 +313,6 @@ export function serverGasCardFromInfo(info: unknown): ServerGasCard | null {
     for (const [dbId, raw] of Object.entries(gas.databases)) {
       if (!isRecord(raw)) continue;
       databases[dbId] = {
-        dpfIndexRound: optionalNumber(raw.dpf_index_round),
-        dpfChunkRound: optionalNumber(raw.dpf_chunk_round),
-        dpfIndexSiblingPass: numberList(raw.dpf_index_sibling_pass),
-        dpfChunkSiblingPass: numberList(raw.dpf_chunk_sibling_pass),
         treeTops: optionalNumber(raw.tree_tops),
         onionRegisterKeys: optionalNumber(raw.onion_register_keys),
         onionIndexQuery: optionalNumber(raw.onion_index_query),
@@ -344,16 +328,6 @@ export function serverGasCardFromInfo(info: unknown): ServerGasCard | null {
 export function workGas(card: DatabaseGasCard, op: MeteredOp): number | null {
   const pick = (value: number | undefined) => (value === undefined ? null : value);
   switch (op.kind) {
-    case 'dpf_index_round':
-      return pick(card.dpfIndexRound);
-    case 'dpf_chunk_round':
-      return pick(card.dpfChunkRound);
-    case 'dpf_sibling_pass': {
-      const passes = op.table === 'index' ? card.dpfIndexSiblingPass : card.dpfChunkSiblingPass;
-      return op.level < passes.length ? passes[op.level] : null;
-    }
-    case 'tree_tops':
-      return pick(card.treeTops);
     case 'onion_register_keys':
       return pick(card.onionRegisterKeys);
     case 'onion_index_query':
@@ -501,14 +475,8 @@ export function expectedResponseBytes(op: MeteredOp): number {
       return 2 * MB;
     case 'onion_tree_tops':
       return 2 * MB;
-    case 'tree_tops':
-      return 12 * MB;
-    case 'dpf_index_round':
-      return 16 * KB;
     case 'oram_lookup':
       return 64 * KB;
-    default:
-      return 32 * KB;
   }
 }
 
@@ -570,7 +538,7 @@ export async function enableCreditsOnLeg(
 
 // ─── Access policy (docs/CREDITS.md "Access policy") ───────────────────────
 
-export type AccessBackend = 'dpf' | 'onion' | 'oram';
+export type AccessBackend = 'onion' | 'oram';
 
 /** One backend's setting on one server. */
 export type AccessMode =

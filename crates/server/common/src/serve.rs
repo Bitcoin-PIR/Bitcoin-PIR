@@ -22,11 +22,7 @@ pub fn is_query_bearing_variant(variant: u8) -> bool {
     };
     matches!(
         variant,
-        REQ_INDEX_BATCH
-            | REQ_CHUNK_BATCH
-            | REQ_BUCKET_MERKLE_SIB_BATCH
-            | REQ_BUCKET_MERKLE_TREE_TOPS
-            | REQ_ORAM_LOOKUP_V2
+        REQ_ORAM_LOOKUP_V2
             | REQ_REGISTER_KEYS
             | REQ_ONIONPIR_INDEX_QUERY
             | REQ_ONIONPIR_CHUNK_QUERY
@@ -37,8 +33,8 @@ pub fn is_query_bearing_variant(variant: u8) -> bool {
 
 pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, server: Arc<E>) {
     let front = server.front();
-    let index_k = front.main_db().index.params.k;
-    let chunk_k = front.main_db().chunk.params.k;
+    let index_k = front.main_db().index_k;
+    let chunk_k = front.main_db().chunk_k;
     let num_databases = front.state.databases.len();
 
     // ── Accept WebSocket connections ────────────────────────────────────
@@ -56,19 +52,16 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
     println!(
         "  Index: K={}, bins_per_table={}",
         index_k,
-        front.main_db().index.bins_per_table
+        front.main_db().index_bins_per_table
     );
     println!(
         "  Chunk: K={}, bins_per_table={}",
         chunk_k,
-        front.main_db().chunk.bins_per_table
+        front.main_db().chunk_bins_per_table
     );
     println!("  Databases: {}", num_databases);
     for line in server.listening_lines() {
         println!("  {line}");
-    }
-    if front.main_db().has_bucket_merkle() {
-        println!("  Merkle: available (per-bucket)");
     }
     println!();
 

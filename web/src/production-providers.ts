@@ -1,21 +1,19 @@
 /**
- * Production providers the page connects to: pir1 (Hetzner — DPF server0 /
- * OnionPIR), the pir2 slot (since 2026-10-02 a MacBook without
- * a TEE — DPF server1) and the Direct ORAM TEE host (VPSBG,
- * AMD Milan SEV-SNP, ORAM only). The page checks each provider against these
- * pins and shows the result; a provider that requires credits
- * (docs/CREDITS.md) is paid per metered frame from the wallet.
+ * Production providers the page connects to: pir1 (Hetzner — OnionPIR)
+ * and the Direct ORAM TEE host (VPSBG, AMD Milan SEV-SNP, ORAM only). The
+ * page checks each provider against these pins and shows the result; a
+ * provider that requires credits (docs/CREDITS.md) is paid per metered
+ * frame from the wallet.
  *
  * Server binary/SEV and database proof pins live in `attest-pin.ts` and are
- * re-exported here only by reference; the two per-provider operator
- * identity keys below are the same values the retired
+ * re-exported here only by reference; the per-provider operator identity
+ * keys below are the same values the retired
  * `functional-beta-trusted-bootstrap.json` pinned.
  */
 
 import {
     AMD_MILAN_ARK_FINGERPRINT,
     PIR1_PIN,
-    PIR2_MACBOOK_PIN,
     PIR2_TIER3_PIN,
     type ServerAttestPin,
 } from './attest-pin.js';
@@ -41,7 +39,7 @@ export interface ProductionProviderPin {
     expectedArkFingerprint: Uint8Array | null;
 }
 
-/** pir1 (Hetzner): DPF server0, OnionPIR. No SEV. */
+/** pir1 (Hetzner): OnionPIR. No SEV. */
 export const PIR1_PROVIDER: ProductionProviderPin = {
     endpoint: 'wss://weikeng1.bitcoinpir.org',
     serverId: 'pir1-payment-beta',
@@ -53,22 +51,8 @@ export const PIR1_PROVIDER: ProductionProviderPin = {
 };
 
 /**
- * pir2 slot (MacBook, no TEE, since 2026-10-02): DPF server1.
- * Same operator key as the retired VPSBG pir2, new server identity.
- */
-export const PIR2_PROVIDER: ProductionProviderPin = {
-    endpoint: 'wss://bitcoin-pir-weikeng-laptop.chenweikeng.com',
-    serverId: 'pir2-macbook-v1',
-    serverPin: PIR2_MACBOOK_PIN,
-    operatorPubkey: hexToBytes(
-        '30e02d80704f77099ae342a428ab22e1176baf61b4a0593b1783289e5cb5b63c',
-    ),
-    expectedArkFingerprint: null,
-};
-
-/**
  * Direct ORAM provider: the VPSBG TEE host weikeng2 (server 26939, AMD Milan,
- * Direct ORAM only). Same operator key as the pir2 slot. Since image 375 the
+ * Direct ORAM only). Since image 375 the
  * host announces no server identity (the check reports `unconfigured`): its
  * trust is the SEV-SNP attestation; `serverId` is the one its directory
  * assertion carries. Set back to `null` to pause Direct ORAM.

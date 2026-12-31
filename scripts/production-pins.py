@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Print the production endpoints and pins from web/src as key=value lines.
 
-pir2_url, pir2_binary, pir2_transition, and for the Direct ORAM host
-oram_url, oram_measurement, oram_binary, oram_ark and the platform floor its
-ARK gets in the browser (applySevSnpPlatformFloor): oram_min_tcb (B,T,S,M),
-oram_alias_check, oram_mit_vector_bits; an ARK without a floor prints
-0,0,0,0 / false / 0. A missing value prints as "-" (all oram_* are "-"
-while ORAM_PROVIDER is null).
+For the Direct ORAM host: oram_url, oram_measurement, oram_binary, oram_ark
+and the platform floor its ARK gets in the browser (applySevSnpPlatformFloor):
+oram_min_tcb (B,T,S,M), oram_alias_check, oram_mit_vector_bits; an ARK without
+a floor prints 0,0,0,0 / false / 0. A missing value prints as "-" (all oram_*
+are "-" while ORAM_PROVIDER is null).
 """
 import re
 from pathlib import Path
@@ -31,13 +30,7 @@ def ident(block, name):
     return m.group(1) if m else ""
 
 
-pir2 = const(providers, "PIR2_PROVIDER")
-pir2_pin = const(pins, "PIR2_MACBOOK_PIN")
-values = {
-    "pir2_url": field(pir2, "endpoint"),
-    "pir2_binary": field(pir2_pin, "binarySha256Hex"),
-    "pir2_transition": field(pir2_pin, "transitionBinarySha256Hex"),
-}
+values = {}
 
 oram = const(providers, "ORAM_PROVIDER")
 oram_pin = const(pins, ident(oram, "serverPin")) if oram else ""

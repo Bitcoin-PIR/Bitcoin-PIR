@@ -87,18 +87,19 @@ PIPELINE
     rm -rf "$root"
 }
 
-run_case native-full-build-v3-snapshot 3 0 3
+run_case native-full-build-v4-snapshot 4 0 4
 # The evidence is not of the schema the mode builds: nothing is published.
-run_case native-full-build-v3-snapshot 2 1 3 'did not emit predecessor-free full-build-v3 evidence'
+run_case native-full-build-v4-snapshot 3 1 4 'did not emit predecessor-free full-build-v4 evidence'
+run_case native-full-build-v4-snapshot 2 1 4 'did not emit predecessor-free full-build-v4 evidence'
 # Modes the runner does not have stop before the pipeline, whatever the
 # builder would report.
-only_mode='MODE must be native-full-build-v3-snapshot, got: '
+only_mode='MODE must be native-full-build-v4-snapshot, got: '
 run_case native-full-build-v2-snapshot 2 1 - "${only_mode}native-full-build-v2-snapshot"
 run_case native-full-build-v2-delta 2 1 - "${only_mode}native-full-build-v2-delta"
 run_case reattest-existing-v2 2 1 - "${only_mode}reattest-existing-v2"
+run_case native-full-build-v3-snapshot 3 1 - "${only_mode}native-full-build-v3-snapshot"
 run_case native-full-build-v3-delta 3 1 - "${only_mode}native-full-build-v3-delta"
-run_case native-full-build-v4-snapshot 3 1 - "${only_mode}native-full-build-v4-snapshot"
-run_case '' 3 1 - "${only_mode}(unset)"
+run_case '' 4 1 - "${only_mode}(unset)"
 
 [[ "$failures" == 0 ]] || { echo "$failures case(s) failed" >&2; exit 1; }
 echo "tier3 builder runner modes: all cases passed"

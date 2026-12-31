@@ -97,7 +97,7 @@ fn db_v3_bins_carry_paths_to_the_published_tree_tops() {
     }
     utxo(&mut utxos, 14_601, 0, 500);
     std::fs::write(dir.join("utxo_set.bin"), &utxos).unwrap();
-    std::fs::write(dir.join("utxo_set.bin.schema"), b"3\n").unwrap();
+    std::fs::write(dir.join("utxo_set.bin.schema"), b"4\n").unwrap();
     let anchor = pir_core::seeds::ChainAnchor {
         block_hash: [0x3c; 32],
         block_height: 976_083,

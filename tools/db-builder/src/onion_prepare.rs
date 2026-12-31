@@ -260,7 +260,7 @@ struct IndexMeta {
     anchor: Vec<u8>,
 }
 
-use pir_core::cuckoo::{ANCHOR_MAGIC_V3_DELTA_XOR, ANCHOR_MAGIC_V3_SNAPSHOT_XOR};
+use pir_core::cuckoo::{ANCHOR_MAGIC_V4_DELTA_XOR, ANCHOR_MAGIC_V4_SNAPSHOT_XOR};
 const CHAIN_ANCHOR_BYTES: usize = 36;
 const DELTA_ANCHOR_BYTES: usize = 72;
 
@@ -272,11 +272,11 @@ fn read_index_meta(path: &Path) -> Result<IndexMeta, String> {
     let magic = u64_at(&data, 0);
     let magic_xor = magic ^ INDEX_META_MAGIC;
     let expected_anchor_len = match magic_xor {
-        ANCHOR_MAGIC_V3_SNAPSHOT_XOR => CHAIN_ANCHOR_BYTES,
-        ANCHOR_MAGIC_V3_DELTA_XOR => DELTA_ANCHOR_BYTES,
+        ANCHOR_MAGIC_V4_SNAPSHOT_XOR => CHAIN_ANCHOR_BYTES,
+        ANCHOR_MAGIC_V4_DELTA_XOR => DELTA_ANCHOR_BYTES,
         _ => {
             return Err(format!(
-                "{} is not a DB V3 Onion INDEX header (magic 0x{magic:016x})",
+                "{} is not a DB V4 Onion INDEX header (magic 0x{magic:016x})",
                 path.display()
             ))
         }

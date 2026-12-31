@@ -1,12 +1,11 @@
 /**
  * WASM-backed adapter for the single-server TEE ORAM backend.
  *
- * This is intentionally not a DPF wrapper. ORAM queries send
- * plaintext script hashes only inside the attested encrypted channel, and the
- * server performs direct INDEX+CHUNK lookup over ORAM images built from
- * `utxo_chunks_index_nodust.bin` and `utxo_chunks_nodust.bin`. There are no
- * PBC groups, no per-bucket Merkle inspector bins, and no browser-side PBC
- * proof verifier on this path.
+ * ORAM queries send plaintext script hashes only inside the attested
+ * encrypted channel, and the server performs direct INDEX+CHUNK lookup over
+ * ORAM images built from `utxo_chunks_index_nodust.bin` and
+ * `utxo_chunks_nodust.bin`. There are no PBC groups, no per-bucket Merkle
+ * inspector bins, and no browser-side PBC proof verifier on this path.
  */
 
 import type { ServerAttestPin } from './attest-pin.js';
@@ -15,7 +14,7 @@ import { SCRIPT_KEY_LENGTH } from './constants.js';
 import { hexToBytes } from './hash.js';
 import { attestedRootBindsManifest } from './oram-source-proof.js';
 import {
-  requireDbV3Entry,
+  requireDbV4Entry,
   databaseCatalogFromWasmJson,
   type DatabaseCatalog,
   type DatabaseCatalogEntry,
@@ -204,7 +203,7 @@ export class OramPirClientAdapter {
       : null;
     const perRequest = plan?.maxScriptHashesPerRequest
       ?? resolveMaxScriptHashesPerRequest(this.config.maxScriptHashesPerRequest);
-    requireDbV3Entry(this.catalog, dbId);
+    requireDbV4Entry(this.catalog, dbId);
     const batches = splitOramScriptHashBatches(scriptHashes, perRequest);
     const results: (QueryResult | null)[] = [];
     for (const [i, batch] of batches.entries()) {

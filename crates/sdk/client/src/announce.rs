@@ -75,7 +75,7 @@ impl AnnounceVerification {
     /// [`announce_with_pinned_operator`] (which is just `announce()` +
     /// this), exposed so callers that already hold an
     /// `AnnounceVerification` — e.g. the WASM client after
-    /// `WasmDpfClient.announce()` — can run the same check without a
+    /// `WasmOramClient.announce()` — can run the same check without a
     /// second round-trip. Fails unless ALL hold:
     /// - `cert.operator_pubkey == pinned_operator_pubkey`,
     /// - the cert's operator signature verifies (`cert.verify()`) —

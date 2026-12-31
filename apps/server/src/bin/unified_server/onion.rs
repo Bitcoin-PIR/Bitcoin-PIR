@@ -3,7 +3,10 @@ use crate::unsafe_debug_log;
 use memmap2::Mmap;
 use onionpir::{self, KeyStore, Server as PirServer};
 use rayon::prelude::*;
-use runtime::table::{MappedDatabase, MappedSubTable};
+use runtime::table::{
+    MappedDatabase, ONION_CHUNK_CUCKOO_FILE, ONION_CHUNK_HEADER_BYTES, ONION_CHUNK_MAGIC,
+    ONION_INDEX_META_FILE, ONION_INDEX_META_MAGIC,
+};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
@@ -58,7 +61,6 @@ pub(crate) fn validate_onion_batch_query_count(
 // Derived: shared CHUNK store, `[level][entry]` u64 over E + 1 entries. Entry
 // E is all zero; empty bins and shape padding point to it.
 pub(crate) const ONION_NTT_FILE: &str = pir_runtime_core::onion_derived::SHARED_NTT_FILENAME;
-pub(crate) const ONION_CHUNK_CUCKOO_FILE: &str = "onion_chunk_cuckoo.bin";
 // Derived: consolidated INDEX tables. Layout:
 //   [master header 32B: magic u64 | K u64 | per_group_bytes u64 | reserved u64]
 //   [group_0: per_group_bytes] [group_1: per_group_bytes] ... [group_{K-1}]
@@ -66,56 +68,35 @@ pub(crate) const ONION_CHUNK_CUCKOO_FILE: &str = "onion_chunk_cuckoo.bin";
 // (standard preproc header + NTT-form data) and is passed into
 // PirServer::load_db_from_bytes — zero-copy via one outer mmap.
 pub(crate) const ONION_INDEX_ALL_FILE: &str = pir_runtime_core::onion_derived::INDEX_ALL_FILENAME;
-pub(crate) const ONION_INDEX_META_FILE: &str = "onion_index_meta.bin";
 
-pub(crate) const ONION_CHUNK_MAGIC: u64 = 0xBA7C_0010_0000_0001;
-pub(crate) const ONION_INDEX_META_MAGIC: u64 = 0xBA7C_0010_0000_0002;
 pub(crate) const ONION_INDEX_ALL_MAGIC: u64 = 0xBA7C_0010_0000_0003;
 pub(crate) const ONION_INDEX_ALL_HEADER_BYTES: usize = 32;
 
-/// XOR markers of a DB V3 header, the same as in the cuckoo file headers:
-/// a snapshot file carries a 36-byte chain anchor, a delta file a 72-byte one.
-pub(crate) const ONION_MAGIC_V3_SNAPSHOT_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_V3_SNAPSHOT_XOR;
-pub(crate) const ONION_MAGIC_V3_DELTA_XOR: u64 = pir_core::cuckoo::ANCHOR_MAGIC_V3_DELTA_XOR;
-
 /// Bytes of the chain anchor an onion file with this magic carries, for the
-/// file's base magic `base`. A magic that is not a DB V3 one is an error
-/// naming the database: tables of another schema are not served.
+/// file's base magic `base`. Rejects any magic that is not DB V4.
 pub(crate) fn onion_anchor_len(
     magic: u64,
     base: u64,
     db_label: &str,
     file_label: &str,
 ) -> Result<usize, String> {
-    if magic == base ^ ONION_MAGIC_V3_SNAPSHOT_XOR {
-        Ok(pir_core::seeds::CHAIN_ANCHOR_BYTES)
-    } else if magic == base ^ ONION_MAGIC_V3_DELTA_XOR {
-        Ok(pir_core::seeds::DELTA_ANCHOR_BYTES)
-    } else {
-        Err(format!(
-            "[OnionPIR:{}] Bad {} magic: not a DB V3 table; got 0x{:016x} (base 0x{:016x})",
-            db_label, file_label, magic, base
-        ))
-    }
+    pir_runtime_core::table::onion_anchor_len(magic, base, db_label, file_label).map(|(_, len)| len)
 }
 
-/// Refuse to serve OnionPIR tables that do not belong to the database's DPF
-/// tables. Clients place Onion queries with the catalog seeds, which come
-/// from the DPF headers: tables with other seeds would be probed at the
-/// wrong bins.
+/// Refuse to serve OnionPIR tables whose seeds differ from the loaded DB V4
+/// database metadata.
 pub(crate) fn check_onion_matches_db(
     db_label: &str,
-    index: &MappedSubTable,
-    chunk: &MappedSubTable,
+    db: &MappedDatabase,
     ch: &OnionChunkHeader,
     im: &OnionIndexMeta,
 ) -> Result<(), String> {
-    if im.master_seed != index.master_seed || im.tag_seed != index.tag_seed {
+    if im.master_seed != db.index_master_seed || im.tag_seed != db.tag_seed {
         return Err(format!(
             "[OnionPIR:{db_label}] Onion INDEX seeds differ from the database's INDEX seeds"
         ));
     }
-    if ch.master_seed != chunk.master_seed {
+    if ch.master_seed != db.chunk_master_seed {
         return Err(format!(
             "[OnionPIR:{db_label}] Onion CHUNK seed differs from the database's CHUNK seed"
         ));
@@ -131,16 +112,9 @@ pub(crate) struct OnionChunkHeader {
     /// magic(8) k_chunk(4) cuckoo_hashes(4) bins(4) master_seed(8) ...
     pub(crate) master_seed: u64,
     /// Byte offset where the per-group bin→entry-id tables begin. The
-    /// chain anchor is written BETWEEN the 36-byte header and the tables
-    /// (same convention as the DPF cuckoo files), so the tables shift by
-    /// the anchor length. The table reader MUST use this — a hardcoded 36
-    /// reads the anchor bytes as entry-ids, which then index out-of-bounds
-    /// into the NTT store and segfault the query.
+    /// chain anchor is written between the 36-byte header and the tables.
     pub(crate) data_offset: usize,
 }
-
-/// Onion chunk-cuckoo header size, before the chain anchor.
-pub(crate) const ONION_CHUNK_HEADER_BYTES: usize = 36;
 
 pub(crate) fn read_onion_chunk_header(
     data: &[u8],
@@ -355,16 +329,16 @@ pub(crate) fn setup_onionpir_workers(
             let meta_data = read(&index_meta_path)?;
             let im = read_onion_index_meta(&meta_data, db_label)?;
             let db = &databases[*db_id as usize];
-            check_onion_matches_db(db_label, &db.index, &db.chunk, &ch, &im)?;
+            check_onion_matches_db(db_label, db, &ch, &im)?;
             // A bin carries its Merkle siblings in its last 256 bytes; the
             // slots fill the rest.
             let payload = pir_core::onion_merkle_v3::payload_bytes(
                 onionpir::params_info(0).entry_size as usize,
             )
-            .expect("OnionPIR entry too small for the DB V3 Merkle path");
+            .expect("OnionPIR entry too small for the DB V4 Merkle path");
             if im.slots_per_bin != payload / im.slot_size {
                 return Err(format!(
-                    "[OnionPIR:{db_label}] INDEX slots do not fill the DB V3 bin payload: \
+                    "[OnionPIR:{db_label}] INDEX slots do not fill the DB V4 bin payload: \
                      {} slots per bin, expected {}",
                     im.slots_per_bin,
                     payload / im.slot_size

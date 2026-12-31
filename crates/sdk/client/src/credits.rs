@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use pir_credit::gas::{MeteredOp, TableKind};
+use pir_credit::gas::MeteredOp;
 use pir_credit::GasParams;
 use pir_sdk::{PirError, PirResult};
 use serde::Deserialize;
@@ -160,14 +160,10 @@ pub fn parse_insufficient_gas(message: &str) -> Option<(u64, i64)> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct DatabaseGasCard {
-    pub dpf_index_round: Option<u64>,
-    pub dpf_chunk_round: Option<u64>,
-    pub dpf_index_sibling_pass: Vec<u64>,
-    pub dpf_chunk_sibling_pass: Vec<u64>,
-    pub tree_tops: Option<u64>,
     pub onion_register_keys: Option<u64>,
     pub onion_index_query: Option<u64>,
     pub onion_chunk_query: Option<u64>,
+    pub onion_tree_tops: Option<u64>,
     pub oram_lookup: Option<u64>,
 }
 
@@ -176,17 +172,10 @@ impl DatabaseGasCard {
     /// serve that backend for it.
     pub fn work_gas(&self, op: MeteredOp) -> Option<u64> {
         match op {
-            MeteredOp::DpfIndexRound => self.dpf_index_round,
-            MeteredOp::DpfChunkRound => self.dpf_chunk_round,
-            MeteredOp::DpfSiblingPass { table, level } => match table {
-                TableKind::Index => self.dpf_index_sibling_pass.get(usize::from(level)).copied(),
-                TableKind::Chunk => self.dpf_chunk_sibling_pass.get(usize::from(level)).copied(),
-            },
-            MeteredOp::TreeTops => self.tree_tops,
             MeteredOp::OnionRegisterKeys => self.onion_register_keys,
             MeteredOp::OnionIndexQuery => self.onion_index_query,
             MeteredOp::OnionChunkQuery => self.onion_chunk_query,
-            MeteredOp::OnionTreeTops => self.tree_tops.or(Some(5)),
+            MeteredOp::OnionTreeTops => self.onion_tree_tops.or(Some(5)),
             MeteredOp::OramLookup => self.oram_lookup,
         }
     }

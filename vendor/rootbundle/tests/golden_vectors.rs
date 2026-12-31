@@ -1,6 +1,6 @@
 use ed25519_dalek::SigningKey;
 use rootbundle::{
-    sign_root_bundle, BuildKind, BuildParamsV2, BuildParamsV3, ChainAnchor, NamedRoot,
+    sign_root_bundle, BuildKind, BuildParamsV2, BuildParamsV4, ChainAnchor, NamedRoot,
     RootBundlePayload, SignedRootBundle,
 };
 
@@ -72,39 +72,33 @@ fn v1_payload_and_signed_bundle_are_byte_stable() {
 }
 
 /// Shared with `pir-db-attest` and `web/src/__tests__/oram-source-proof.test.ts`.
-/// The DPF and Onion bin counts differ so the two pairs cannot be swapped
-/// unnoticed.
 #[test]
-fn v3_build_params_are_byte_stable_and_bind_the_onion_bins() {
-    let params = BuildParamsV3::current(565_684, 1_064_454, 3_328, 964_962, 10_452, 38_572);
+fn v4_build_params_are_byte_stable_and_bind_the_onion_bins() {
+    let params = BuildParamsV4::current(3_328, 964_962, 10_452, 38_572);
     assert_eq!(
         hex::encode(params.encode()),
-        "0300500020002000250028000100080027004b000300b4a10800040002000d0014040000c000c07cba2800\
-         0150000300063e1000030002002c0015020000c000c07cba200000000d000027000f00cc0050000800\
-         20000800020062b90e00d4280000ac960000"
+        "040050002000200025002800010008002700000d00004b0050000f00cc0020000800020062b90e00d4280000ac960000"
     );
     assert_eq!(
         hex::encode(params.params_hash()),
-        "487b37b74690ab4310b1fafc5331fadd45097f18ef35dbac5d4130890b34eab0"
+        "83f0dd1118c039905b3155c83b0e9921cd035623827d20fe43850948774c9a64"
     );
     assert_eq!(
         hex::encode(
-            BuildParamsV3 {
+            BuildParamsV4 {
                 onion_entry_size: 7_680,
                 ..params
             }
             .params_hash()
         ),
-        "9d7955eaad3a85531529665e8101c4839ca3c93eb0627029211a94de8ea8b301"
+        "f75c99e261faa3b7939d7efac822ae17494c44e8b83d61fc719772124001fa2c"
     );
 
-    let mut changed = [params; 6];
-    changed[0].index_bins_per_table += 1;
-    changed[1].chunk_bins_per_table += 1;
-    changed[2].onion_entry_size += 32;
-    changed[3].onion_total_packed_entries += 1;
-    changed[4].onion_index_bins_per_table += 1;
-    changed[5].onion_chunk_bins_per_table += 1;
+    let mut changed = [params; 4];
+    changed[0].onion_entry_size += 32;
+    changed[1].onion_total_packed_entries += 1;
+    changed[2].onion_index_bins_per_table += 1;
+    changed[3].onion_chunk_bins_per_table += 1;
     for other in changed {
         assert_ne!(other.params_hash(), params.params_hash());
     }

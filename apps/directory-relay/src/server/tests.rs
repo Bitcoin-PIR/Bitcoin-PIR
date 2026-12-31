@@ -716,7 +716,7 @@ fn signed_announcement(now: u64, seed: u8) -> NostrEventV1 {
     )
     .unwrap();
     let hints = vec![DirectoryCatalogHintV1 {
-        backend: DirectoryBackendV1::Dpf,
+        backend: DirectoryBackendV1::Onion,
         role: DirectoryServerRoleV1::Secondary,
         access: DirectoryAccessClassV1::Free,
         attestation: DirectoryAttestationV1::None,

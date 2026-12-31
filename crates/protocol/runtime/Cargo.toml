@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.78"
 build = "build.rs"
 authors = ["Bitcoin PIR contributors"]
-description = "Server-side runtime primitives for Bitcoin PIR: wire protocol, mmap'd database tables, DPF evaluation, attestation and the server identity bundle"
+description = "Server-side runtime primitives for Bitcoin PIR: wire protocol, DB metadata loading, attestation and the server identity bundle"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Bitcoin-PIR/Bitcoin-PIR"
 homepage = "https://github.com/Bitcoin-PIR/Bitcoin-PIR"
@@ -22,8 +22,6 @@ pir-channel = { version = "0.1.0", path = "../channel" }
 # server-side I/O wrapper (loading the identity key + cert from disk,
 # building the per-boot ChannelManifest) lives in `crate::identity`.
 pir-identity = { version = "0.1.0", path = "../../trust/identity" }
-libdpf = { git = "https://github.com/weikengchen/libdpf.git", rev = "8ceb5903ae38c6f16a5ee92c0706dd50f5a42110" }
-memmap2 = "0.9"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

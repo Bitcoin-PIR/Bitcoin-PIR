@@ -4,85 +4,203 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 const { requireSdkWasm } = vi.hoisted(() => ({ requireSdkWasm: vi.fn() }));
 vi.mock('../sdk-bridge.js', () => ({ requireSdkWasm }));
 import {
-  PRODUCTION_ONION_DB_PROOF_V2_PINS,
   PRODUCTION_ONIONPIR_DB_PROOF_PINS,
   PRODUCTION_ORAM_DB_PROOF_V2_PINS,
 } from '../attest-pin.js';
-import { trustChainManifestPathForDatabase, verifyProductionTrustChain } from '../trust-chain-proof.js';
+import { extractSnpMeasurement } from '../bhtm-proof.js';
+import type { DatabaseProofPin } from '../db-proof.js';
+import { bytesToHex, sha256 } from '../hash.js';
+import {
+  trustChainManifestPathForDatabase,
+  verifyProductionTrustChain,
+  type TrustChainManifest,
+} from '../trust-chain-proof.js';
 import { pinsForCatalog } from '../verification.js';
 import type { DatabaseCatalog } from '../server-info.js';
 
-// Every host serves one database: the DB V3 snapshot as db 0.
-const pin = PRODUCTION_ORAM_DB_PROOF_V2_PINS[0];
-const manifestPath = '/proofs/trust-chain/snapshot_976083_v3_db0.json';
-async function load(path: string): Promise<Uint8Array> {
-  return new Uint8Array(await readFile(new URL(`../../public/${path.replace(/^\//, '')}`, import.meta.url)));
+const bhtmBase = '/proofs/trust-chain/snapshot_976083/bhtm';
+const manifestPath = '/synthetic/trust-chain/snapshot_976083_v4_db0.json';
+const syntheticDbEvidencePath = '/synthetic/trust-chain/build-evidence-v4.bin';
+const syntheticDbEvidence = new TextEncoder().encode('synthetic-db-v4-evidence');
+
+async function loadPublic(path: string): Promise<Uint8Array> {
+  return new Uint8Array(
+    await readFile(new URL(`../../public/${path.replace(/^\//, '')}`, import.meta.url)),
+  );
 }
 
-describe('published snapshot Bitcoin anchor', () => {
+async function buildFixture(): Promise<{
+  pin: DatabaseProofPin;
+  manifest: TrustChainManifest;
+  loader: (path: string) => Promise<Uint8Array>;
+}> {
+  const bhtmFiles = {
+    leafProof: `${bhtmBase}/height-976083.leaf-proof.json`,
+    attestation: `${bhtmBase}/attestation.bin`,
+    reportData: `${bhtmBase}/report-data.bin`,
+    sevSnpReport: `${bhtmBase}/sev-snp-report.bin`,
+    arkPem: `${bhtmBase}/ark.pem`,
+    askPem: `${bhtmBase}/ask.pem`,
+    vcekPem: `${bhtmBase}/vcek.pem`,
+    stats: `${bhtmBase}/stats.json`,
+    job: `${bhtmBase}/job.json`,
+  } as const;
+  const loaded = new Map<string, Uint8Array>();
+  const ref = async (path: string) => {
+    const bytes = await loadPublic(path);
+    loaded.set(path, bytes);
+    return { path, sha256: bytesToHex(sha256(bytes)), size: bytes.length };
+  };
+  const bhtmArtifacts: TrustChainManifest['bhtmProof']['artifacts'] = {};
+  for (const [name, path] of Object.entries(bhtmFiles)) {
+    bhtmArtifacts[name] = await ref(path);
+  }
+  loaded.set(syntheticDbEvidencePath, syntheticDbEvidence);
+  const leaf = JSON.parse(new TextDecoder().decode(loaded.get(bhtmFiles.leafProof)!));
+  const stats = JSON.parse(new TextDecoder().decode(loaded.get(bhtmFiles.stats)!));
+  const report = loaded.get(bhtmFiles.sevSnpReport)!;
+
+  const pin: DatabaseProofPin = {
+    dbId: 0,
+    buildKind: 'snapshot',
+    fromHeight: 0,
+    height: 976083,
+    fromBlockHashHex: '00'.repeat(32),
+    blockHashHex: leaf.block_hash_display,
+    muhashHex: leaf.core_muhash_display,
+    onionSuperRootHex: '33'.repeat(32),
+    paramsHashHex: '44'.repeat(32),
+    networkMagicHex: 'f9beb4d9',
+    builderBinarySha256Hex: '55'.repeat(32),
+    builderGitCommit: '8611f3fd774429b6fbe87073b46e365aea1d9152',
+    proofVersion: 4,
+  };
+  const manifest: TrustChainManifest = {
+    schemaVersion: 1,
+    proofType: 'BitcoinPIR/database-authenticity/trust-chain/v1',
+    id: 'synthetic-db-v4-snapshot-976083',
+    anchor: {
+      network: 'mainnet',
+      dbId: pin.dbId,
+      buildKind: pin.buildKind,
+      fromHeight: pin.fromHeight,
+      fromBlockHashHex: pin.fromBlockHashHex,
+      height: pin.height,
+      blockHashHex: pin.blockHashHex,
+      muhashHex: pin.muhashHex,
+      onionSuperRootHex: pin.onionSuperRootHex,
+    },
+    databaseProof: {
+      builderBinarySha256Hex: pin.builderBinarySha256Hex,
+      builderGitCommit: pin.builderGitCommit,
+      paramsHashHex: pin.paramsHashHex,
+      networkMagicHex: pin.networkMagicHex,
+      artifacts: {
+        buildEvidence: {
+          path: syntheticDbEvidencePath,
+          sha256: bytesToHex(sha256(syntheticDbEvidence)),
+          size: syntheticDbEvidence.length,
+        },
+      },
+    },
+    bhtmProof: {
+      amdProduct: 'Milan',
+      chunk: stats.job_chunk,
+      leafIndex: leaf.leaf_index,
+      treeSize: leaf.tree_size,
+      leafHashHex: leaf.leaf_hash,
+      treeRootHex: leaf.tree_root,
+      attestationVersion: stats.attestation_version,
+      jobVersion: stats.job_schema_version,
+      jobSha256Hex: stats.job_sha256,
+      streamingUkiMeasurementHex: bytesToHex(extractSnpMeasurement(report)),
+      reportDataDomain: stats.tee_report_data_domain,
+      reportDataScheme: stats.tee_report_data_scheme,
+      artifacts: bhtmArtifacts,
+    },
+  };
+  const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+  loaded.set(manifestPath, manifestBytes);
+  return {
+    pin,
+    manifest,
+    loader: async (path: string) => {
+      const bytes = loaded.get(path);
+      if (!bytes) throw new Error(`missing artifact ${path}`);
+      return bytes;
+    },
+  };
+}
+
+describe('snapshot Bitcoin anchor (retained real Milan BHTM 976083 proof)', () => {
   beforeAll(async () => {
     const sdk = await import('pir-sdk-wasm');
-    sdk.initSync({ module: await readFile(new URL('../../../crates/sdk/wasm/pkg/pir_sdk_wasm_bg.wasm', import.meta.url)) });
+    sdk.initSync({
+      module: await readFile(
+        new URL('../../../crates/sdk/wasm/pkg/pir_sdk_wasm_bg.wasm', import.meta.url),
+      ),
+    });
     requireSdkWasm.mockReturnValue(sdk);
   });
 
   it('verifies the 976083 leaf, report binding, AMD signature and Milan platform floor', async () => {
-    expect(trustChainManifestPathForDatabase(pin)).toBe(manifestPath);
-    const status = await verifyProductionTrustChain({ manifestPath, artifactLoader: load, expectedDbPin: pin });
+    const { pin, loader } = await buildFixture();
+    const status = await verifyProductionTrustChain({
+      manifestPath,
+      artifactLoader: loader,
+      expectedDbPin: pin,
+    });
     expect(status.error).toBeUndefined();
     expect(status.mismatches).toEqual([]);
     expect(status.state).toBe('verified');
     expect(status.manifestPath).toBe(manifestPath);
     expect(status.verified?.leaf.height).toBe(976083);
     expect(status.verified?.leaf.coreMuhashDisplayHex).toBe(pin.muhashHex);
-    expect(status.checks).toContainEqual({ name: 'BHTM AMD VCEK/report signature verified', state: 'verified' });
+    expect(status.checks).toContainEqual({
+      name: 'BHTM AMD VCEK/report signature verified',
+      state: 'verified',
+    });
   });
 
-  it('pins one database for every backend: the DB V3 snapshot as db 0', async () => {
-    for (const pins of [
-      PRODUCTION_ONION_DB_PROOF_V2_PINS,
-      PRODUCTION_ONIONPIR_DB_PROOF_PINS,
-      PRODUCTION_ORAM_DB_PROOF_V2_PINS,
-    ]) {
-      expect(pins).toEqual([pin]);
-    }
-    expect([pin.dbId, pin.proofVersion]).toEqual([0, 3]);
-    // The manifest is this snapshot's: no other proof version, db id or height.
-    expect(trustChainManifestPathForDatabase({ ...pin, proofVersion: 2 })).toBeUndefined();
-    expect(trustChainManifestPathForDatabase({ ...pin, height: pin.height + 1 })).toBeUndefined();
-    expect(trustChainManifestPathForDatabase({ ...pin, dbId: 1 })).toBeUndefined();
+  it('leaves production DB pins empty until DB V4 rotation', async () => {
+    const { pin } = await buildFixture();
+    expect(PRODUCTION_ONIONPIR_DB_PROOF_PINS).toEqual([]);
+    expect(PRODUCTION_ORAM_DB_PROOF_V2_PINS).toEqual([]);
+    expect(trustChainManifestPathForDatabase(pin)).toBeUndefined();
   });
 
-  it('applies a pin to the DB V3 database of its db id only', () => {
+  it('applies a pin to the DB V4 database of its db id only', async () => {
+    const { pin } = await buildFixture();
     const entry = (dbId: number, schemaVersion?: number) =>
       ({ dbId, dbType: 0, schemaVersion }) as unknown as DatabaseCatalog['databases'][number];
     const ids = (pins: readonly { dbId: number; proofVersion?: number }[]) =>
-      pins.map(candidate => `${candidate.dbId}/v${candidate.proofVersion}`);
-    const v3Only = { databases: [entry(0, 3)] } as DatabaseCatalog;
-    expect(ids(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, v3Only))).toEqual(['0/v3']);
-    // A server that lists db 0 in another schema (or without one), or the
-    // snapshot under another id, has no pinned database: nothing there is
-    // verified.
-    for (const schemaVersion of [2, 4, undefined]) {
-      const catalog = { databases: [entry(0, schemaVersion), entry(1, 3)] } as DatabaseCatalog;
-      expect(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, catalog)).toEqual([]);
+      pins.map((candidate) => `${candidate.dbId}/v${candidate.proofVersion}`);
+    const v4Only = { databases: [entry(0, 4)] } as DatabaseCatalog;
+    expect(ids(pinsForCatalog([pin], v4Only))).toEqual(['0/v4']);
+    for (const schemaVersion of [2, 3, 5, undefined]) {
+      const catalog = { databases: [entry(0, schemaVersion), entry(1, 4)] } as DatabaseCatalog;
+      expect(pinsForCatalog([pin], catalog)).toEqual([]);
     }
-    // A pin of another proof version applies to no database.
-    for (const proofVersion of [2, undefined]) {
-      expect(pinsForCatalog([{ ...pin, proofVersion }], v3Only)).toEqual([]);
+    for (const proofVersion of [2, 3, undefined]) {
+      expect(pinsForCatalog([{ ...pin, proofVersion }], v4Only)).toEqual([]);
     }
-    expect(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, { databases: [] })).toEqual([]);
-    // Without a catalog, every pin.
-    expect(pinsForCatalog(PRODUCTION_ONIONPIR_DB_PROOF_PINS, null)).toEqual([pin]);
+    expect(pinsForCatalog([pin], { databases: [] })).toEqual([]);
+    expect(pinsForCatalog([pin], null)).toEqual([pin]);
   });
 
   it('rejects the Milan proof when its manifest selects the historical Turin default', async () => {
-    const manifest = JSON.parse(new TextDecoder().decode(await load(manifestPath)));
+    const { pin, manifest, loader } = await buildFixture();
     delete manifest.bhtmProof.amdProduct;
-    const status = await verifyProductionTrustChain({ manifestPath, expectedDbPin: pin,
-      artifactLoader: path => path === manifestPath
-        ? Promise.resolve(new TextEncoder().encode(JSON.stringify(manifest))) : load(path) });
+    const altered = new TextEncoder().encode(JSON.stringify(manifest));
+    const status = await verifyProductionTrustChain({
+      manifestPath,
+      expectedDbPin: pin,
+      artifactLoader: (path) => (path === manifestPath ? Promise.resolve(altered) : loader(path)),
+    });
     expect(status.state).toBe('unverified');
-    expect(status.checks).not.toContainEqual({ name: 'BHTM AMD VCEK/report signature verified', state: 'verified' });
+    expect(status.checks).not.toContainEqual({
+      name: 'BHTM AMD VCEK/report signature verified',
+      state: 'verified',
+    });
   });
 });

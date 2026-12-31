@@ -21,14 +21,11 @@ function entry(opts: {
     indexK: 75,
     chunkK: 80,
     tagSeed: 0n,
-    dpfNIndex: 10,
-    dpfNChunk: 11,
-    hasBucketMerkle: false,
     indexMasterSeed: 0n,
     chunkMasterSeed: 0n,
     anchorKind: 0,
     anchorHex: "",
-    schemaVersion: 3,
+    schemaVersion: 4,
   };
 }
 
@@ -218,7 +215,7 @@ describe('computeSyncPlan', () => {
   });
 });
 
-// A script key fits one schema. A plan is made of DB V3 databases only, and
+// A script key fits one schema. A plan is made of DB V4 databases only, and
 // a catalog that lists anything else is rejected whole: dropping the other
 // entries could leave a chain that silently skips heights.
 describe('computeSyncPlan and the DB schema', () => {
@@ -227,22 +224,22 @@ describe('computeSyncPlan and the DB schema', () => {
   const full = entry({ dbId: 0, dbType: 0, name: 'full', baseHeight: 0, height: 110 });
   const delta = entry({ dbId: 1, dbType: 1, name: 'delta', baseHeight: 110, height: 120 });
 
-  it('plans over a catalog of DB V3 databases', () => {
+  it('plans over a catalog of DB V4 databases', () => {
     const plan = computeSyncPlan(catalog(full, delta));
     expect(plan.steps.map(step => step.dbId)).toEqual([0, 1]);
   });
 
   it('rejects a catalog that lists a database of another schema', () => {
-    for (const schemaVersion of [2, 4, 0, undefined]) {
+    for (const schemaVersion of [2, 3, 5, 0, undefined]) {
       for (const last of [undefined, 100, 110, 120]) {
         // The other schema as the snapshot, as the delta, or beside both.
         expect(() => computeSyncPlan(catalog(withSchema(full, schemaVersion), delta), last))
-          .toThrow('db_id 0 is not a DB V3 database');
+          .toThrow('db_id 0 is not a DB V4 database');
         expect(() => computeSyncPlan(catalog(full, withSchema(delta, schemaVersion)), last))
-          .toThrow('db_id 1 is not a DB V3 database');
+          .toThrow('db_id 1 is not a DB V4 database');
         const extra = entry({ dbId: 7, dbType: 1, name: 'other', baseHeight: 110, height: 120 });
         expect(() => computeSyncPlan(catalog(full, delta, withSchema(extra, schemaVersion)), last))
-          .toThrow('db_id 7 is not a DB V3 database');
+          .toThrow('db_id 7 is not a DB V4 database');
       }
     }
   });

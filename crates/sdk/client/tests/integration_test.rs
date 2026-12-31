@@ -1,286 +1,25 @@
 //! Integration tests for PIR SDK Client.
 //!
 //! These tests require running PIR servers. By default they hit the public
-//! deployment at `wss://weikeng1.bitcoinpir.org` / `wss://bitcoin-pir-weikeng-laptop.chenweikeng.com`
-//! (the same servers the production web client uses) — that's what CI runs
-//! against and what a contributor gets out-of-the-box.
+//! deployment at `wss://weikeng1.bitcoinpir.org` (the same server the
+//! production web client uses).
 //!
 //! Override via environment variables for local runs against
 //! `unified_server`:
-//!   - `PIR_DPF_SERVER0_URL` / `PIR_DPF_SERVER1_URL` (default: public pir1/pir2)
 //!   - `PIR_ONION_URL` (default: public pir1)
 //!
 //! Run with:
-//!   cargo test -p pir-sdk-client --test integration_test -- --ignored
-//!
-//! For local servers:
-//!   PIR_DPF_SERVER0_URL=ws://127.0.0.1:8091 \
-//!   PIR_DPF_SERVER1_URL=ws://127.0.0.1:8092 \
-//!     cargo test -p pir-sdk-client --test integration_test -- --ignored
-//!
-//! Before running locally, start the servers:
-//!   cargo run --release -p runtime --bin unified_server -- --port 8091 &
-//!   cargo run --release -p runtime --bin unified_server -- --port 8092 &
+//!   cargo test -p pir-sdk-client --features onion --test integration_test -- --ignored
 
-// Live-server session helpers (attest, secure channel, database proof).
-// See `tests/common/mod.rs`.
-mod common;
+use pir_sdk::PirError;
+use pir_sdk_client::WsConnection;
 
-use pir_sdk::{compute_sync_plan, ScriptHash};
-use pir_sdk_client::{
-    DatabaseProofPolicy, DpfClient, PirClient, PirError, SyncResult, WsConnection,
-};
-
-/// Default to the public deployment so CI — and contributors who haven't
-/// stood up a fixture server — can exercise the full stack against
-/// real data. The public servers are the same ones the web client at
-/// https://app.bitcoinpir.org uses.
-const DEFAULT_DPF_SERVER0: &str = "wss://weikeng1.bitcoinpir.org";
-const DEFAULT_DPF_SERVER1: &str = "wss://bitcoin-pir-weikeng-laptop.chenweikeng.com";
 #[cfg(feature = "onion")]
 const DEFAULT_ONION_URL: &str = "wss://weikeng1.bitcoinpir.org";
-
-fn dpf_server0_url() -> String {
-    std::env::var("PIR_DPF_SERVER0_URL").unwrap_or_else(|_| DEFAULT_DPF_SERVER0.into())
-}
-
-fn dpf_server1_url() -> String {
-    std::env::var("PIR_DPF_SERVER1_URL").unwrap_or_else(|_| DEFAULT_DPF_SERVER1.into())
-}
 
 #[cfg(feature = "onion")]
 fn onion_url() -> String {
     std::env::var("PIR_ONION_URL").unwrap_or_else(|_| DEFAULT_ONION_URL.into())
-}
-
-/// A script key that is not in the database: 32 zero bytes (the databases
-/// are keyed by SHA-256 of the scriptPubKey). The query
-/// exercises the "not found" Merkle verification path, the more important
-/// one: it proves that per-bucket Merkle verification across both cuckoo
-/// positions is working.
-fn test_script_key() -> ScriptHash {
-    [0u8; 32]
-}
-
-/// The id of the database the tests query: the catalog's best full snapshot.
-async fn main_db_id(client: &mut DpfClient) -> u8 {
-    let catalog = client.fetch_catalog().await.expect("fetch_catalog failed");
-    common::main_db(&catalog).expect("no full snapshot").db_id
-}
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn test_dpf_client_connect() {
-    let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
-
-    let result = client.connect().await;
-    assert!(result.is_ok(), "Failed to connect: {:?}", result.err());
-    assert!(client.is_connected());
-
-    client.disconnect().await.unwrap();
-    assert!(!client.is_connected());
-}
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn test_dpf_client_fetch_catalog() {
-    let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
-    client.connect().await.expect("connect failed");
-
-    let catalog = client.fetch_catalog().await.expect("fetch_catalog failed");
-
-    assert!(
-        !catalog.databases.is_empty(),
-        "catalog should have at least one database"
-    );
-
-    let main_db = &catalog.databases[0];
-    assert_eq!(main_db.db_id, 0);
-    assert!(main_db.index_bins > 0);
-    assert!(main_db.chunk_bins > 0);
-    assert!(main_db.index_k > 0);
-    assert!(main_db.chunk_k > 0);
-
-    println!("Catalog: {:#?}", catalog);
-
-    client.disconnect().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn test_dpf_client_sync_empty() {
-    let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
-    client.connect().await.expect("connect failed");
-
-    // Sync with no script keys
-    let result = client.sync(&[], None).await.expect("sync failed");
-
-    assert!(result.results.is_empty());
-    assert!(result.synced_height > 0);
-    assert!(result.was_fresh_sync);
-
-    client.disconnect().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn test_dpf_client_sync_single() {
-    let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
-    client.connect().await.expect("connect failed");
-
-    // Attest, open the secure channel and install the database's proof.
-    let db_id = main_db_id(&mut client).await;
-    common::admit_dpf_live(&mut client, db_id, &DatabaseProofPolicy::mainnet())
-        .await
-        .expect("live DPF session setup failed");
-
-    let script_keys = vec![test_script_key()];
-    let result = client.sync(&script_keys, None).await.expect("sync failed");
-
-    assert_eq!(result.results.len(), 1);
-    assert!(result.synced_height > 0);
-    assert!(result.was_fresh_sync);
-
-    println!("Sync result: {:?}", result);
-
-    client.disconnect().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn test_dpf_client_query_batch() {
-    let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
-    client.connect().await.expect("connect failed");
-    client.fetch_catalog().await.expect("fetch_catalog failed");
-
-    // Attest, open the secure channel and install the database's proof.
-    let db_id = main_db_id(&mut client).await;
-    common::admit_dpf_live(&mut client, db_id, &DatabaseProofPolicy::mainnet())
-        .await
-        .expect("live DPF session setup failed");
-
-    let script_keys = vec![test_script_key()];
-    let results = client
-        .query_batch(&script_keys, db_id)
-        .await
-        .expect("query_batch failed");
-
-    assert_eq!(results.len(), 1);
-
-    // The all-zero script key should be `None` (not found). This exercises
-    // the full INDEX round + per-bucket Merkle verification path end-to-end.
-    match &results[0] {
-        None => println!("All-zero script key correctly not found"),
-        Some(r) => {
-            println!(
-                "All-zero script key unexpectedly found: merkle_verified={}, entries={}",
-                r.merkle_verified,
-                r.entries.len()
-            );
-        }
-    }
-
-    client.disconnect().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn test_dpf_client_multiple_queries() {
-    let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
-    client.connect().await.expect("connect failed");
-
-    // Attest, open the secure channel and install the database's proof.
-    let db_id = main_db_id(&mut client).await;
-    common::admit_dpf_live(&mut client, db_id, &DatabaseProofPolicy::mainnet())
-        .await
-        .expect("live DPF session setup failed");
-
-    // Create multiple distinct script keys
-    let script_keys: Vec<ScriptHash> = (0..5)
-        .map(|i| {
-            let mut hash = [0u8; 32];
-            hash[0] = i as u8;
-            hash[1] = (i * 17) as u8;
-            hash[2] = (i * 31) as u8;
-            hash
-        })
-        .collect();
-
-    let result = client.sync(&script_keys, None).await.expect("sync failed");
-
-    assert_eq!(result.results.len(), 5);
-
-    client.disconnect().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn test_dpf_client_sync_with_cached_height() {
-    let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
-    client.connect().await.expect("connect failed");
-
-    // Attest, open the secure channel and install the database's proof.
-    let db_id = main_db_id(&mut client).await;
-    common::admit_dpf_live(&mut client, db_id, &DatabaseProofPolicy::mainnet())
-        .await
-        .expect("live DPF session setup failed");
-
-    let script_keys = vec![test_script_key()];
-
-    // First sync
-    let result1 = client.sync(&script_keys, None).await.expect("sync failed");
-    let height = result1.synced_height;
-
-    // Second sync resumes from the first one's results: only the delta
-    // chain since `height` is queried (nothing at the tip).
-    let catalog = match client.cached_catalog() {
-        Some(catalog) => catalog.clone(),
-        None => client.fetch_catalog().await.expect("fetch_catalog failed"),
-    };
-    let plan = compute_sync_plan(&catalog, Some(height)).expect("compute_sync_plan failed");
-    let result2 = client
-        .sync_with_plan(&script_keys, &plan, Some(&result1.results))
-        .await
-        .expect("sync failed");
-
-    // Height should be >= previous
-    assert!(result2.synced_height >= height);
-    if plan.is_empty() {
-        // Nothing changed, so the first sync's results come back as they were.
-        let entries = |r: &SyncResult| -> Vec<Option<Vec<_>>> {
-            r.results
-                .iter()
-                .map(|q| q.as_ref().map(|q| q.entries.clone()))
-                .collect()
-        };
-        assert_eq!(entries(&result2), entries(&result1));
-    }
-
-    client.disconnect().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn test_dpf_client_compute_sync_plan() {
-    let mut client = DpfClient::new(&dpf_server0_url(), &dpf_server1_url());
-    client.connect().await.expect("connect failed");
-
-    let catalog = client.fetch_catalog().await.expect("fetch_catalog failed");
-
-    // Fresh sync (no prior height)
-    let plan = compute_sync_plan(&catalog, None).expect("compute_sync_plan failed");
-    assert!(!plan.is_empty());
-    assert!(plan.is_fresh_sync);
-
-    // Delta sync (with prior height)
-    let latest = catalog.latest_tip().unwrap_or(0);
-    if latest > 1000 {
-        let plan =
-            compute_sync_plan(&catalog, Some(latest - 1000)).expect("compute_sync_plan failed");
-        println!("Delta plan: {:?}", plan);
-    }
-
-    client.disconnect().await.unwrap();
 }
 
 // ─── WsConnection Resilience Tests ───────────────────────────────────────
@@ -293,10 +32,9 @@ async fn test_dpf_client_compute_sync_plan() {
 #[tokio::test]
 #[ignore = "requires running PIR servers"]
 async fn test_wsconnection_reconnect_roundtrip() {
-    use pir_sdk_client::WsConnection;
-    let mut conn = WsConnection::connect(&dpf_server0_url())
-        .await
-        .expect("connect failed");
+    let url =
+        std::env::var("PIR_ONION_URL").unwrap_or_else(|_| "wss://weikeng1.bitcoinpir.org".into());
+    let mut conn = WsConnection::connect(&url).await.expect("connect failed");
 
     // Baseline: fetch catalog once.
     let req = {
@@ -331,6 +69,7 @@ async fn test_wsconnection_reconnect_roundtrip() {
 #[cfg(feature = "onion")]
 mod onion_tests {
     use super::*;
+    use pir_sdk::PirClient;
     use pir_sdk_client::OnionClient;
 
     #[tokio::test]
@@ -378,7 +117,7 @@ mod onion_tests {
 // operator-pubkey pinning (accept the right key, reject a wrong one).
 //
 // Unlike the other integration tests it does NOT default to the public
-// deployment — pir1/pir2 run without --identity-* flags and answer
+// deployment — pir1 run without --identity-* flags and answer
 // "announce not configured". Point it at a locally-booted server:
 //
 //   # operator workflow (once):

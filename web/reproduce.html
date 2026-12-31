@@ -390,7 +390,7 @@
                                 </li>
                                 <li>
                                     <strong>ORAM source binding</strong> checks that
-                                    AMD-signed BuildEvidence V3 commits the exact server
+                                    AMD-signed BuildEvidence V4 commits the exact server
                                     manifest whose typed <code>[direct_oram]</code> table supplies
                                     the regenerate-on-boot inputs used by the measured runtime.
                                 </li>
@@ -399,31 +399,17 @@
                     </section>
 
                     <section id="non-collusion">
-                        <h2>The non-collusion argument</h2>
+                        <h2>Server roles</h2>
                         <p>
-                            The two-server PIR security model needs two
-                            <em>non-colluding</em> servers to keep query content
-                            private. <code>weikeng1.bitcoinpir.org</code> and
-                            <code>bitcoin-pir-weikeng-laptop.chenweikeng.com</code> run on
-                            different physical machines, but they share one operator.
-                        </p>
-                        <p>
-                            SEV-SNP attestation is the deployment's answer to that
-                            operator-trust gap for Direct ORAM, which runs on a third
-                            host. The hosts play asymmetric roles:
+                            Both active backends are single-server designs: OnionPIR uses
+                            FHE privacy on a single server, and Direct ORAM runs inside an
+                            AMD SEV-SNP confidential VM. The hosts play distinct roles:
                         </p>
                         <ul>
                             <li>
-                                <strong>pir1 (Hetzner, no SEV)</strong> serves DPF
-                                server-0 and OnionPIR queries. Its binary hash is
-                                pinned, but there is no hardware-backed proof that the
-                                running code matches.
-                            </li>
-                            <li>
-                                <strong>pir2 (MacBook, no TEE)</strong> serves DPF
-                                server-1. Like pir1, it is checked by a pinned binary
-                                hash plus its operator-signed identity, without
-                                hardware-backed proof.
+                                <strong>pir1 (Hetzner, no SEV)</strong> serves OnionPIR
+                                queries. Its binary hash is pinned, but there is no
+                                hardware-backed proof that the running code matches.
                             </li>
                             <li>
                                 <strong>The Direct ORAM host (<code>weikeng2.bitcoinpir.org</code>,
@@ -668,58 +654,18 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
 
                 <section id="db-proof" class="tab-panel" role="tabpanel" aria-labelledby="tab-db-proof">
                     <section>
-                        <h2>Pinned database proof <span class="badge ok">snapshot 976083 (DB V3)</span></h2>
+                        <h2>Pinned database proof <span class="badge ok">DB V4 — awaiting rebuild</span></h2>
                         <p>
                             Runtime attestation proves which server binary is running.
                             Database build attestation proves that the served PIR Merkle
                             roots were produced by the SEV-SNP attested builder from the
-                            claimed Bitcoin Core UTXO snapshots.
+                            claimed Bitcoin Core UTXO snapshots. DB V4 proof pins will be
+                            published here after the SEV-SNP DB V4 rebuild and rotation.
                         </p>
-                        <div class="panel accent">
-                            <table class="pin-table">
-                                <tr>
-                                    <td>db_id</td>
-                                    <td>0</td>
-                                </tr>
-                                <tr>
-                                    <td>build kind</td>
-                                    <td>snapshot (BuildEvidence v3)</td>
-                                </tr>
-                                <tr>
-                                    <td>block</td>
-                                    <td>976083 · 000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161</td>
-                                </tr>
-                                <tr>
-                                    <td>MuHash</td>
-                                    <td>0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f</td>
-                                </tr>
-                                <tr>
-                                    <td>bucket root</td>
-                                    <td>9235b798d694763f5808a0047089744b314f9f32600123849884e3210eba19de</td>
-                                </tr>
-                                <tr>
-                                    <td>onion root</td>
-                                    <td>d2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102</td>
-                                </tr>
-                                <tr>
-                                    <td>builder binary</td>
-                                    <td>b1ee513e68a57d5d7c756c4438a4326f3eafccf688c02969a6a361e8f6fa270e</td>
-                                </tr>
-                                <tr>
-                                    <td>builder commit</td>
-                                    <td>8611f3fd774429b6fbe87073b46e365aea1d9152</td>
-                                </tr>
-                                <tr>
-                                    <td>params hash</td>
-                                    <td>4cd1d27c99946ce2a1fea3e686188b141dde52fd53dc9a47b7f481e1ceeb8723</td>
-                                </tr>
-                            </table>
-                        </div>
                         <p class="meta">
                             Source of truth:
-                            <a href="https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/web/src/attest-pin.ts" target="_blank" rel="noopener"><code>web/src/attest-pin.ts::PRODUCTION_ONION_DB_PROOF_V2_PINS</code></a>
-                            (and <code>PRODUCTION_ORAM_DB_PROOF_V2_PINS</code>) and
-                            <a href="https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/docs/history/DB_BUILD_ATTESTATION_PLAN.md" target="_blank" rel="noopener"><code>docs/history/DB_BUILD_ATTESTATION_PLAN.md</code></a>.
+                            <a href="https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/web/src/attest-pin.ts" target="_blank" rel="noopener"><code>web/src/attest-pin.ts::PRODUCTION_ONIONPIR_DB_PROOF_PINS</code></a>
+                            (and <code>PRODUCTION_ORAM_DB_PROOF_V2_PINS</code>).
                         </p>
                     </section>
 
@@ -727,83 +673,39 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                         <h2>Verify a staged database proof</h2>
 	<pre><code>cargo build --release --bin bpir-admin -p bpir-admin
 	./target/release/bpir-admin db-proof verify \
-	    --proof-dir /path/to/mainnet_976083_v3_8611f3f_20261212 \
+	    --proof-dir /path/to/db_v4_proof_dir \
 	    --expect-build-kind snapshot \
-	    --expect-height 976083 \
-	    --expect-block-hash 000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161 \
-	    --expect-muhash 0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f \
-	    --expect-bucket-root 9235b798d694763f5808a0047089744b314f9f32600123849884e3210eba19de \
-	    --expect-onion-root d2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102 \
-	    --expect-builder-binary-sha256 b1ee513e68a57d5d7c756c4438a4326f3eafccf688c02969a6a361e8f6fa270e \
-	    --expect-builder-git-commit 8611f3fd774429b6fbe87073b46e365aea1d9152 \
+	    --expect-height &lt;HEIGHT&gt; \
+	    --expect-block-hash &lt;BLOCK_HASH&gt; \
+	    --expect-muhash &lt;MUHASH&gt; \
+	    --expect-onion-root &lt;ONION_SUPER_ROOT&gt; \
+	    --expect-builder-binary-sha256 &lt;BUILDER_BINARY_SHA256&gt; \
+	    --expect-builder-git-commit &lt;BUILDER_GIT_COMMIT&gt; \
 	    --expect-network-magic f9beb4d9 \
-	    --expect-params-hash 4cd1d27c99946ce2a1fea3e686188b141dde52fd53dc9a47b7f481e1ceeb8723</code></pre>
+	    --expect-params-hash &lt;PARAMS_HASH_V4&gt;</code></pre>
                     </section>
                 </section>
 
                 <section id="oram-source" class="tab-panel" role="tabpanel" aria-labelledby="tab-oram-source">
                     <section>
-                        <h2>ORAM source binding <span class="badge ok">BuildEvidence v3</span></h2>
+                        <h2>ORAM source binding <span class="badge ok">BuildEvidence v4</span></h2>
                         <p>
-                            The published proof binds the production Direct ORAM startup
-                            inputs to predecessor-free, AMD-attested full-build database
-                            evidence (BuildEvidence v3). The historical v1 source proof disclosed its RNG seed
-                            and remains only as a negative forensic fixture.
+                            The verifier binds Direct ORAM startup inputs to predecessor-free,
+                            AMD-attested full-build database evidence (BuildEvidence v4).
+                            Published DB V4 artifacts will be linked here after the SEV-SNP
+                            rebuild and pin rotation.
                         </p>
-                        <div class="panel accent">
-                            <table class="pin-table">
-                                <tr>
-                                    <td>db0 manifest</td>
-                                    <td><a href="/proofs/oram-source/current.json" target="_blank" rel="noopener">/proofs/oram-source/current.json</a></td>
-                                </tr>
-                                <tr>
-                                    <td>builder MEASUREMENT</td>
-                                    <td>adfd4bcf816dcd0498218f1b8d6ad29de6fd001b020da0dc61ec390a9f6ed330d5fbc0b355530a164e173b959b985bc9</td>
-                                </tr>
-                                <tr>
-                                    <td>builder commit</td>
-                                    <td>8611f3fd774429b6fbe87073b46e365aea1d9152</td>
-                                </tr>
-                                <tr>
-                                    <td>builder binary</td>
-                                    <td>b1ee513e68a57d5d7c756c4438a4326f3eafccf688c02969a6a361e8f6fa270e</td>
-                                </tr>
-                                <tr>
-                                    <td>db0 index source</td>
-                                    <td>2d5c1ded9e8c69b614714046fd6faa3105404cb21eeea1599c083b1d4eff6409 · 2,026,565,036 bytes</td>
-                                </tr>
-                                <tr>
-                                    <td>db0 chunk source</td>
-                                    <td>e07e58cb51b94d2a3f271fbc1ebd20255663071507bb8f963cdb81dd2948d80f · 3,295,625,160 bytes</td>
-                                </tr>
-                                <tr>
-                                    <td>db0 server manifest</td>
-                                    <td>2aadf73fe60032881ccd286426638e9caf8ba1061f63401a6b63589326f9f26c</td>
-                                </tr>
-                            </table>
-                        </div>
                     </section>
 
                     <section>
                         <h2>What the browser verifies</h2>
                         <ul>
                             <li>AMD ARK/ASK/VCEK verifies the builder SNP report signature, policy and pinned measurement.</li>
-                            <li>The report's <code>REPORT_DATA</code> is recomputed from the exact full-build <code>BuildEvidence</code> v3; any other version, reattestation and predecessor hashes are rejected.</li>
+                            <li>The report's <code>REPORT_DATA</code> is recomputed from the exact full-build <code>BuildEvidence</code> v4; any other version, reattestation and predecessor hashes are rejected.</li>
                             <li>BuildEvidence binds the root payload, database/all-artifacts manifests and exact server <code>MANIFEST.toml</code>.</li>
                             <li>The narrow typed <code>[direct_oram]</code> table supplies the exact input hashes, lengths, record counts and lookup layout.</li>
                             <li>The live db0 proof and the AMD-verified, production-pinned runtime both bind that same server-manifest root.</li>
                         </ul>
-                    </section>
-
-                    <section>
-                        <h2>Published minimum artifacts</h2>
-                        <div class="panel">
-                            <p><strong>db0 full snapshot</strong></p>
-                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v3/build-evidence.bin" download>BuildEvidence V3</a></p>
-                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v3/build-evidence.sev-snp-report.bin" download>builder SEV-SNP report</a></p>
-                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v3/root-bundle-payload.bin" download>root bundle payload</a></p>
-                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v3/server-db-MANIFEST.toml" target="_blank" rel="noopener">typed server manifest</a></p>
-                        </div>
                     </section>
 
                     <section>
@@ -890,16 +792,13 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                     <section>
                         <h2>Published proof artifacts</h2>
                         <p>
-                            The production frontend loads the manifest below, verifies each
-                            artifact's SHA-256 and size, then verifies the DB/BHTM chain.
+                            DB V4 proof manifests and artifacts will be linked here after
+                            the SEV-SNP DB V4 rebuild and rotation. The schema-independent
+                            BHTM 976083 proof files remain published below:
                         </p>
                         <div class="panel">
-                            <p><a class="download-link" href="/proofs/trust-chain/snapshot_976083_v3_db0.json" target="_blank" rel="noopener">trust-chain manifest</a></p>
                             <p><a class="download-link" href="/proofs/trust-chain/snapshot_976083/bhtm/height-976083.leaf-proof.json" target="_blank" rel="noopener">BHTM 976083 leaf proof JSON</a></p>
                             <p><a class="download-link" href="/proofs/trust-chain/snapshot_976083/bhtm/sev-snp-report.bin" download>BHTM SEV-SNP report</a></p>
-                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v3/build-evidence.bin" download>DB build evidence</a></p>
-                            <p><a class="download-link" href="/proofs/oram-source/current.json" target="_blank" rel="noopener">Direct ORAM db0 source-input manifest</a></p>
-                            <p>The ORAM verifier selects the manifest by exact db ID and runs only after receiving that matching live database proof and strict runtime attestation. Every referenced artifact is individually pinned by SHA-256 and size.</p>
                         </div>
                     </section>
                 </section>
@@ -943,14 +842,14 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                     <section>
                         <h2>What this proves</h2>
                         <ul>
-                            <li>pir1, pir2 and the Direct ORAM host have independent binary pins; the ORAM host is additionally bound to its Tier 3 UKI MEASUREMENT.</li>
+                            <li>pir1 and the Direct ORAM host have independent binary pins; the ORAM host is additionally bound to its Tier 3 UKI MEASUREMENT.</li>
                             <li>For the Direct ORAM host, AMD signs the loaded confidential-VM runtime and channel binding.</li>
-                            <li>For pir1 and pir2 (no TEE), binary-hash pinning plus the operator-signed identity detects drift but does not provide a hardware root of trust.</li>
-                            <li>The database proof binds the bucket and OnionPIR Merkle roots of the <code>976083</code> snapshot to Bitcoin Core's MuHash at that block.</li>
-                            <li>The ORAM source-binding proof binds the measured regenerate-on-boot path to exact Direct ORAM inputs in AMD-attested BuildEvidence V3 for block <code>976083</code>.</li>
+                            <li>For pir1 (no TEE), binary-hash pinning plus the operator-signed identity detects drift but does not provide a hardware root of trust.</li>
+                            <li>The database proof binds the OnionPIR Merkle root of the snapshot to Bitcoin Core's MuHash at that block.</li>
+                            <li>The ORAM source-binding proof binds the measured regenerate-on-boot path to exact Direct ORAM inputs in AMD-attested BuildEvidence V4.</li>
                             <li>The Bitcoin anchor proof binds the snapshot's block hash and MuHash to a blockhash-to-muhash chunk tree root signed by a separate SEV-SNP BHTM proof run.</li>
                             <li>The web client compares the runtime pins with what the server reports and shows any mismatch.</li>
-                            <li>DPF and standalone OnionPIR verify each database proof in Rust/WASM, compare it with the production pin, install the verified bucket or Onion root, and bind the fetched tree-tops before issuing an address query.</li>
+                            <li>Standalone OnionPIR verifies each database proof in Rust/WASM, compares it with the production pin, installs the verified Onion root, and binds the fetched tree-tops before issuing an address query.</li>
                             <li>The ORAM smoke route confirms the live attested binary accepts padded direct ORAM requests for the production database.</li>
                         </ul>
                     </section>

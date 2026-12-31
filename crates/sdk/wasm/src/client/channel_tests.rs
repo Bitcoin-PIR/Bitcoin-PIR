@@ -1,9 +1,9 @@
-//! The channel glue of the three WASM clients, over injected transports whose
+//! The channel glue of the WASM client, over an injected transport whose
 //! other end is the server side of the protocol (`pir-runtime-core`).
 //!
-//! What is checked for each client: the attest nonce a server receives is the
-//! one that commits to the ephemeral keys cached for that server, and the
-//! handshake with that server then uses exactly those keys.
+//! What is checked: the attest nonce the server receives is the one that
+//! commits to the ephemeral keys cached for that server, and the handshake
+//! with that server then uses exactly those keys.
 
 use super::*;
 use async_trait::async_trait;
@@ -220,42 +220,6 @@ fn server_keys(attested: &WasmAttestVerification) -> ([u8; 32], [u8; MLKEM768_EK
 }
 
 #[test]
-fn dpf_client_uses_each_servers_own_binding() {
-    let (server0, log0) = FakeServer::boxed();
-    let (server1, log1) = FakeServer::boxed();
-    let mut client = WasmDpfClient::new("mock://0", "mock://1");
-    client.connect_with_transport(server0, server1);
-
-    let (Ok(Some(att0)), Ok(Some(att1))) =
-        (block_on(client.attest_v3(0)), block_on(client.attest_v3(1)))
-    else {
-        panic!("both servers answer the hybrid attestation");
-    };
-    assert_eq!(att0.sev_status(), "reportDataMatch");
-    assert_eq!(att1.sev_status(), "reportDataMatch");
-    let binding0 = Binding::of(client.hybrid_binding(0).expect("cached by attestV3(0)"));
-    let binding1 = Binding::of(client.hybrid_binding(1).expect("cached by attestV3(1)"));
-    assert_ne!(binding0.attest_nonce, binding1.attest_nonce);
-    binding0.assert_attested(&log0);
-    binding1.assert_attested(&log1);
-
-    let ((pub0, kem_ek_0), (pub1, kem_ek_1)) = (server_keys(&att0), server_keys(&att1));
-    assert!(
-        block_on(client.upgrade_to_secure_channel_v2(&pub0, &kem_ek_0, &pub1, &kem_ek_1)).is_ok()
-    );
-    binding0.assert_handshake(&log0);
-    binding1.assert_handshake(&log1);
-    // One attestation, one handshake.
-    assert!(client.hybrid_binding(0).is_none() && client.hybrid_binding(1).is_none());
-
-    // Sealed frames reach the server they are meant for.
-    assert!(block_on(client.present_api_key(0, "zero".into())).is_ok());
-    assert!(block_on(client.present_api_key(1, "one".into())).is_ok());
-    assert_eq!(log0.lock().unwrap().api_keys, ["zero"]);
-    assert_eq!(log1.lock().unwrap().api_keys, ["one"]);
-}
-
-#[test]
 fn oram_client_uses_the_binding_of_its_attestation() {
     let (server, log) = FakeServer::boxed();
     let mut client = WasmOramClient::new("mock://oram");
@@ -274,35 +238,4 @@ fn oram_client_uses_the_binding_of_its_attestation() {
 
     assert!(block_on(client.present_api_key("oram".into())).is_ok());
     assert_eq!(log.lock().unwrap().api_keys, ["oram"]);
-}
-
-/// A classical attestation after a hybrid one drops the hybrid binding of
-/// that server: the classical upgrade is the one that can run.
-#[test]
-fn a_classical_attestation_replaces_the_hybrid_binding() {
-    let (server0, log0) = FakeServer::boxed();
-    let (server1, log1) = FakeServer::boxed();
-    let mut client = WasmDpfClient::new("mock://0", "mock://1");
-    client.connect_with_transport(server0, server1);
-
-    assert!(matches!(block_on(client.attest_v3(0)), Ok(Some(_))));
-    assert!(matches!(block_on(client.attest_v3(1)), Ok(Some(_))));
-    let (Ok(att0), Ok(att1)) = (block_on(client.attest(0)), block_on(client.attest(1))) else {
-        panic!("both servers answer the classical attestation");
-    };
-    assert!(att0.kem_ek().is_none());
-    assert!(client.hybrid_binding(0).is_none() && client.hybrid_binding(1).is_none());
-
-    let (pub0, pub1) = (
-        att0.inner.response.server_static_pub,
-        att1.inner.response.server_static_pub,
-    );
-    assert!(block_on(client.upgrade_to_secure_channel(&pub0, &pub1)).is_ok());
-    for log in [&log0, &log1] {
-        let log = log.lock().unwrap();
-        assert!(log.classical_handshake_key.is_some());
-        assert!(log.hybrid_handshake_keys.is_none());
-    }
-    assert!(block_on(client.present_api_key(1, "classical".into())).is_ok());
-    assert_eq!(log1.lock().unwrap().api_keys, ["classical"]);
 }

@@ -23,8 +23,7 @@ pub use access::{
     is_free_lane_busy, Access, AccessPolicy, Backend, PublishedAccess, FREE_LANE_BUSY_PREFIX,
 };
 pub use gas::{
-    Calibration, CuckooGeometry, DatabaseGeometry, GasTable, MeteredOp, OnionGeometry,
-    OramGeometry, SubTableGeometry, TableKind, GAS_UNIT,
+    Calibration, DatabaseGeometry, GasTable, MeteredOp, OnionGeometry, OramGeometry, GAS_UNIT,
 };
 pub use meter::{MeterSample, MeterWindow};
 pub use params::GasParams;

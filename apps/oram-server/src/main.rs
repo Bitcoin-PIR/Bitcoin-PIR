@@ -2,7 +2,7 @@
 //! of this binary on top of pir-server-common. It holds none of the PIR
 //! table files. Each configured database is built from its proof
 //! (`proof_v2_dir`: geometry, chain anchor, exact `server-db` manifest),
-//! which must be the proof of a DB V3 database, and the attestation
+//! which must be the proof of a DB V4 database, and the attestation
 //! carries `pir_core::attest::oram_only_manifest_root` of each manifest
 //! root.
 //!
@@ -41,7 +41,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use pir_core::params::{self, CHUNK_PARAMS, INDEX_PARAMS};
 use pir_runtime_core::config::ServerConfig;
 use pir_runtime_core::protocol::*;
 use pir_runtime_core::table::{DatabaseDescriptor, DatabaseType, MappedDatabase};
@@ -98,14 +97,13 @@ impl Engines for OramServerData {
         let databases = &self.front.state.databases;
         if databases.len() > 1 {
             json.push_str(r#","databases":["#);
-            for (i, db) in databases.iter().enumerate() {
+            for (i, _db) in databases.iter().enumerate() {
                 if i > 0 {
                     json.push(',');
                 }
                 json.push_str(&format!(
-                    r#"{{"db_id":{},"has_bucket_merkle":{},"has_onionpir":false,"has_onionpir_merkle":false}}"#,
-                    i,
-                    db.has_bucket_merkle()
+                    r#"{{"db_id":{},"has_onionpir":false,"has_onionpir_merkle":false}}"#,
+                    i
                 ));
             }
             json.push(']');
@@ -265,11 +263,11 @@ fn load_oram_only_database_v1(
         .map_err(|error| format!("{label}: proof_v2_dir {}: {error}", proof_v2_dir.display()))?;
     let evidence = BuildEvidence::decode(&bundle.build_evidence)
         .map_err(|error| format!("{label}: build evidence: {error}"))?;
-    if evidence.version != pir_db_attest::EVIDENCE_VERSION_V3 {
+    if evidence.version != pir_db_attest::EVIDENCE_VERSION_V4 {
         return Err(format!(
-            "{label}: build evidence is version {}, not version {}: only DB V3 databases are served",
+            "{label}: build evidence is version {}, not version {}: only DB V4 databases are served",
             evidence.version,
-            pir_db_attest::EVIDENCE_VERSION_V3
+            pir_db_attest::EVIDENCE_VERSION_V4
         ));
     }
     let (manifest, manifest_root) = pir_runtime_core::manifest::DbManifest::parse(
@@ -316,12 +314,17 @@ fn load_oram_only_database_v1(
             ))
         }
     };
+    let layout = evidence
+        .onion_layout_v2
+        .as_ref()
+        .ok_or_else(|| format!("{label}: DB V4 build evidence missing onion_layout_v2"))?;
     let mut db = MappedDatabase::direct_oram_only(
         descriptor,
         manifest,
         manifest_root,
-        evidence.index_bins_per_table as usize,
-        evidence.chunk_bins_per_table as usize,
+        layout.index_bins_per_table as usize,
+        layout.chunk_bins_per_table as usize,
+        layout.total_packed_entries as usize,
         anchor,
     )?;
     db.db_proof_v2 = Some(bundle);
@@ -394,8 +397,6 @@ async fn serve() {
             db_type,
             base_height: db_cfg.base_height,
             height: db_cfg.height,
-            index_params: INDEX_PARAMS,
-            chunk_params: CHUNK_PARAMS,
         };
         let proof_v2_dir = db_cfg.proof_v2_dir.as_ref().unwrap_or_else(|| {
             fatal_cli(format!(
@@ -411,12 +412,8 @@ async fn serve() {
             format!("Full:{}", db_cfg.height)
         };
         println!(
-            "[{}] INDEX bins={}, CHUNK bins={}, dpf_n_index={}, dpf_n_chunk={}",
-            type_label,
-            db.index.bins_per_table,
-            db.chunk.bins_per_table,
-            params::compute_dpf_n(db.index.bins_per_table),
-            params::compute_dpf_n(db.chunk.bins_per_table)
+            "[{}] INDEX bins={}, CHUNK bins={}, packed={}",
+            type_label, db.index_bins_per_table, db.chunk_bins_per_table, db.total_packed_entries
         );
         db_labels.push((i as u8, db_cfg.name.clone()));
         all_databases.push(db);

@@ -1,5 +1,5 @@
-//! Unified PIR WebSocket server: DPF and OnionPIR from one process.
-//! `--serve-queries` enables query requests; `--role primary` also loads
+//! Unified PIR WebSocket server: OnionPIR from one process.
+//! `--serve-queries` enables query requests; `--role primary` loads
 //! OnionPIR.
 //!
 //! Usage: `unified_server --help` prints the flag reference (`USAGE_V1`);
@@ -8,7 +8,6 @@
 
 mod dispatch;
 mod onion;
-mod scan_batch;
 mod state;
 
 // The connection loop, access policy, credits and shared requests live in
@@ -29,7 +28,6 @@ use runtime::config::ServerConfig;
 use runtime::db_proof::load_database_proof_bundle;
 use runtime::table::{DatabaseDescriptor, DatabaseType, MappedDatabase};
 
-use pir_core::params::{self, CHUNK_PARAMS, INDEX_PARAMS};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,7 +36,7 @@ use std::time::Instant;
 /// Flag reference printed by `--help`. Production values come from the
 /// reviewed run scripts and unit files, never from this text.
 pub(crate) const USAGE_V1: &str = "\
-unified_server - BitcoinPIR unified PIR server (DPF, OnionPIR)
+unified_server - BitcoinPIR unified PIR server (OnionPIR)
 
 usage: unified_server [FLAGS]           production flags come from the reviewed run
                                         scripts and unit files (docs/PRODUCTION_OPERATIONS.md)
@@ -56,7 +54,7 @@ attestation:   --vcek-dir DIR  --identity-key-path FILE  --identity-cert-path FI
                --identity-server-id ID
 credits:       --credit-issuer-url URL  --credit-issuer-pubkey FILE  --credit-server-id ID
                --require-credits
-access:        --access BACKEND=free|paid|best-effort[:N[:GAS_PER_HOUR]]  (BACKEND: dpf onion;
+access:        --access BACKEND=free|paid|best-effort[:N[:GAS_PER_HOUR]]  (BACKEND: onion;
                repeatable)  --free-threads N  --free-queue-wait-ms MS
                --api-key-file FILE  (`SHA256HEX LABEL` per line; listed keys are unmetered)
 ";
@@ -135,8 +133,6 @@ async fn main() {
                 db_type,
                 base_height: db_cfg.base_height,
                 height: db_cfg.height,
-                index_params: INDEX_PARAMS,
-                chunk_params: CHUNK_PARAMS,
             };
             let mut db =
                 load_runtime_database_v1(&db_path, descriptor).unwrap_or_else(|e| fatal_cli(e));
@@ -164,12 +160,11 @@ async fn main() {
                 format!("Full:{}", db_cfg.height)
             };
             println!(
-                "[{}] INDEX bins={}, CHUNK bins={}, dpf_n_index={}, dpf_n_chunk={}",
+                "[{}] INDEX bins={}, CHUNK bins={}, packed={}",
                 type_label,
-                db.index.bins_per_table,
-                db.chunk.bins_per_table,
-                params::compute_dpf_n(db.index.bins_per_table),
-                params::compute_dpf_n(db.chunk.bins_per_table)
+                db.index_bins_per_table,
+                db.chunk_bins_per_table,
+                db.total_packed_entries
             );
             db_paths.push((
                 i as u8,
@@ -187,8 +182,6 @@ async fn main() {
                 db_type: DatabaseType::Full,
                 base_height: 0,
                 height: 0,
-                index_params: INDEX_PARAMS,
-                chunk_params: CHUNK_PARAMS,
             },
         )
         .unwrap_or_else(|e| fatal_cli(e));
@@ -247,7 +240,6 @@ async fn main() {
         onionpir_txs,
         onionpir_infos,
         onionpir_merkle: onionpir_merkle_per_db,
-        dpf_scans: Default::default(),
     });
 
     front::spawn_meter_reports(Arc::clone(&server));

@@ -1,217 +1,5 @@
 use super::*;
 
-// ─── Batch encoding helpers ─────────────────────────────────────────────────
-
-/// Bounds on the declared DPF domain exponent (`n`, byte 0 of a
-/// serialized key) accepted from clients.
-///
-/// libdpf keys structurally require `n ≥ 7`: `DpfKey::from_bytes`
-/// computes `max_layer = n - 7` in u8 arithmetic, which underflows
-/// below that (a panic in debug builds, a bogus 200+-layer key in
-/// release). The upper bound caps the tree depth a client can make
-/// the server walk and keeps the `1 << (n - 7)` domain-size shifts
-/// in libdpf's eval sound. Real tables use `compute_dpf_n` ≈ 20–21;
-/// 32 (a 2^32-bin domain) leaves ample headroom for any future table.
-pub const MIN_DPF_DOMAIN_N: u8 = 7;
-pub const MAX_DPF_DOMAIN_N: u8 = 32;
-
-/// Validate the framing of a client-supplied serialized DPF key
-/// without constructing a `DpfKey`.
-///
-/// Mirrors the layout checks of `libdpf::DpfKey::from_bytes`
-/// (`[1B n][16B s0][1B t0][18B × (n−7) layers][16B final]`) plus the
-/// domain bounds above, so downstream `from_bytes` + `eval_partial`
-/// calls on an accepted blob cannot panic. Key *content* (seeds and
-/// correction words) is necessarily opaque — any value is a valid PRG
-/// seed.
-pub fn validate_dpf_key_bytes(bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() < 18 {
-        return Err(format!("key too short: {} bytes", bytes.len()));
-    }
-    let n = bytes[0];
-    if !(MIN_DPF_DOMAIN_N..=MAX_DPF_DOMAIN_N).contains(&n) {
-        return Err(format!(
-            "domain n={} outside [{}, {}]",
-            n, MIN_DPF_DOMAIN_N, MAX_DPF_DOMAIN_N
-        ));
-    }
-    let max_layer = (n - 7) as usize; // safe: n ≥ MIN_DPF_DOMAIN_N = 7
-    let expected_size = 1 + 16 + 1 + 18 * max_layer + 16;
-    if bytes.len() < expected_size {
-        return Err(format!(
-            "key length {} below expected {} for n={}",
-            bytes.len(),
-            expected_size,
-            n
-        ));
-    }
-    Ok(())
-}
-
-/// Wire format:
-///   [2B round_id][1B num_groups][1B keys_per_group]
-///   For each group:
-///     For each key (keys_per_group times):
-///       [2B key_len][key_data]
-pub(in crate::protocol) fn encode_batch_query(buf: &mut Vec<u8>, q: &BatchQuery) {
-    buf.extend_from_slice(&q.round_id.to_le_bytes());
-    buf.push(q.keys.len() as u8);
-    let keys_per_group = q.keys.first().map_or(0, |k| k.len()) as u8;
-    buf.push(keys_per_group);
-    for group_keys in &q.keys {
-        for k in group_keys {
-            buf.extend_from_slice(&(k.len() as u16).to_le_bytes());
-            buf.extend_from_slice(k);
-        }
-    }
-    // Trailing db_id byte: only appended when non-zero for backward compatibility.
-    if q.db_id != 0 {
-        buf.push(q.db_id);
-    }
-}
-
-/// `min_keys_per_group` lets the opcode-aware caller enforce a per-level
-/// floor: INDEX batches must carry both cuckoo-position keys per group
-/// (`INDEX_CUCKOO_NUM_HASHES = 2`), or the eval path would index
-/// `key_refs[0]`/`key_refs[1]` out of bounds. CHUNK and Merkle sibling
-/// batches pass 0 (any count up to the cap is processable).
-pub(in crate::protocol) fn decode_batch_query(
-    data: &[u8],
-    min_keys_per_group: usize,
-) -> io::Result<BatchQuery> {
-    let mut pos = 0;
-    if data.len() < 4 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "batch query too short",
-        ));
-    }
-    let round_id = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap());
-    pos += 2;
-    let num_groups = data[pos] as usize;
-    pos += 1;
-    let keys_per_group = data[pos] as usize;
-    pos += 1;
-    // Cap the attacker-controlled keys_per_group at decode time (S2/S3):
-    // the DPF eval fast path tracks per-key bits in a fixed
-    // [bool; MAX_KEYS_PER_GROUP] array, so larger counts are unsound
-    // downstream. Legitimate clients send 2 keys per group (INDEX/CHUNK
-    // cuckoo hashes) or 1 (Merkle sibling batches). `num_groups` needs
-    // no extra cap: it is a single wire byte (≤ 255) and handlers clamp
-    // it to the table's k.
-    if keys_per_group > crate::eval::MAX_KEYS_PER_GROUP {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "keys_per_group {} exceeds maximum {}",
-                keys_per_group,
-                crate::eval::MAX_KEYS_PER_GROUP
-            ),
-        ));
-    }
-    if num_groups > 0 && keys_per_group < min_keys_per_group {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "keys_per_group {} below required {}",
-                keys_per_group, min_keys_per_group
-            ),
-        ));
-    }
-    let mut keys = Vec::with_capacity(num_groups);
-    for _ in 0..num_groups {
-        let mut group_keys = Vec::with_capacity(keys_per_group);
-        for _ in 0..keys_per_group {
-            if pos + 2 > data.len() {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated key"));
-            }
-            let len = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap()) as usize;
-            pos += 2;
-            if pos + len > data.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "truncated key data",
-                ));
-            }
-            let key = &data[pos..pos + len];
-            // Reject malformed DPF key blobs at decode time (S1):
-            // `DpfKey::from_bytes` is not panic-safe on adversarial
-            // bytes, and the eval layer assumes well-framed keys.
-            validate_dpf_key_bytes(key).map_err(|e| {
-                io::Error::new(io::ErrorKind::InvalidData, format!("bad DPF key: {}", e))
-            })?;
-            group_keys.push(key.to_vec());
-            pos += len;
-        }
-        keys.push(group_keys);
-    }
-    // Read trailing db_id if present (backward compatible: old clients don't send it).
-    let db_id = if pos < data.len() { data[pos] } else { 0 };
-    Ok(BatchQuery {
-        level: 0,
-        round_id,
-        db_id,
-        keys,
-    })
-}
-
-pub(in crate::protocol) fn encode_batch_result(buf: &mut Vec<u8>, r: &BatchResult) {
-    buf.extend_from_slice(&r.round_id.to_le_bytes());
-    buf.push(r.results.len() as u8);
-    let results_per_group = r.results.first().map_or(0, |r| r.len()) as u8;
-    buf.push(results_per_group);
-    for group_results in &r.results {
-        for res in group_results {
-            buf.extend_from_slice(&(res.len() as u16).to_le_bytes());
-            buf.extend_from_slice(res);
-        }
-    }
-}
-
-pub(in crate::protocol) fn decode_batch_result(data: &[u8]) -> io::Result<BatchResult> {
-    let mut pos = 0;
-    if data.len() < 4 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "batch result too short",
-        ));
-    }
-    let round_id = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap());
-    pos += 2;
-    let num_groups = data[pos] as usize;
-    pos += 1;
-    let results_per_group = data[pos] as usize;
-    pos += 1;
-    let mut results = Vec::with_capacity(num_groups);
-    for _ in 0..num_groups {
-        let mut group_results = Vec::with_capacity(results_per_group);
-        for _ in 0..results_per_group {
-            if pos + 2 > data.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "truncated result",
-                ));
-            }
-            let len = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap()) as usize;
-            pos += 2;
-            if pos + len > data.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "truncated result data",
-                ));
-            }
-            group_results.push(data[pos..pos + len].to_vec());
-            pos += len;
-        }
-        results.push(group_results);
-    }
-    Ok(BatchResult {
-        level: 0,
-        round_id,
-        results,
-    })
-}
-
 // ─── TEE ORAM encoding helpers ─────────────────────────────────────────────
 
 pub(in crate::protocol) fn encode_oram_lookup_request(buf: &mut Vec<u8>, q: &OramLookupRequestV3) {
@@ -389,10 +177,9 @@ pub(in crate::protocol) const CATALOG_EXT_V1: u8 = 0x01;
 /// Marker of the schema block that follows the seed block: per entry,
 /// `[schema version][script-key bytes][tag bytes]`.
 pub(in crate::protocol) const CATALOG_EXT_V2: u8 = 0x02;
-/// The schema tuple of a DB V3 database, the only one there is: 32-byte
-/// SHA-256 script keys and 8-byte tags.
-pub(in crate::protocol) const CATALOG_SCHEMA_V3: [u8; 3] = [
-    3,
+/// The schema tuple of a DB V4 database: 32-byte SHA-256 script keys and 8-byte tags.
+pub(in crate::protocol) const CATALOG_SCHEMA_V4: [u8; 3] = [
+    4,
     pir_core::params::SCRIPT_HASH_V3_SIZE as u8,
     pir_core::params::TAG_V3_SIZE as u8,
 ];
@@ -406,8 +193,7 @@ pub(in crate::protocol) const ANCHOR_KIND_DELTA: u8 = 2;
 ///   [1B num_databases]
 ///   Per database:
 ///     [1B db_id][1B db_type][1B name_len][name bytes][4B base_height][4B height]
-///     [4B index_bins][4B chunk_bins][1B index_k][1B chunk_k]
-///     [8B tag_seed][1B dpf_n_index][1B dpf_n_chunk][1B has_bucket_merkle]
+///     [4B index_bins][4B chunk_bins][1B index_k][1B chunk_k][8B tag_seed]
 ///   Seed block:
 ///     [1B CATALOG_EXT_V1]
 ///     Per database, in the same order:
@@ -415,7 +201,7 @@ pub(in crate::protocol) const ANCHOR_KIND_DELTA: u8 = 2;
 ///       anchor_kind 1 → [36B ChainAnchor]; 2 → [72B DeltaAnchor]; 0 → none
 ///   Schema block:
 ///     [1B CATALOG_EXT_V2]
-///     Per database, in the same order: [3B CATALOG_SCHEMA_V3]
+///     Per database, in the same order: [3B CATALOG_SCHEMA_V4]
 pub(in crate::protocol) fn encode_db_catalog(buf: &mut Vec<u8>, cat: &DatabaseCatalog) {
     buf.push(cat.databases.len() as u8);
     for entry in &cat.databases {
@@ -431,9 +217,6 @@ pub(in crate::protocol) fn encode_db_catalog(buf: &mut Vec<u8>, cat: &DatabaseCa
         buf.push(entry.index_k);
         buf.push(entry.chunk_k);
         buf.extend_from_slice(&entry.tag_seed.to_le_bytes());
-        buf.push(entry.dpf_n_index);
-        buf.push(entry.dpf_n_chunk);
-        buf.push(if entry.has_bucket_merkle { 1 } else { 0 });
     }
     buf.push(CATALOG_EXT_V1);
     for entry in &cat.databases {
@@ -443,7 +226,7 @@ pub(in crate::protocol) fn encode_db_catalog(buf: &mut Vec<u8>, cat: &DatabaseCa
     }
     buf.push(CATALOG_EXT_V2);
     for _ in &cat.databases {
-        buf.extend_from_slice(&CATALOG_SCHEMA_V3);
+        buf.extend_from_slice(&CATALOG_SCHEMA_V4);
     }
 }
 
@@ -478,8 +261,8 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
         }
         let name = String::from_utf8_lossy(&data[pos..pos + name_len]).to_string();
         pos += name_len;
-        // base_height(4) + height(4) + index_bins(4) + chunk_bins(4) + index_k(1) + chunk_k(1) + tag_seed(8) + dpf_n_index(1) + dpf_n_chunk(1) + has_bucket_merkle(1) = 29
-        if pos + 29 > data.len() {
+        // base_height(4) + height(4) + index_bins(4) + chunk_bins(4) + index_k(1) + chunk_k(1) + tag_seed(8) = 26
+        if pos + 26 > data.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "truncated catalog fields",
@@ -499,12 +282,6 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
         pos += 1;
         let tag_seed = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
         pos += 8;
-        let dpf_n_index = data[pos];
-        pos += 1;
-        let dpf_n_chunk = data[pos];
-        pos += 1;
-        let has_bucket_merkle = data[pos] != 0;
-        pos += 1;
         databases.push(DatabaseCatalogEntry {
             db_id,
             db_type,
@@ -516,9 +293,6 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
             index_k,
             chunk_k,
             tag_seed,
-            dpf_n_index,
-            dpf_n_chunk,
-            has_bucket_merkle,
             // Filled from the seed block below.
             index_master_seed: 0,
             chunk_master_seed: 0,
@@ -549,11 +323,11 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
         pos += 1;
         entry.anchor = decode_anchor_ext(anchor_kind, data, &mut pos)?;
     }
-    // Schema block: every database is DB V3.
+    // Schema block: every database is DB V4.
     if data.get(pos) != Some(&CATALOG_EXT_V2) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "catalog has no schema block: its databases are not DB V3",
+            "catalog has no schema block: its databases are not DB V4",
         ));
     }
     pos += 1;
@@ -565,11 +339,11 @@ pub(in crate::protocol) fn decode_db_catalog(data: &[u8]) -> io::Result<Database
             ));
         };
         pos += 3;
-        if tuple != CATALOG_SCHEMA_V3 {
+        if tuple != CATALOG_SCHEMA_V4 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "database {} has schema tuple {tuple:?}, not DB V3 {CATALOG_SCHEMA_V3:?}",
+                    "database {} has schema tuple {tuple:?}, not DB V4 {CATALOG_SCHEMA_V4:?}",
                     entry.db_id
                 ),
             ));
