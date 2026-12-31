@@ -53,397 +53,6 @@ mod announce_dispatch_tests {
     }
 }
 
-mod harmony_dos_guard_tests {
-    //! S4/S5 guards for this binary's inline Harmony handlers. With the release profile's
-    //! `panic = 'abort'`, each unguarded path was a single-frame
-    //! unauthenticated full-process kill.
-    //!
-    //! Exercised through the free-function seams
-    //! (`harmony_query_response`, `harmony_batch_response`,
-    //! `validate_harmony_hints_request`, `compute_hints_for_group`)
-    //! because the full `UnifiedServerData` needs a multi-GB
-    //! checkpoint to boot — same pattern as `announce_dispatch_tests`.
-    use super::*;
-    use pir_core::cuckoo::{write_header_with_anchor_v3, HeaderAnchor};
-    use pir_core::seeds::ChainAnchor;
-    use runtime::table::MappedSubTable;
-    use std::io::Write as _;
-
-    /// bins_per_table for the synthetic test DB (mirrors the
-    /// pir-runtime-core dos_guard_tests geometry).
-    const TEST_BINS: usize = 256;
-
-    static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    fn temp_suffix() -> String {
-        let n = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        format!(
-            "{}_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            n,
-        )
-    }
-
-    fn temp_path(tag: &str) -> std::path::PathBuf {
-        let mut p = std::env::temp_dir();
-        p.push(format!("unified_dos_{}_{}.bin", tag, temp_suffix()));
-        p
-    }
-
-    fn write_subtable_file(
-        path: &std::path::Path,
-        params: &pir_core::params::TableParams,
-        bins_per_table: usize,
-    ) {
-        let bin_size = params.bin_size();
-        let anchor = HeaderAnchor::Snapshot(ChainAnchor {
-            block_hash: [7; 32],
-            block_height: 976_083,
-        });
-        let mut bytes = write_header_with_anchor_v3(params, bins_per_table, 0, &anchor);
-        for g in 0..params.k {
-            for bin in 0..bins_per_table {
-                let marker = (g as u8) ^ (bin as u8);
-                bytes.extend(std::iter::repeat_n(marker, bin_size));
-            }
-        }
-        std::fs::File::create(path)
-            .unwrap()
-            .write_all(&bytes)
-            .unwrap();
-    }
-
-    /// Write a cuckoo file with k groups of TEST_BINS bins, every byte of
-    /// bin `b` in group `g` set to `g ^ b`, then mmap it.
-    fn make_subtable(tag: &str, params: pir_core::params::TableParams) -> MappedSubTable {
-        let path = temp_path(tag);
-        write_subtable_file(&path, &params, TEST_BINS);
-        let st = MappedSubTable::try_load(&path, params).unwrap();
-        // mmap keeps the inode alive; unlink immediately so failing
-        // tests don't leak temp files.
-        std::fs::remove_file(&path).ok();
-        st
-    }
-
-    /// Synthetic DB with one bucket-Merkle INDEX sibling level so the
-    /// sibling branches of `harmony_level_table` are reachable.
-    fn make_db() -> MappedDatabase {
-        MappedDatabase {
-            descriptor: DatabaseDescriptor {
-                name: "dos-test".into(),
-                db_type: DatabaseType::Full,
-                base_height: 0,
-                height: 0,
-                index_params: INDEX_PARAMS.clone(),
-                chunk_params: CHUNK_PARAMS.clone(),
-            },
-            index: make_subtable("idx", INDEX_PARAMS.clone()),
-            chunk: make_subtable("chk", CHUNK_PARAMS.clone()),
-            bucket_merkle_index_siblings: vec![make_subtable("isib0", INDEX_PARAMS.clone())],
-            bucket_merkle_chunk_siblings: Vec::new(),
-            bucket_merkle_tree_tops: None,
-            bucket_merkle_roots: None,
-            bucket_merkle_root: None,
-            manifest_root: None,
-            manifest: None,
-            db_proof_v2: None,
-        }
-    }
-
-    fn expect_error(resp: Response, needle: &str) {
-        match resp {
-            Response::Error(msg) => {
-                assert!(msg.contains(needle), "error {:?} missing {:?}", msg, needle)
-            }
-            other => panic!("expected Error, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn mmap_table_access_matches_direct_group_slice() {
-        let db = make_db();
-        let access = MmapCuckooTable::new(&db.chunk, db.chunk.params.bin_size());
-        let group_id = 4usize;
-        let indices = [0usize, 17, TEST_BINS - 1];
-
-        let mut via_access = Vec::new();
-        for idx in indices {
-            access.append_entry(group_id, idx, &mut via_access).unwrap();
-        }
-
-        let entry_size = db.chunk.params.bin_size();
-        let group_bytes = db.chunk.group_bytes(group_id);
-        let mut direct = Vec::new();
-        for idx in indices {
-            let off = idx * entry_size;
-            direct.extend_from_slice(&group_bytes[off..off + entry_size]);
-        }
-
-        assert_eq!(via_access, direct);
-    }
-
-    // ─── S4: wire group_id slices the mmap ──────────────────────────────
-
-    #[test]
-    fn batch_query_group_id_out_of_range_returns_error() {
-        let db = make_db();
-        let q = HarmonyBatchQuery {
-            level: 1,
-            round_id: 7,
-            sub_queries_per_group: 1,
-            items: vec![HarmonyBatchItem {
-                group_id: 250,
-                sub_queries: vec![vec![0]],
-            }],
-            db_id: 0,
-        };
-        expect_error(harmony_batch_response(&db, &q), "out of range");
-    }
-
-    #[test]
-    fn batch_query_unknown_level_returns_error() {
-        // Sibling levels that don't exist for this DB (INDEX sib L1,
-        // any CHUNK sib) and junk levels all map to a clean error.
-        let db = make_db();
-        for level in [2u8, 11, 19, 20, 29, 42, 255] {
-            let q = HarmonyBatchQuery {
-                level,
-                round_id: 0,
-                sub_queries_per_group: 1,
-                items: vec![HarmonyBatchItem {
-                    group_id: 0,
-                    sub_queries: vec![vec![0]],
-                }],
-                db_id: 0,
-            };
-            expect_error(harmony_batch_response(&db, &q), "invalid level");
-        }
-    }
-
-    // ─── S5: index count drives the pre-allocation ───────────────────────
-
-    #[test]
-    fn batch_query_too_many_indices_returns_error() {
-        let db = make_db();
-        let q = HarmonyBatchQuery {
-            level: 0,
-            round_id: 0,
-            sub_queries_per_group: 1,
-            items: vec![HarmonyBatchItem {
-                group_id: 0,
-                sub_queries: vec![vec![0; TEST_BINS + 1]],
-            }],
-            db_id: 0,
-        };
-        expect_error(harmony_batch_response(&db, &q), "too many indices");
-    }
-
-    // ─── Happy paths: legitimate traffic is byte-identical ───────────────
-
-    #[test]
-    fn batch_query_serves_main_and_sibling_levels_and_zero_fills() {
-        let db = make_db();
-        // level 10 = INDEX sibling L0 — exists in make_db.
-        for level in [0u8, 1, 10] {
-            let (sub_table, bin_size, _) = harmony_level_table(&db, level).unwrap();
-            assert_eq!(sub_table.bins_per_table, TEST_BINS);
-            let q = HarmonyBatchQuery {
-                level,
-                round_id: 4,
-                sub_queries_per_group: 1,
-                // One in-range index and one out-of-range *value*
-                // (zero-filled — pre-existing wire behavior).
-                items: vec![HarmonyBatchItem {
-                    group_id: 2,
-                    sub_queries: vec![vec![1, TEST_BINS as u32]],
-                }],
-                db_id: 0,
-            };
-            match harmony_batch_response(&db, &q) {
-                Response::HarmonyBatchResult(r) => {
-                    assert_eq!(r.level, level);
-                    assert_eq!(r.items.len(), 1);
-                    let data = &r.items[0].sub_results[0];
-                    assert_eq!(data.len(), 2 * bin_size);
-                    assert!(data[..bin_size].iter().all(|&b| b == 2u8 ^ 1u8));
-                    assert!(data[bin_size..].iter().all(|&b| b == 0));
-                }
-                other => panic!(
-                    "level {}: expected HarmonyBatchResult, got {:?}",
-                    level, other
-                ),
-            }
-        }
-    }
-
-    // ─── REQ_HARMONY_HINTS pre-validation + total hint computation ──────
-
-    #[test]
-    fn hints_validation_rejects_bad_level_group_and_count() {
-        let db = make_db();
-        // Unknown levels (11 = INDEX sib L1 doesn't exist, 20 = no
-        // CHUNK sibs at all).
-        for level in [2u8, 11, 20, 42] {
-            assert!(validate_harmony_hints_request(&db, level, &[0]).is_err());
-        }
-        // group_id ≥ k (k = 75 for INDEX).
-        assert!(validate_harmony_hints_request(&db, 0, &[0, 74]).is_ok());
-        assert!(validate_harmony_hints_request(&db, 0, &[75]).is_err());
-        assert!(validate_harmony_hints_request(&db, 0, &[250]).is_err());
-        // More group_ids than groups (duplicate-amplification cap).
-        let too_many = vec![0u8; INDEX_PARAMS.k + 1];
-        assert!(validate_harmony_hints_request(&db, 0, &too_many).is_err());
-        // The full legitimate sweep 0..k is accepted for every level
-        // that exists.
-        for (level, k) in [
-            (0u8, INDEX_PARAMS.k),
-            (1, CHUNK_PARAMS.k),
-            (10, INDEX_PARAMS.k),
-        ] {
-            let all: Vec<u8> = (0..k as u8).collect();
-            assert!(validate_harmony_hints_request(&db, level, &all).is_ok());
-        }
-    }
-
-    #[test]
-    fn compute_hints_invalid_level_returns_err_not_panic() {
-        // Previously `panic!("invalid hint level {}")` inside the rayon
-        // pool → abort.
-        let db = make_db();
-        let key = [7u8; 16];
-        let backend = hint_pool::default_prp_backend();
-        assert!(compute_hints_for_group(&db, &key, backend, 42, 0).is_err());
-        assert!(compute_hints_for_group(&db, &key, backend, 11, 0).is_err());
-    }
-
-    #[test]
-    fn compute_hints_group_out_of_range_returns_err_not_panic() {
-        // Previously sliced the mmap at group 250 of 75 → panic → abort.
-        let db = make_db();
-        let key = [7u8; 16];
-        assert!(
-            compute_hints_for_group(&db, &key, hint_pool::default_prp_backend(), 0, 250).is_err()
-        );
-    }
-
-    #[test]
-    fn compute_hints_happy_path_still_serves() {
-        let db = make_db();
-        let key = [7u8; 16];
-        let (group_id, n, t, m, flat) =
-            compute_hints_for_group(&db, &key, hint_pool::default_prp_backend(), 0, 3)
-                .expect("legitimate hint request must still be served");
-        assert_eq!(group_id, 3);
-        assert!(n as usize >= TEST_BINS);
-        assert!(t > 0 && m > 0);
-        assert_eq!(flat.len(), m as usize * db.index.params.bin_size());
-    }
-
-    /// A connection that stops taking hint records must not hold the pool
-    /// that computes them, and every record must still arrive.
-    #[test]
-    fn hint_stream_leaves_its_pool_free_while_nobody_reads() {
-        let db = Arc::new(make_db());
-        let key = [7u8; 16];
-        let backend = hint_pool::default_prp_backend();
-        let group_ids: Vec<u8> = (0..INDEX_PARAMS.k as u8).collect();
-        let pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(2)
-                .build()
-                .unwrap(),
-        );
-        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        {
-            let (db, pool, group_ids) = (db.clone(), pool.clone(), group_ids.clone());
-            rt.spawn_blocking(move || {
-                stream_hints(&db, Some(&pool), &key, backend, 0, &group_ids, &tx)
-            });
-        }
-
-        // Nobody reads: the stream fills the channel and stops there.
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while rx.len() < 2 {
-            assert!(Instant::now() < deadline, "the hint stream never started");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let (ran, has_run) = std::sync::mpsc::channel();
-        pool.spawn(move || {
-            let _ = ran.send(());
-        });
-        let pool_was_free = has_run.recv_timeout(Duration::from_secs(10)).is_ok();
-
-        // Reading again lets the stream finish, whatever the pool did.
-        let mut records = Vec::new();
-        while let Some(record) = rx.blocking_recv() {
-            records.push(record);
-        }
-        assert!(pool_was_free, "the stalled hint stream held its pool");
-        records.sort_by_key(|record| record.0);
-        let solo: Vec<_> = group_ids
-            .iter()
-            .map(|&group| compute_hints_for_group(&db, &key, backend, 0, group).unwrap())
-            .collect();
-        assert_eq!(records, solo);
-    }
-
-    #[test]
-    fn compute_hints_unsupported_backend_returns_err() {
-        let db = make_db();
-        let error = compute_hints_for_group(&db, &[7u8; 16], 0xfe, 0, 3).unwrap_err();
-        assert!(error.contains("unsupported"));
-    }
-
-    #[test]
-    fn v2_half_pending_token_rejects_a_different_database_id() {
-        assert!(validate_harmony_v2_half_database(0, 0).is_ok());
-        assert!(validate_harmony_v2_half_database(7, 7).is_ok());
-        let error = validate_harmony_v2_half_database(0, 1).unwrap_err();
-        assert!(error.contains("bound to db 0"));
-        assert!(error.contains("requested db 1"));
-    }
-
-    #[test]
-    fn compute_hints_aes256_matches_remote_client_and_rejects_short_key() {
-        let db = make_db();
-        let key256 = [0x6du8; 32];
-        let short_key = [0x6du8; 16];
-
-        assert!(
-            compute_hints_for_group(&db, &short_key, harmonypir::remote::PRP_HMR12_256, 0, 0)
-                .is_err()
-        );
-
-        let mut backends = vec![harmonypir::remote::PrpBackend::Hmr12Aes256];
-        #[cfg(feature = "fastprp")]
-        backends.push(harmonypir::remote::PrpBackend::FastPrpAes256);
-
-        for backend in backends {
-            let (gid, n, t, m, flat) = compute_hints_for_group(&db, &key256, backend as u8, 0, 2)
-                .expect("valid 256-bit hint computation");
-            assert_eq!(gid, 2);
-            let mut client = harmonypir::remote::RemoteClient::new_with_backend(
-                db.index.bins_per_table as u32,
-                db.index.params.bin_size() as u32,
-                0,
-                &key256,
-                2,
-                backend,
-            )
-            .unwrap();
-            assert_eq!(client.padded_n(), n);
-            assert_eq!(client.segment_size(), t);
-            assert_eq!(client.segment_count(), m);
-            client.load_hints(&flat).unwrap();
-        }
-    }
-}
-
 mod cli_informational_tests {
     //! `--help`/`--version` are answered before the parser runs.
     use super::*;
@@ -959,8 +568,6 @@ mod db_v3_info_json_pin {
             onionpir_txs: vec![None],
             onionpir_infos: vec![Some(info)],
             onionpir_merkle: vec![Some(merkle)],
-            hint_pools: BTreeMap::new(),
-            v2_half_pending: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             dpf_scans: Default::default(),
         }
     }
@@ -981,7 +588,7 @@ mod db_v3_info_json_pin {
 
     /// `@INDEX_ROOTS@` / `@CHUNK_ROOTS@` stand for the 75 and 80 quoted
     /// per-group roots (root `g` is 32 bytes of `g`).
-    const EXPECTED: &str = r#"{"index_bins_per_table":8,"chunk_bins_per_table":16,"index_k":75,"chunk_k":80,"tag_seed":"0x44b9646a0dc68049","index_dpf_n":3,"chunk_dpf_n":4,"index_slots_per_bin":4,"index_slot_size":13,"chunk_slots_per_bin":3,"chunk_slot_size":44,"role":"primary","schema_version":3,"script_hash_len":32,"tag_size":8,"onionpir":{"total_packed_entries":1736981,"index_bins_per_table":9728,"chunk_bins_per_table":37000,"tag_seed":"0x44b9646a0dc68049","index_master_seed":"0x4db844a8899d075b","chunk_master_seed":"0x50351c017677d181","index_k":75,"chunk_k":80,"index_slots_per_bin":494,"index_slot_size":15,"chunk_slots_per_bin":1,"chunk_slot_size":7680},"onionpir_merkle":{"arity":2,"super_root":"abababababababababababababababababababababababababababababababab","tree_tops_hash":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","tree_tops_size":3,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}},"merkle_bucket":{"arity":8,"index_levels":[],"chunk_levels":[{"dpf_n":1,"bins_per_table":2}],"index_roots":[@INDEX_ROOTS@],"chunk_roots":[@CHUNK_ROOTS@],"super_root":"9999999999999999999999999999999999999999999999999999999999999999","tree_tops_hash":"9d7aebb2cb7b9f38b45b04923c9f7caa9f3f22719015fade69a181235982e784","tree_tops_size":640},"databases":[{"db_id":0,"has_bucket_merkle":true,"has_onionpir":false,"has_onionpir_merkle":true,"schema_version":3,"script_hash_len":32,"tag_size":8,"index_slot_size":13,"onionpir":{"total_packed_entries":1736981,"index_bins_per_table":9728,"chunk_bins_per_table":37000,"tag_seed":"0x44b9646a0dc68049","index_k":75,"chunk_k":80,"index_slots_per_bin":494,"index_slot_size":15,"chunk_slots_per_bin":1,"chunk_slot_size":7680},"merkle_bucket":{"arity":8,"index_levels":[],"chunk_levels":[{"dpf_n":1,"bins_per_table":2}],"index_roots":[@INDEX_ROOTS@],"chunk_roots":[@CHUNK_ROOTS@],"super_root":"9999999999999999999999999999999999999999999999999999999999999999","tree_tops_hash":"9d7aebb2cb7b9f38b45b04923c9f7caa9f3f22719015fade69a181235982e784","tree_tops_size":640},"onionpir_merkle":{"arity":2,"super_root":"abababababababababababababababababababababababababababababababab","tree_tops_hash":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","tree_tops_size":3,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}}}],"gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":0,"dpf_chunk_round":0,"dpf_index_sibling_pass":[],"dpf_chunk_sibling_pass":[0],"tree_tops":5,"onion_register_keys":200,"onion_index_query":84050,"onion_chunk_query":214774,"harmony_pool_entry":2,"harmony_index_sibling_set":[],"harmony_chunk_sibling_set":[0],"harmony_query_index":0,"harmony_query_chunk":0}}},"credits":{"enabled":false,"required":false,"access":{"dpf":{"mode":"free"},"harmony":{"mode":"free"},"onion":{"mode":"free"},"oram":{"mode":"free"}},"free_queue_wait_ms":10000},"started_at_unix":1700000000}"#;
+    const EXPECTED: &str = r#"{"index_bins_per_table":8,"chunk_bins_per_table":16,"index_k":75,"chunk_k":80,"tag_seed":"0x44b9646a0dc68049","index_dpf_n":3,"chunk_dpf_n":4,"index_slots_per_bin":4,"index_slot_size":13,"chunk_slots_per_bin":3,"chunk_slot_size":44,"role":"primary","schema_version":3,"script_hash_len":32,"tag_size":8,"onionpir":{"total_packed_entries":1736981,"index_bins_per_table":9728,"chunk_bins_per_table":37000,"tag_seed":"0x44b9646a0dc68049","index_master_seed":"0x4db844a8899d075b","chunk_master_seed":"0x50351c017677d181","index_k":75,"chunk_k":80,"index_slots_per_bin":494,"index_slot_size":15,"chunk_slots_per_bin":1,"chunk_slot_size":7680},"onionpir_merkle":{"arity":2,"super_root":"abababababababababababababababababababababababababababababababab","tree_tops_hash":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","tree_tops_size":3,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}},"merkle_bucket":{"arity":8,"index_levels":[],"chunk_levels":[{"dpf_n":1,"bins_per_table":2}],"index_roots":[@INDEX_ROOTS@],"chunk_roots":[@CHUNK_ROOTS@],"super_root":"9999999999999999999999999999999999999999999999999999999999999999","tree_tops_hash":"9d7aebb2cb7b9f38b45b04923c9f7caa9f3f22719015fade69a181235982e784","tree_tops_size":640},"databases":[{"db_id":0,"has_bucket_merkle":true,"has_onionpir":false,"has_onionpir_merkle":true,"schema_version":3,"script_hash_len":32,"tag_size":8,"index_slot_size":13,"onionpir":{"total_packed_entries":1736981,"index_bins_per_table":9728,"chunk_bins_per_table":37000,"tag_seed":"0x44b9646a0dc68049","index_k":75,"chunk_k":80,"index_slots_per_bin":494,"index_slot_size":15,"chunk_slots_per_bin":1,"chunk_slot_size":7680},"merkle_bucket":{"arity":8,"index_levels":[],"chunk_levels":[{"dpf_n":1,"bins_per_table":2}],"index_roots":[@INDEX_ROOTS@],"chunk_roots":[@CHUNK_ROOTS@],"super_root":"9999999999999999999999999999999999999999999999999999999999999999","tree_tops_hash":"9d7aebb2cb7b9f38b45b04923c9f7caa9f3f22719015fade69a181235982e784","tree_tops_size":640},"onionpir_merkle":{"arity":2,"super_root":"abababababababababababababababababababababababababababababababab","tree_tops_hash":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","tree_tops_size":3,"in_bin_levels":8,"index":{"k":75},"data":{"k":1}}}],"gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":0,"dpf_chunk_round":0,"dpf_index_sibling_pass":[],"dpf_chunk_sibling_pass":[0],"tree_tops":5,"onion_register_keys":200,"onion_index_query":84050,"onion_chunk_query":214774}}},"credits":{"enabled":false,"required":false,"access":{"dpf":{"mode":"free"},"onion":{"mode":"free"},"oram":{"mode":"free"}},"free_queue_wait_ms":10000},"started_at_unix":1700000000}"#;
 }
 
 mod removed_request_tests {
@@ -1078,8 +685,6 @@ mod removed_request_tests {
             onionpir_txs: vec![Some(Arc::new(onion_tx))],
             onionpir_infos: vec![None],
             onionpir_merkle: vec![None],
-            hint_pools: BTreeMap::new(),
-            v2_half_pending: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             dpf_scans: Default::default(),
         })
     }
@@ -1136,10 +741,19 @@ mod removed_request_tests {
         // A Direct ORAM lookup of one 20-byte script key.
         let mut oram_lookup = vec![0u8, 1, 0];
         oram_lookup.extend_from_slice(&[7u8; 20]);
-        let cases: [(u8, &[u8]); 8] = [
-            (0x02, &[]),          // catalog
-            (0x0a, &[0]),         // proof bundle version 1 of database 0
-            (0x0a, &[]),          // the same, malformed
+        let cases: [(u8, &[u8]); 17] = [
+            (0x02, &[]),  // catalog
+            (0x0a, &[0]), // proof bundle version 1 of database 0
+            (0x0a, &[]),  // the same, malformed
+            (0x40, &[]),  // retired HarmonyPIR opcodes
+            (0x41, &[]),
+            (0x42, &[]),
+            (0x43, &[]),
+            (0x44, &[]),
+            (0x46, &[]),
+            (0x47, &[]),
+            (0x48, &[]),
+            (0x49, &[]),
             (0x53, &onion_query), // OnionPIR INDEX Merkle sibling query
             (0x55, &onion_query), // OnionPIR DATA Merkle sibling query
             (0x53, &[]),

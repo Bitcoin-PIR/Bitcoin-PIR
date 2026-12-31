@@ -2,7 +2,7 @@
 //!
 //! Phase 2+ observability tail: wires a [`tracing-wasm`] subscriber into the
 //! browser so the `#[tracing::instrument]` spans laid down on `DpfClient`,
-//! `HarmonyClient`, `OnionClient`, `WsConnection`, and
+//! `OnionClient`, `WsConnection`, and
 //! `WasmWebSocketTransport` in Phase 1 surface in the browser DevTools
 //! console.
 //!
@@ -14,7 +14,7 @@
 //! initTracingSubscriber();               // once at app startup
 //!
 //! // All PIR operations now emit spans to the browser console.
-//! // Span fields include `backend = "dpf" / "harmony" / "onion"` plus
+//! // Span fields include `backend = "dpf" / "onion"` plus
 //! // per-method scalars (db_id, step name, height, batch size, etc.).
 //! ```
 //!

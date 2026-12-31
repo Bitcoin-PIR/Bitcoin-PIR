@@ -20,7 +20,7 @@ pub struct BuildParamsV3 {
 }
 
 impl BuildParamsV3 {
-    /// Current DB V3 constants around the DPF/Harmony bin counts and the
+    /// Current DB V3 constants around the DPF bin counts and the
     /// typed Onion layout. The Onion tables have their own bin counts.
     pub fn current(
         index_bins_per_table: u32,

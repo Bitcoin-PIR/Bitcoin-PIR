@@ -50,12 +50,8 @@ pub struct Front {
     /// Operator-issued API keys (`--api-key-file`); `None` keeps
     /// `REQ_API_KEY` refused (docs/CREDITS.md "API keys").
     pub api_keys: Option<ApiKeysV1>,
-    /// Whether this server accepts `REQ_HARMONY_HINTS` /
-    /// `REQ_HARMONY_HINTS_V2` opcodes (set via `--serve-hints`).
-    /// Mirrors `CliArgs::serve_hints`. Gated in the connection loop.
-    pub serve_hints: bool,
-    /// Whether this server accepts PIR query opcodes (DPF + OnionPIR +
-    /// HarmonyPIR query phase). Mirrors `CliArgs::serve_queries`.
+    /// Whether this server accepts PIR query opcodes (DPF + OnionPIR).
+    /// Mirrors `CliArgs::serve_queries`.
     pub serve_queries: bool,
     /// Direct ORAM only (the `oram_server` binary): the databases carry no
     /// table data, so every other query request is refused.
@@ -333,7 +329,6 @@ impl Front {
             credits,
             access,
             api_keys,
-            serve_hints: args.serve_hints,
             serve_queries: args.serve_queries,
             oram_only,
             started_at_unix: SystemTime::now()

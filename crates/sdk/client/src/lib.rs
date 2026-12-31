@@ -4,11 +4,7 @@
 //!
 //! - **DPF** (`DpfClient`): Two-server client using Distributed Point Functions.
 //!   This is the recommended backend for production use.
-//! - **HarmonyPIR** (`HarmonyClient`): Two-server client with offline hint phase.
-//!   Connects to a separate hint server and query server; enable the `fastprp` or
-//!   `alf` cargo feature to select a faster PRP backend.
 //! - **OnionPIR** (`OnionClient`): Single-server FHE-based client.
-//!   Currently a placeholder - requires FHE library integration.
 //!
 //! # Quick Start
 //!
@@ -69,8 +65,6 @@ pub mod db_proof;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod directory;
 mod dpf;
-mod harmony;
-pub mod hint_cache;
 mod merkle_verify;
 mod onion;
 #[cfg(feature = "onion")]
@@ -99,9 +93,6 @@ pub use db_proof::{
     DatabaseProofBundle, DatabaseProofPolicy, VerifiedDatabaseRoots,
 };
 pub use dpf::DpfClient;
-pub use harmony::{
-    HarmonyClient, HintProgress, PRP_FASTPRP, PRP_FASTPRP_256, PRP_HMR12, PRP_HMR12_256,
-};
 pub use onion::OnionClient;
 pub use oram::{OramClient, OramLookupItem, OramLookupResult, OramLookupSlot};
 pub use transport::PirTransport;

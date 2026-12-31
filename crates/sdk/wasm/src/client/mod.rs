@@ -1,6 +1,6 @@
 //! Async PIR clients exposed to JavaScript via `wasm-bindgen`.
 //!
-//! Wraps the native [`DpfClient`] and [`HarmonyClient`] from
+//! Wraps the native [`DpfClient`] and [`OramClient`] from
 //! `pir-sdk-client` so browser callers get the same query orchestration,
 //! Merkle verification, and padding invariants the native clients provide
 //! — with the only differences being:
@@ -8,7 +8,7 @@
 //! * **Transport**: the wrapped clients auto-select
 //!   [`WasmWebSocketTransport`] at connect time on `wasm32-unknown-unknown`
 //!   (via the `cfg(target_arch = "wasm32")` branch inside
-//!   `pir-sdk-client::DpfClient::connect` / `HarmonyClient::connect`), so
+//!   `pir-sdk-client::DpfClient::connect`), so
 //!   JS callers never touch the transport layer directly.
 //! * **Types on the JS boundary**: `ScriptHash` (`[u8; 32]`) is passed as
 //!   a packed `Uint8Array` whose `length` is a multiple of 32, and
@@ -35,13 +35,12 @@ use js_sys::{Array, Uint8Array};
 use pir_channel::{MLKEM768_EK_LEN, MLKEM768_SEED_LEN};
 use pir_sdk::{PirClient, QueryResult, ScriptHash, SyncResult};
 use pir_sdk_client::attest::{AttestResponse, AttestV3Verification, AttestVerification, SevStatus};
+#[cfg(target_arch = "wasm32")]
+use pir_sdk_client::WasmIrohTransport;
 use pir_sdk_client::{
     verify_database_proof_v2_response as verify_database_proof_v2_response_payload,
-    DatabaseProofPolicy, DpfClient, HarmonyClient, OramClient, VerifiedDatabaseRoots, PRP_FASTPRP,
-    PRP_FASTPRP_256, PRP_HMR12, PRP_HMR12_256,
+    DatabaseProofPolicy, DpfClient, OramClient, VerifiedDatabaseRoots,
 };
-#[cfg(target_arch = "wasm32")]
-use pir_sdk_client::{HintProgress, WasmIrohTransport};
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
@@ -81,41 +80,6 @@ fn unpack_script_hashes(packed: &[u8]) -> Result<Vec<ScriptHash>, String> {
         .chunks_exact(SH_LEN)
         .map(|chunk| chunk.try_into().expect("chunks_exact yields SH_LEN bytes"))
         .collect())
-}
-
-/// Same one-byte PRP backend validation the `#[wasm_bindgen]` setters
-/// use, factored out so unit tests can exercise it without constructing
-/// a `JsError` (which panics on native).
-fn validate_prp_backend(backend: u8) -> Result<(), String> {
-    if !matches!(
-        backend,
-        PRP_HMR12 | PRP_FASTPRP | PRP_HMR12_256 | PRP_FASTPRP_256
-    ) {
-        return Err(format!(
-            "unknown PRP backend: {} (use PRP_HMR12={}, PRP_FASTPRP={}, PRP_HMR12_256={}, or PRP_FASTPRP_256={}; \
-             PRP_ALF=2 was removed 2026-05-12)",
-            backend, PRP_HMR12, PRP_FASTPRP, PRP_HMR12_256, PRP_FASTPRP_256
-        ));
-    }
-    Ok(())
-}
-
-/// Same 16-byte master-key validation the `#[wasm_bindgen]` setter
-/// uses, factored out for native-side unit tests (see
-/// `validate_prp_backend` for the `JsError`-panic rationale).
-fn validate_master_key_len(len: usize) -> Result<(), String> {
-    if len != 16 {
-        return Err(format!("masterKey must be 16 bytes (got {})", len));
-    }
-    Ok(())
-}
-
-/// 32-byte master-key validation for `setMasterKey256`.
-fn validate_master_key_256_len(len: usize) -> Result<(), String> {
-    if len != 32 {
-        return Err(format!("masterKey256 must be 32 bytes (got {})", len));
-    }
-    Ok(())
 }
 
 type AttestSeedSlots = [Option<[u8; 32]>; 2];
@@ -468,35 +432,6 @@ impl SyncProgress for JsSyncProgress {
     }
 }
 
-/// `HintProgress` adapter that serialises each per-group event as a
-/// plain JSON object and invokes the JS function with one argument.
-///
-/// Event shape: `{ done: number, total: number, phase: "index" | "chunk" }`.
-/// `done` is the running count of groups whose hints have been loaded;
-/// `total` is the constant `index_k + chunk_k` (typically 155 for the
-/// production HarmonyPIR config). The callback fires once per main
-/// group on a fresh fetch, or once with `done === total` on a cache
-/// hit / already-loaded state.
-#[cfg(target_arch = "wasm32")]
-struct JsHintProgress {
-    cb: SendWrapper<js_sys::Function>,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl HintProgress for JsHintProgress {
-    fn on_group_complete(&self, done: u32, total: u32, phase: &str) {
-        let event = serde_json::json!({
-            "done": done,
-            "total": total,
-            "phase": phase,
-        });
-        let val = to_js_object(&event);
-        // Best-effort — a throwing JS callback shouldn't take the hint
-        // fetch down, so we drop the Result.
-        let _ = (*self.cb).call1(&JsValue::NULL, &val);
-    }
-}
-
 // ─── WasmSyncResult ─────────────────────────────────────────────────────────
 
 /// WASM wrapper for [`SyncResult`].
@@ -572,7 +507,6 @@ impl WasmSyncResult {
 
 mod attest;
 mod dpf;
-mod harmony;
 mod oram;
 
 pub use attest::{
@@ -580,8 +514,7 @@ pub use attest::{
     WasmAnnounceVerification, WasmAttestVerification, WasmDatabaseProof, WasmPolicyRequirements,
 };
 pub use dpf::WasmDpfClient;
-pub use harmony::WasmHarmonyClient;
-pub use oram::{prp_fastprp, prp_fastprp_256, prp_hmr12, prp_hmr12_256, WasmOramClient};
+pub use oram::WasmOramClient;
 
 #[cfg(test)]
 mod tests;

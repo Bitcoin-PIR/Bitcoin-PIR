@@ -331,7 +331,7 @@ export interface DatabaseCatalogEntry {
   schemaVersion: number;
 }
 
-/** INDEX slot bytes of the DPF/HarmonyPIR tables: the tag and 5 bytes that
+/** INDEX slot bytes of the DPF tables: the tag and 5 bytes that
  * locate the chunks. */
 const INDEX_SLOT_SIZE = TAG_SIZE + 5;
 

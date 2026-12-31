@@ -220,7 +220,7 @@ where
 /// reassembles. Used for the large OnionPIR result messages
 /// (INDEX/CHUNK batches ~1–2 MB, Merkle tree-tops ~1 MB) sent to
 /// chunk-capable clients. `allow_chunk` is the per-connection
-/// `client_supports_chunks` flag — false for legacy / WASM DPF/Harmony
+/// `client_supports_chunks` flag — false for legacy / WASM DPF
 /// clients, which never receive a large enough OnionPIR message anyway.
 pub async fn send_resp_chunked<S>(
     sink: &mut S,
@@ -326,85 +326,6 @@ where
     sink.send(Message::Binary(to_send)).await
 }
 
-// `feed_resp` (a per-frame `sink.feed()` variant of `send_resp`) was
-// removed when the V2 / V2-half hint paths switched from one
-// `Message::Binary` per group to a coalesced ~768 KB batch — see
-// `HINT_BATCH_BYTES` below. The coalesced path uses `send_resp_batch`,
-// which seals each record individually (preserving per-record framing
-// the client demuxes) and emits the concatenated buffer as one
-// `Sink::send`-flushed Binary message per batch.
-
-/// Send a batch of `[4B len][body]` records as ONE WebSocket Binary
-/// message. Each record retains its own `[4B len][body_or_sealed]`
-/// framing inside the buffer so the client's transport layer can demux
-/// them one-by-one via [`WsConnection::recv`] (which peels one record
-/// per call, buffering any tail).
-///
-/// When the channel session is active, each record is sealed
-/// individually with a fresh sequence number — the seal pattern is
-/// byte-identical to N back-to-back `send_resp` calls, just emitted as
-/// one WS Binary message instead of N.
-///
-/// Used by the HarmonyPIR hint paths (V1, V2, V2-half) to coalesce the
-/// per-group hint records into ~`HINT_BATCH_BYTES`-sized batches; see
-/// the call sites for the surrounding loops.
-pub async fn send_resp_batch<S>(
-    sink: &mut S,
-    mut session: Option<&mut pir_runtime_core::channel::Session>,
-    records: Vec<Vec<u8>>,
-) -> tokio_tungstenite::tungstenite::Result<()>
-where
-    S: futures_util::SinkExt<
-            tokio_tungstenite::tungstenite::Message,
-            Error = tokio_tungstenite::tungstenite::Error,
-        > + Unpin,
-{
-    use tokio_tungstenite::tungstenite::{Error as TungError, Message};
-    if records.is_empty() {
-        return Ok(());
-    }
-    // Pre-size the output buffer. For the no-channel case we know the
-    // exact size; for the channel case each sealed body is
-    // `body.len() + 1 (magic) + 8 (seq) + 16 (tag) = body.len() + 25`,
-    // so a tight upper-bound stays correct without re-allocating.
-    let total_estimate: usize = records
-        .iter()
-        .map(|r| {
-            if r.len() < 4 {
-                r.len()
-            } else {
-                4 + (r.len() - 4) + 25
-            }
-        })
-        .sum();
-    let mut buf: Vec<u8> = Vec::with_capacity(total_estimate);
-    for payload in records {
-        match session.as_deref_mut() {
-            Some(s) => {
-                if payload.len() < 4 {
-                    // Defensive: malformed (no length prefix). Pass
-                    // through — matches `send_resp` behaviour.
-                    buf.extend_from_slice(&payload);
-                } else {
-                    let inner = &payload[4..];
-                    let sealed = s
-                        .seal(pir_runtime_core::channel::Direction::ServerToClient, inner)
-                        .map_err(|e| {
-                            TungError::Io(std::io::Error::other(format!("channel seal: {}", e)))
-                        })?;
-                    buf.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
-                    buf.extend_from_slice(&sealed);
-                }
-            }
-            None => {
-                buf.extend_from_slice(&payload);
-            }
-        }
-    }
-
-    sink.send(Message::Binary(buf)).await
-}
-
 // ─── Transport-level message chunking (Cloudflare large-message workaround) ──
 //
 // Cloudflare's WebSocket proxy silently corrupts single messages above
@@ -427,9 +348,7 @@ pub const MAX_WS_MESSAGE_BYTES: usize = 512 * 1024;
 /// the regression tests that must prove responses survive them:
 /// 512 KiB inbound message/frame caps plus a 2 MiB per-socket write-buffer
 /// cap that bounds slow-consumer memory. Any single server→client message
-/// above ~2 MiB (notably a live-scale Harmony batch response, ~4 MiB) must
-/// therefore ride the shared CHUNK_MAGIC envelope — see
-/// `harmony_batch_response_at_live_scale_crosses_production_ws_limits`.
+/// above ~2 MiB must therefore ride the shared CHUNK_MAGIC envelope.
 #[allow(deprecated)]
 pub fn production_ws_config_v1() -> WebSocketConfig {
     WebSocketConfig {
@@ -446,21 +365,6 @@ pub fn production_ws_config_v1() -> WebSocketConfig {
 // limits so many slow clients cannot each retain a 16 MiB buffer.
 pub const MAX_GLOBAL_REASSEMBLY_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CHUNK_FRAMES: usize = MAX_REASSEMBLED.div_ceil(CHUNK_SIZE);
-
-/// Target accumulation size before flushing a coalesced HarmonyPIR hint
-/// batch as one WebSocket Binary message. Per-group hint records
-/// (~74 KB each on the public deployment) are concatenated into a buffer
-/// until the threshold is crossed, then flushed.
-///
-/// Wire-format inside the buffer is unchanged — each record is still the
-/// pre-existing `[4B len][RESP_HARMONY_HINTS][group_id][n][t][m][hints]`
-/// frame. Only WS message boundaries are reduced (a HarmonyPIR query that
-/// previously emitted ~622 RX HARMONY_HINTS frames across two sockets now
-/// emits ~32).
-///
-/// Sized below 1 MiB so the message survives the Cloudflare WebSocket
-/// proxy (~1 MB ceiling — see docs/history/PIR1_REGISTER_KEYS_TRUNCATION.md).
-pub const HINT_BATCH_BYTES: usize = 768 * 1024;
 
 pub fn read_exact_secret_v1<const N: usize>(
     path: &std::path::Path,

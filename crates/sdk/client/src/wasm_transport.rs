@@ -37,8 +37,7 @@
 //! between threads because no such second thread exists. We used to use
 //! [`send_wrapper::SendWrapper`] for this, but its runtime thread-id
 //! check spuriously fires during teardown of long-lived transports
-//! (reproducibly on `close()` after a successful `HarmonyClient` hint
-//! phase) even though the JS main thread never changed. `Wasm32Shim`
+//! even though the JS main thread never changed. `Wasm32Shim`
 //! drops the check.
 //!
 //! # Not a drop-in for `WsConnection`
@@ -140,8 +139,7 @@ enum IncomingFrame {
 /// Pop one `[4B len][payload of len bytes]` record off the head of `buf`,
 /// leaving any trailing bytes in place. Mirrors
 /// `WsConnection::take_record_from_buf` in
-/// [`crate::connection`](crate::connection) — see that function for the
-/// rationale (HarmonyPIR hint coalescing).
+/// [`crate::connection`](crate::connection) — see that function for details.
 fn take_record_from_buf(buf: &mut Vec<u8>) -> PirResult<Option<Vec<u8>>> {
     if buf.len() < 4 {
         if !buf.is_empty() {
@@ -236,9 +234,7 @@ pub struct WasmWebSocketTransport {
     /// `""`; owning clients override via `set_metrics_recorder`.
     metrics_backend: &'static str,
     /// Leftover bytes from the last WS Binary message — populated when
-    /// the message carries multiple length-prefixed records (the
-    /// HarmonyPIR hint coalescing introduced 2026-05-20; see
-    /// `HINT_BATCH_BYTES` in `crates/server/common/src/io.rs`).
+    /// the message carries multiple length-prefixed records.
     /// `recv()` peels one record per call before reaching for the next
     /// WS message. For any server that emits one record per WS message,
     /// this buffer is always empty between calls, so the path is a
@@ -467,7 +463,7 @@ impl PirTransport for WasmWebSocketTransport {
 
     async fn recv(&mut self) -> PirResult<Vec<u8>> {
         // First try to peel one record off any tail from the previous
-        // WS message (HarmonyPIR hint coalescing — see `recv_buf` doc).
+        // WS message (see `recv_buf` doc).
         if let Some(record) = take_record_from_buf(&mut self.recv_buf)? {
             return Ok(record);
         }

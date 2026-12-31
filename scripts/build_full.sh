@@ -5,8 +5,8 @@
 # Pipeline (single orchestrator, mirrors scripts/build_delta.sh + build_delta_onion.sh):
 #   1. gen_0_extract_utxo_set      — read dumptxoutset, write 80B flat UTXOs
 #   2. gen_1_build_utxo_chunks     — pack into 80B chunks + 37B index (no dust)
-#   3. build_cuckoo_generic index  — build INDEX cuckoo (DPF/HarmonyPIR)
-#   4. build_cuckoo_generic chunk  — build CHUNK cuckoo (DPF/HarmonyPIR)
+#   3. build_cuckoo_generic index  — build INDEX cuckoo (DPF)
+#   4. build_cuckoo_generic chunk  — build CHUNK cuckoo (DPF)
 #   5. gen_4_build_merkle_bucket   — per-bucket bin Merkle for INDEX + CHUNK
 #   6. gen_1_onion                 — pack UTXOs into OnionPIR entries
 #   7. (move onion_packed_entries.bin + onion_index.bin into checkpoint dir)
@@ -141,19 +141,19 @@ if [[ "${KEEP_ORAM_DIRECT_INPUTS:-0}" == "1" ]]; then
 fi
 echo ""
 
-# ── Step 3: INDEX cuckoo (DPF/HarmonyPIR) ───────────────────────────────────
+# ── Step 3: INDEX cuckoo (DPF) ──────────────────────────────────────────────
 echo "[3/11] build_cuckoo_generic index — building INDEX cuckoo..."
 ./target/release/build_cuckoo_generic index "$INDEX_INPUT" "$INDEX_CUCKOO_OUT" \
     --anchor "$INTERMEDIATE_DIR/chain_anchor.bin"
 echo ""
 
-# ── Step 4: CHUNK cuckoo (DPF/HarmonyPIR) ───────────────────────────────────
+# ── Step 4: CHUNK cuckoo (DPF) ──────────────────────────────────────────────
 echo "[4/11] build_cuckoo_generic chunk — building CHUNK cuckoo..."
 ./target/release/build_cuckoo_generic chunk "$CHUNKS_INPUT" "$INDEX_INPUT" "$CHUNK_CUCKOO_OUT" \
     --anchor "$INTERMEDIATE_DIR/chain_anchor.bin"
 echo ""
 
-# ── Step 5: per-bucket bin Merkle for DPF/Harmony ──────────────────────────
+# ── Step 5: per-bucket bin Merkle for DPF ──────────────────────────────────
 echo "[5/11] gen_4_build_merkle_bucket — per-bucket bin Merkle..."
 ./target/release/gen_4_build_merkle_bucket --data-dir "$CHECKPOINT_DIR"
 echo ""

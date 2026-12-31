@@ -10,7 +10,7 @@ name: Security audit
 # scheduled run is the primary signal; the push/PR runs only catch
 # Cargo.lock changes that introduce an already-known-vulnerable version.
 #
-# Git dependencies (libdpf, harmonypir, onionpir fork, fastprp) are
+# Git dependencies (libdpf, onionpir fork) are
 # not indexed by the advisory DB and are skipped — coverage here is for
 # the crates.io portion of the lockfile.
 

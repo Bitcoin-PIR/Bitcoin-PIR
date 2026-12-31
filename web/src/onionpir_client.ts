@@ -1070,7 +1070,7 @@ export class OnionPirWebClient {
    * pinned) and enable credits. Outcomes go to the callbacks. */
   private async attestAndUpgrade(socket: ManagedWebSocket): Promise<void> {
     // The attestation and the channel run in the SDK WASM; load it here, as
-    // the DPF, HarmonyPIR and ORAM adapters do, for a caller that has not.
+    // the DPF and ORAM adapters do, for a caller that has not.
     if (!isSdkWasmReady() && !(await initSdkWasm())) {
       throw new Error('PIR SDK WASM failed to load');
     }
@@ -1807,7 +1807,7 @@ export class OnionPirWebClient {
           const batchMsg = encodeBatchQuery(REQ_ONIONPIR_CHUNK_QUERY, ri, queries, dbId);
           const respRaw = await this.sendRaw(batchMsg);
           // OnionPIR CHUNK shape: 1 FHE query per group, K_CHUNK groups.
-          // Differs from DPF/Harmony CHUNK (which send 2 per group); the
+          // Differs from DPF CHUNK (which sends 2 per group); the
           // Rust `OnionClient::query_chunk_level` pin matches this.
           this.recordRound({
             kind: 'chunk',

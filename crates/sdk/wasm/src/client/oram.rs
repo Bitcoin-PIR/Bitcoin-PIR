@@ -7,7 +7,7 @@ use super::*;
 /// This is the TEE backend path: JavaScript authenticates one attested server,
 /// upgrades that WebSocket to the encrypted channel, then sends plaintext
 /// script hashes inside the channel. Server-side ORAM hides the INDEX and
-/// CHUNK address trace. Unlike DPF/Harmony, this path does not use the PBC
+/// CHUNK address trace. Unlike DPF, this path does not use the PBC
 /// cuckoo-bucket layout on the client boundary; `queryBatch` returns decoded
 /// direct-entry CHUNK results.
 #[wasm_bindgen]
@@ -58,8 +58,7 @@ impl WasmOramClient {
     /// Fetch and verify the attested-builder proof bundle for `dbId`.
     ///
     /// Uses the same production policy pins and catalog cross-check as
-    /// `WasmDpfClient.verifyDatabaseProof` and
-    /// `WasmHarmonyClient.verifyDatabaseProof`.
+    /// `WasmDpfClient.verifyDatabaseProof`.
     #[wasm_bindgen(js_name = verifyDatabaseProof)]
     pub async fn verify_database_proof(
         &mut self,
@@ -96,7 +95,7 @@ impl WasmOramClient {
     ///
     /// Returns a JSON array of length `N`, each element either `null`
     /// (not found) or the same `QueryResult` JSON object returned by the
-    /// DPF/Harmony wrappers.
+    /// DPF wrapper.
     #[wasm_bindgen(js_name = queryBatch)]
     pub async fn query_batch(
         &mut self,
@@ -139,7 +138,7 @@ impl WasmOramClient {
     /// Send REQ_ATTEST and return the parsed verification result.
     ///
     /// The nonce is bound to the X25519 ephemeral public key that
-    /// `upgradeToSecureChannel` will use next, matching the DPF/Harmony
+    /// `upgradeToSecureChannel` will use next, matching the DPF
     /// bound-attestation flow.
     #[wasm_bindgen(js_name = attest)]
     pub async fn attest(&mut self) -> Result<WasmAttestVerification, JsError> {
@@ -289,38 +288,6 @@ impl WasmOramClient {
         self.inner.set_metrics_recorder(None);
     }
 }
-
-// ─── PRP backend constants (re-exported as JS number constants) ─────────────
-
-/// PRP backend constant for the reference `HMR12` implementation.
-/// Always available.
-#[wasm_bindgen(js_name = PRP_HMR12)]
-pub fn prp_hmr12() -> u8 {
-    PRP_HMR12
-}
-
-/// PRP backend constant for `FastPRP`. Requires the `fastprp` cargo
-/// feature on the enclosing build.
-#[wasm_bindgen(js_name = PRP_FASTPRP)]
-pub fn prp_fastprp() -> u8 {
-    PRP_FASTPRP
-}
-
-/// Post-quantum AES-256 PRP backend constant for `HMR12`.
-#[wasm_bindgen(js_name = PRP_HMR12_256)]
-pub fn prp_hmr12_256() -> u8 {
-    PRP_HMR12_256
-}
-
-/// Post-quantum AES-256 PRP backend constant for `FastPRP`.
-#[wasm_bindgen(js_name = PRP_FASTPRP_256)]
-pub fn prp_fastprp_256() -> u8 {
-    PRP_FASTPRP_256
-}
-
-// PRP_ALF (= 2) was removed 2026-05-12 — see crates/sdk/client/src/harmony/mod.rs.
-// The JS-side `PRP_ALF` accessor is intentionally removed. JS callers that
-// pass `2` will hit `validate_prp_backend` and get a clean error.
 
 #[cfg(test)]
 impl WasmOramClient {

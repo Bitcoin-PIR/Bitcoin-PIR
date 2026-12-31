@@ -59,7 +59,6 @@ export function newService(settings: DesktopSettings, name: string): ServiceSett
     port: Math.max(8090, ...settings.service.map((service) => service.port)) + 1,
     role: "primary",
     serve_queries: false,
-    serve_hints: false,
     extra_args: [],
     supervisor: "app",
     launchd_label: null,

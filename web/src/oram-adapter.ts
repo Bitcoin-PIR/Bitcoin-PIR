@@ -1,7 +1,7 @@
 /**
  * WASM-backed adapter for the single-server TEE ORAM backend.
  *
- * This is intentionally not a DPF/Harmony wrapper. ORAM queries send
+ * This is intentionally not a DPF wrapper. ORAM queries send
  * plaintext script hashes only inside the attested encrypted channel, and the
  * server performs direct INDEX+CHUNK lookup over ORAM images built from
  * `utxo_chunks_index_nodust.bin` and `utxo_chunks_nodust.bin`. There are no

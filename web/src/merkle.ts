@@ -5,7 +5,7 @@
  * Implements the same N-ary Merkle tree logic as crates/protocol/core/src/merkle.rs.
  *
  * Only the hashing helpers live here. The actual proof walks are
- * backend-specific: DPF / HarmonyPIR verify in Rust via the WASM
+ * backend-specific: DPF verifies in Rust via the WASM
  * `verifyBucketMerkleItem`; the standalone OnionPIR TS client walks a bin's
  * path to its tree-top in `onion-merkle-v3.ts::verifyPath`. Both bind the
  * verified child into its parent at the child's position.

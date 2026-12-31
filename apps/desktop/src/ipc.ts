@@ -22,7 +22,6 @@ export interface ServiceSettings {
   port: number;
   role: "primary" | "secondary";
   serve_queries: boolean;
-  serve_hints: boolean;
   extra_args: string[];
   supervisor: "app" | "launchd";
   launchd_label: string | null;

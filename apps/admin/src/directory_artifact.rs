@@ -628,9 +628,8 @@ pub(crate) fn parse_backend_hints(
         let (backend, access) = value
             .split_once('=')
             .ok_or_else(|| format!("--backend {value}: expected BACKEND=ACCESS"))?;
-        let backend = DirectoryBackendV1::parse(backend).map_err(|_| {
-            format!("--backend {value}: unknown backend (dpf, harmony, onion, oram)")
-        })?;
+        let backend = DirectoryBackendV1::parse(backend)
+            .map_err(|_| format!("--backend {value}: unknown backend (dpf, onion, oram)"))?;
         let access = DirectoryAccessClassV1::parse(access).map_err(|_| {
             format!("--backend {value}: unknown access class (free, paid, best-effort)")
         })?;

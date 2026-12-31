@@ -8,5 +8,3 @@
 //! from `pir-runtime-core`, while deployment-only glue stays here.
 
 pub use pir_runtime_core::{config, db_proof, eval, onionpir, protocol, table};
-
-pub mod hint_pool;

@@ -1003,8 +1003,7 @@ fn test_send_client_sync_smoke() {
 
 /// C2 (docs/history/CODE_REVIEW_2026-06.md): malformed varints in
 /// server-controlled entry bytes must surface as `PirError::Decode`,
-/// never a panic — mirrors the equivalent tests in `dpf.rs` /
-/// `harmony.rs`.
+/// never a panic — mirrors the equivalent tests in `dpf.rs`.
 #[cfg(feature = "onion")]
 #[test]
 fn test_decode_utxo_entries_malformed_varint_is_decode_error() {
@@ -1171,9 +1170,9 @@ fn tracing_instrument_emits_backend_field_for_onion() {
 
 // ─── Metrics recorder tests ─────────────────────────────────────────────
 //
-// Companion to the DPF/Harmony metrics tests. OnionClient has a
-// single transport (no hint/query split), so the `connects`
-// counter tops out at 1 here where DPF/Harmony top out at 2.
+// Companion to the DPF metrics tests. OnionClient has a
+// single transport, so the `connects`
+// counter tops out at 1 here where DPF tops out at 2.
 
 /// Installing a recorder *before* `connect_with_transport` must
 /// fire exactly one `on_connect` callback for OnionClient's single
@@ -1199,7 +1198,7 @@ fn metrics_recorder_fires_on_connect_via_inject_onion() {
 }
 
 /// `disconnect` fires a single `on_disconnect` — same semantic as
-/// DPF/Harmony, the signal is "client left the connected state".
+/// DPF, the signal is "client left the connected state".
 #[tokio::test]
 async fn metrics_recorder_fires_on_disconnect_onion() {
     use crate::transport::mock::MockTransport;

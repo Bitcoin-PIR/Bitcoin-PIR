@@ -2,9 +2,8 @@
 //!
 //! Generates `N` candidate 32-byte script keys (DB V3) deterministically from
 //! a fixed seed, buckets them by `derive_groups_3_v3(sh, K)[0]` (the same
-//! assigned-group function the DPF and Harmony INDEX query path uses
-//! at `crates/sdk/client/src/dpf.rs::query_index_level` and
-//! `crates/sdk/client/src/harmony/mod.rs::query_single`), and prints six
+//! assigned-group function the DPF INDEX query path uses
+//! at `crates/sdk/client/src/dpf.rs::query_index_level`), and prints six
 //! scripthashes ready to paste into the integration test.
 //!
 //! Output is grouped into:

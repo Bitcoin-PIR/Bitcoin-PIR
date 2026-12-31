@@ -52,7 +52,7 @@ pub enum ErrorKind {
     /// connection drop, DNS blip). Retry with exponential backoff.
     TransientNetwork,
     /// Server lost our session (OnionPIR LRU eviction after in-session
-    /// retry failed; Harmony hint session expired; etc.). Retry
+    /// retry failed, etc.). Retry
     /// requires a reconnect that re-establishes per-session state.
     SessionEvicted,
     /// Client and server disagree on protocol version or feature
@@ -150,8 +150,8 @@ pub enum PirError {
         actual: String,
     },
 
-    /// Server session state was lost (e.g. OnionPIR LRU eviction, stale
-    /// Harmony hint session) and the internal in-session retry also
+    /// Server session state was lost (e.g. OnionPIR LRU eviction) and
+    /// the internal in-session retry also
     /// failed. Callers should reconnect before retrying; the dedicated
     /// variant (instead of `ServerError`) lets retry logic target this
     /// cause specifically.
@@ -204,7 +204,7 @@ pub enum PirError {
     #[error("invalid state: {0}")]
     InvalidState(String),
 
-    /// Backend-specific state error (e.g., HarmonyPIR hints not computed).
+    /// Backend-specific state error (e.g., OnionPIR keys not registered).
     #[error("backend state error: {0}")]
     BackendState(String),
 

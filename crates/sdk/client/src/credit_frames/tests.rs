@@ -67,74 +67,7 @@ fn dpf_frames() {
 }
 
 #[test]
-fn harmony_and_oram_frames() {
-    let mut hints = vec![0xaa; 16];
-    hints.push(1);
-    hints.push(21);
-    hints.push(2);
-    hints.extend_from_slice(&[0, 1]);
-    assert_eq!(
-        classify_frame(&frame(REQ_HARMONY_HINTS, &hints)),
-        Some((MeteredOp::HarmonyHintSet { level: 21 }, 0))
-    );
-    hints[17] = 7; // a level that is not a table
-    assert_eq!(classify_frame(&frame(REQ_HARMONY_HINTS, &hints)), None);
-    assert_eq!(
-        classify_frame(&frame(REQ_HARMONY_HINTS_V2, &[0xff, 0x00, 3])),
-        Some((MeteredOp::HarmonyPoolEntry, 3))
-    );
-    let mut half = vec![0x11; 16];
-    half.push(1);
-    assert_eq!(
-        classify_frame(&frame(REQ_HARMONY_HINTS_V2_HALF, &half)),
-        Some((MeteredOp::HarmonyContinuation, 0))
-    );
-    assert_eq!(
-        classify_frame(&frame(REQ_HARMONY_HINTS_V3, &[0xff, 0x00, 2])),
-        Some((MeteredOp::HarmonyPoolEntry, 2))
-    );
-    assert_eq!(
-        classify_frame(&frame(REQ_HARMONY_HINTS_V3, &[0xff, 0x00, 0x00])),
-        None
-    );
-    let mut half_v3 = vec![0x22; 16];
-    half_v3.push(1);
-    assert_eq!(
-        classify_frame(&frame(REQ_HARMONY_HINTS_V3_HALF, &half_v3)),
-        Some((MeteredOp::HarmonyContinuation, 0))
-    );
-    let mut hints_256 = vec![0xbb; 32];
-    hints_256.push(3);
-    hints_256.push(10);
-    hints_256.push(2);
-    hints_256.extend_from_slice(&[0, 1]);
-    hints_256.push(1);
-    assert_eq!(
-        classify_frame(&frame(REQ_HARMONY_HINTS_256, &hints_256)),
-        Some((MeteredOp::HarmonyHintSet { level: 10 }, 1))
-    );
-    let mut batch = vec![10u8];
-    batch.extend_from_slice(&3u16.to_le_bytes());
-    batch.extend_from_slice(&2u16.to_le_bytes());
-    batch.push(2);
-    for group in [0u8, 1] {
-        batch.push(group);
-        for _ in 0..2 {
-            batch.extend_from_slice(&1u32.to_le_bytes());
-            batch.extend_from_slice(&9u32.to_le_bytes());
-        }
-    }
-    batch.push(1);
-    assert_eq!(
-        classify_frame(&frame(REQ_HARMONY_BATCH_QUERY, &batch)),
-        Some((
-            MeteredOp::HarmonyQuery {
-                level: 10,
-                sub_queries: 2
-            },
-            1
-        ))
-    );
+fn oram_frames() {
     // A lookup of one 20-byte key under 0x60 is not a request.
     let mut oram = vec![1u8];
     oram.extend_from_slice(&1u16.to_le_bytes());
@@ -179,8 +112,8 @@ fn onion_frames_and_unmetered_variants() {
         Some((MeteredOp::OnionTreeTops, 0))
     );
     for unmetered in [
-        0x00u8, 0x01, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x12, 0x16, 0x40, 0x53, 0x55,
-        0x60, 0x70, 0x80,
+        0x00u8, 0x01, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x12, 0x16, 0x40, 0x41, 0x42,
+        0x43, 0x44, 0x46, 0x47, 0x48, 0x49, 0x53, 0x55, 0x60, 0x70, 0x80,
     ] {
         assert_eq!(
             classify_frame(&frame(unmetered, &[1, 2, 3])),
@@ -198,20 +131,6 @@ fn onion_frames_and_unmetered_variants() {
 #[test]
 fn response_estimates_cover_the_corpora() {
     assert!(expected_response_bytes(MeteredOp::TreeTops) > 9_155_389);
-    assert!(expected_response_bytes(MeteredOp::HarmonyPoolEntry) > 15_440_184 + 4_149_986);
-    assert!(
-        expected_response_bytes(MeteredOp::HarmonyQuery {
-            level: 1,
-            sub_queries: 1
-        }) > 15_418_011
-    );
-    assert!(
-        expected_response_bytes(MeteredOp::HarmonyQuery {
-            level: 20,
-            sub_queries: 1
-        }) > 10_547_611
-    );
-    assert!(expected_response_bytes(MeteredOp::HarmonyHintSet { level: 10 }) > 7_219_586);
     // 24,576-byte answers with 4 bytes of framing each, 8 for the frame.
     assert!(expected_response_bytes(MeteredOp::OnionIndexQuery) > 150 * 24_580 + 8);
     assert!(expected_response_bytes(MeteredOp::OnionChunkQuery) > 80 * 24_580 + 8);
@@ -220,13 +139,6 @@ fn response_estimates_cover_the_corpora() {
             table: TableKind::Chunk,
             level: 0
         }) > 20_649
-    );
-    assert_ne!(
-        op_family(MeteredOp::HarmonyHintSet { level: 10 }),
-        op_family(MeteredOp::HarmonyQuery {
-            level: 10,
-            sub_queries: 1
-        })
     );
 }
 

@@ -230,11 +230,9 @@ describe('ManagedWebSocket', () => {
 
   // ─── Coalesced (multi-record) WS messages ─────────────────────────────
   //
-  // The HarmonyPIR hint server may flush several length-prefixed records
-  // back-to-back inside a single WS Binary message (~768 KB target — see
-  // `HINT_BATCH_BYTES` in `apps/server/src/bin/unified_server.rs`). The
-  // delivery loop must peel one record per pending caller, in order,
-  // without dropping records or hanging.
+  // A server may flush several length-prefixed records back-to-back inside
+  // a single WS Binary message. The delivery loop must peel one record per
+  // pending caller, in order, without dropping records or hanging.
 
   it('demuxes two length-prefixed records from one onmessage', async () => {
     const ws = new ManagedWebSocket({ url: 'ws://test' });
@@ -289,9 +287,9 @@ describe('ManagedWebSocket', () => {
   });
 
   it('filters pong records inside coalesced WS messages', async () => {
-    // The hint server's coalesced buffer can include any payload —
-    // including (in pathological cases) a pong-shaped record. The
-    // pong-filter must run per-record, not just on whole WS messages.
+    // A coalesced buffer can include any payload — including (in
+    // pathological cases) a pong-shaped record. The pong-filter must run
+    // per-record, not just on whole WS messages.
     const ws = new ManagedWebSocket({ url: 'ws://test' });
     await ws.connect();
     const mock = MockWebSocket.instances[0];

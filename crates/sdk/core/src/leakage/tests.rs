@@ -114,7 +114,7 @@ fn structural_inequality_when_index_merkle_count_drifts() {
 fn recorder_through_dyn_trait_object() {
     let r = Arc::new(BufferingLeakageRecorder::new());
     let dyn_r: Arc<dyn LeakageRecorder> = r.clone();
-    dyn_r.record_round("harmony", round_index(0, 1, 75, 2));
+    dyn_r.record_round("onion", round_index(0, 1, 75, 2));
     assert_eq!(r.len(), 1);
 }
 

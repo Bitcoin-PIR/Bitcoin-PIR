@@ -2,7 +2,7 @@ use super::*;
 use crate::credits::{CREDIT_PRESENT_KIND_CASHU, RESP_CREDIT_OK};
 use std::sync::Mutex;
 
-const INFO: &str = r#"{"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":1380,"dpf_chunk_round":4550,"dpf_index_sibling_pass":[456,57,7],"dpf_chunk_sibling_pass":[914,114,14],"tree_tops":5,"harmony_pool_entry":129970,"harmony_index_sibling_set":[3780,470,60],"harmony_chunk_sibling_set":[7570,950,120],"harmony_query_index":8,"harmony_query_chunk":12}}},"credits":{"enabled":true,"required":true}}"#;
+const INFO: &str = r#"{"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":1380,"dpf_chunk_round":4550,"dpf_index_sibling_pass":[456,57,7],"dpf_chunk_sibling_pass":[914,114,14],"tree_tops":5}}},"credits":{"enabled":true,"required":true}}"#;
 
 /// A server that answers from a script and remembers what it saw; a
 /// presentation is answered with a receipt computed from a balance the
@@ -185,14 +185,13 @@ fn tree_tops() -> Vec<u8> {
     encode_request(0x34, &[])
 }
 
-const INFO_BEST_EFFORT: &str = r#"{"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":1380,"dpf_chunk_round":4550,"dpf_index_sibling_pass":[456,57,7],"dpf_chunk_sibling_pass":[914,114,14],"tree_tops":5}}},"credits":{"enabled":true,"required":true,"access":{"dpf":{"mode":"best-effort","free_concurrency":2},"harmony":{"mode":"paid"},"onion":{"mode":"paid"},"oram":{"mode":"best-effort","free_concurrency":2}},"free_queue_wait_ms":10000}}"#;
+const INFO_BEST_EFFORT: &str = r#"{"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":1380,"dpf_chunk_round":4550,"dpf_index_sibling_pass":[456,57,7],"dpf_chunk_sibling_pass":[914,114,14],"tree_tops":5}}},"credits":{"enabled":true,"required":true,"access":{"dpf":{"mode":"best-effort","free_concurrency":2},"onion":{"mode":"paid"},"oram":{"mode":"best-effort","free_concurrency":2}},"free_queue_wait_ms":10000}}"#;
 
 #[tokio::test]
 async fn the_status_describes_the_callers_backend_on_this_server() {
     for (backend, expected) in [
         (Backend::Dpf, CreditStatus::BestEffort),
         (Backend::Oram, CreditStatus::BestEffort),
-        (Backend::Harmony, CreditStatus::Required),
         (Backend::Onion, CreditStatus::Required),
     ] {
         let (_, wallet, transport) = setup(INFO_BEST_EFFORT, 5);
@@ -201,7 +200,7 @@ async fn the_status_describes_the_callers_backend_on_this_server() {
     }
     // No issuer, but a capacity-limited free lane: nobody can pay.
     let (_, wallet, transport) = setup(
-        r#"{"role":"primary","gas":{"unit":"x","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{}},"credits":{"enabled":false,"required":false,"access":{"dpf":{"mode":"free"},"harmony":{"mode":"free"},"onion":{"mode":"free"},"oram":{"mode":"best-effort","free_concurrency":1}}}}"#,
+        r#"{"role":"primary","gas":{"unit":"x","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{}},"credits":{"enabled":false,"required":false,"access":{"dpf":{"mode":"free"},"onion":{"mode":"free"},"oram":{"mode":"best-effort","free_concurrency":1}}}}"#,
         5,
     );
     let (_, status) = enable_credits(transport, wallet, Backend::Oram).await;
@@ -319,7 +318,7 @@ async fn a_busy_free_lane_without_credits_hands_the_refusal_back() {
 #[tokio::test]
 async fn a_free_backend_is_not_wrapped_and_never_pays() {
     let (server, wallet, transport) = setup(
-        r#"{"role":"primary","gas":{"unit":"x","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":1380,"tree_tops":5}}},"credits":{"enabled":true,"required":true,"access":{"dpf":{"mode":"free"},"harmony":{"mode":"free"},"onion":{"mode":"paid"},"oram":{"mode":"paid"}}}}"#,
+        r#"{"role":"primary","gas":{"unit":"x","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":1380,"tree_tops":5}}},"credits":{"enabled":true,"required":true,"access":{"dpf":{"mode":"free"},"onion":{"mode":"paid"},"oram":{"mode":"paid"}}}}"#,
         5,
     );
     let (mut conn, status) = enable_credits(transport, wallet.clone(), Backend::Dpf).await;

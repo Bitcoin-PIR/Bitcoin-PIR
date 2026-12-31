@@ -629,50 +629,6 @@ async fn dpf_client_attests_and_upgrades_both_servers_to_the_hybrid_channel() {
 }
 
 #[tokio::test]
-async fn harmony_client_attests_the_hint_and_the_query_server_for_the_hybrid_channel() {
-    let (hint, hint_log) = HybridServer::new(0x31);
-    let (query, query_log) = HybridServer::new(0x32);
-    let (hint_pub, query_pub) = (hint.static_pub(), query.static_pub());
-    let mut client = crate::HarmonyClient::new("mock://hint", "mock://query");
-    client.connect_with_transport(Box::new(hint), Box::new(query));
-
-    let (hint_seeds, query_seeds) = (HybridSeeds::new(3), HybridSeeds::new(4));
-    let hint_att = client
-        .attest_v3(0, hint_seeds.attest_nonce())
-        .await
-        .unwrap();
-    let query_att = client
-        .attest_v3(1, query_seeds.attest_nonce())
-        .await
-        .unwrap();
-    assert_eq!(hint_att.response.server_static_pub, hint_pub);
-    assert_eq!(query_att.response.server_static_pub, query_pub);
-
-    client
-        .upgrade_to_secure_channel_v2_with_seeds(
-            hint_att.response.server_static_pub,
-            &hint_att.response.server_static_kem_ek,
-            hint_seeds.x25519,
-            hint_seeds.kem,
-            [0x75u8; MLKEM768_ENCAP_RAND_LEN],
-            [0x76u8; 32],
-            query_att.response.server_static_pub,
-            &query_att.response.server_static_kem_ek,
-            query_seeds.x25519,
-            query_seeds.kem,
-            [0x77u8; MLKEM768_ENCAP_RAND_LEN],
-            [0x78u8; 32],
-        )
-        .await
-        .unwrap();
-    assert_attested_and_bound(&hint_att, &hint_seeds, &hint_log);
-    assert_attested_and_bound(&query_att, &query_seeds, &query_log);
-    client.present_api_key(1, "query-key").await.unwrap();
-    assert_eq!(query_log.lock().unwrap().api_keys, [b"query-key".to_vec()]);
-    assert!(hint_log.lock().unwrap().api_keys.is_empty());
-}
-
-#[tokio::test]
 async fn single_server_clients_attest_and_upgrade_to_the_hybrid_channel() {
     // Direct ORAM.
     let (server, log) = HybridServer::new(0x41);

@@ -50,7 +50,7 @@ fn services_are_edited_in_the_node_toml_the_desktop_reads() {
     let dpf = store.service("dpf").unwrap();
     assert_eq!(dpf.port, 8092);
     assert_eq!(dpf.role, NodeRole::Secondary);
-    assert!(dpf.serve_queries && !dpf.serve_hints);
+    assert!(dpf.serve_queries);
     assert_eq!(dpf.extra_args, ["--max-connections", "16"]);
     assert_eq!(store.settings().data_dir, config.join("data"));
 

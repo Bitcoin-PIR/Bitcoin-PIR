@@ -137,8 +137,6 @@
           # 0.2.0 → 0.3.0 (`CONFIG_N4096_K1_COMP`, seeded wire format, 4-term
           # cost-minimizing shape policy, and boundary hardening).
           outputHashes = {
-            "fastprp-0.1.0"    = "sha256-AZkFFVk6DxcAZbhMmOZk7yUDwzNOveGx3OtCOiK2BdQ=";
-            "harmonypir-0.1.0" = "sha256-SVuKh163er21ABlps/P5W0zg0beNCf4x5FyAm2jzDt4=";
             "libdpf-0.1.0"     = "sha256-Hu4yEsxiNugk0dZe02Fz70DzOGKf9v52fhRgXtV8Vnw=";
             "onionpir-0.3.0"   = "sha256-thOhLrdIKRtAsB6FEZ9n5XKLTlL01AnaTtikmTW7PqU=";
           };

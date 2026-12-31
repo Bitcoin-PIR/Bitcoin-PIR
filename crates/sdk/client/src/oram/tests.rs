@@ -293,7 +293,7 @@ fn a_chunk_budget_refusal_is_explained() {
     assert!(message.starts_with(refusal));
     assert!(message.contains("hold 72 chunks"));
     assert!(message.contains("reads at most 25"));
-    assert!(message.contains("DPF-PIR, HarmonyPIR or OnionPIR"));
+    assert!(message.contains("DPF-PIR or OnionPIR"));
 
     // Another server error is passed through unchanged.
     for other in ["nope", "chunk demand x exceeds remaining access budget 25"] {

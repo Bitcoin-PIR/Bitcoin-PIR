@@ -46,7 +46,7 @@ impl TagMatches {
     }
 }
 
-/// After a DPF or HarmonyPIR batch: return unverified the result of every
+/// After a DPF batch: return unverified the result of every
 /// script whose probed INDEX bins (`bins_of(query)`) are ambiguous.
 pub(crate) fn mark_ambiguous_results<'a, B>(
     results: &mut [Option<QueryResult>],

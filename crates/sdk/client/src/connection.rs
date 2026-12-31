@@ -17,8 +17,8 @@
 //!   [`connect_with_backoff`](WsConnection::connect_with_backoff) policy.
 //!
 //! * **Transport-level reconnect with exponential backoff** — once a
-//!   connection fails, the higher-level PIR client state (Harmony hints,
-//!   Onion FHE keys, in-flight round IDs) is *also* invalidated, so
+//!   connection fails, the higher-level PIR client state (Onion FHE keys,
+//!   in-flight round IDs) is *also* invalidated, so
 //!   auto-reconnect isn't something that can happen transparently inside
 //!   `roundtrip`. Instead, the connection layer exposes
 //!   [`WsConnection::reconnect`] and
@@ -86,10 +86,7 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default deadline for a single `send` / `recv` / `roundtrip` once a
 /// connection is established. PIR responses can take several seconds to
 /// compute server-side, and a fresh-sync chunk batch can be ~32 MiB —
-/// a 240s budget covers both. Bumped from 90s to 240s on 2026-05-12 to
-/// accommodate HarmonyPIR V1 sibling-hint on-demand generation on the
-/// VPSBG (slower CPU): one cold sib pass takes ~120s on pir2. The V2
-/// main-hint pool is fast (1-2s) but sib hints are still on V1.
+/// a 240s budget covers both.
 /// `tungstenite` reads a whole binary frame in one call, so this covers
 /// the full response, not just one TCP segment.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(240);
@@ -205,10 +202,7 @@ pub struct WsTransport<S> {
     /// `recv()` drains records out of this buffer one at a time before
     /// reaching for the next WS message.
     ///
-    /// Used to consume coalesced HarmonyPIR hint batches (a server-side
-    /// optimisation that flushes ~750 KB of length-prefixed hint records
-    /// per WS message — see `HINT_BATCH_BYTES` in
-    /// `crates/server/common/src/io.rs`). For any server that still
+    /// Used to consume coalesced multi-record WebSocket messages. For any server that still
     /// emits one record per WS message, this buffer never holds residual
     /// bytes, so the path is a no-op for non-coalesced traffic.
     recv_buf: Vec<u8>,
@@ -437,8 +431,8 @@ impl WsConnection {
     /// connection was originally established.
     ///
     /// Callers should treat a successful `reconnect` as "the transport is
-    /// healthy again, but any server-side session state (Harmony hints,
-    /// Onion FHE keys, in-flight round IDs) is gone — rebuild it." On
+    /// healthy again, but any server-side session state (Onion FHE keys,
+    /// in-flight round IDs) is gone — rebuild it." On
     /// failure the old sink/stream have already been dropped, so the
     /// `WsConnection` is no longer usable and the caller should surface the
     /// error or drop the connection.
@@ -504,8 +498,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsTransport<S> {
     /// `backend` is passed through to each callback so a single recorder
     /// can disambiguate which transport a byte count came from (a DPF
     /// client, for example, holds two `WsConnection`s and can label them
-    /// both `"dpf"`; a Harmony client holds one `"harmony"` + one hint
-    /// socket, etc.).
+    /// both `"dpf"`).
     ///
     /// Pass `None` to uninstall; pass a fresh `Arc` to replace. This is
     /// the inherent method the `PirTransport` trait impl delegates to.
@@ -612,9 +605,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsTransport<S> {
     /// automatically, subject to the per-request deadline.
     ///
     /// A single WebSocket Binary message may carry one record (the
-    /// historical shape) or several records concatenated back-to-back
-    /// (the HarmonyPIR hint coalescing introduced 2026-05-20 — see
-    /// `HINT_BATCH_BYTES` on the server side). This method peels one
+    /// historical shape) or several records concatenated back-to-back.
+    /// This method peels one
     /// `[4B len][payload of len bytes]` record off the head of the
     /// internal buffer and stashes any tail bytes for the next call,
     /// reading a fresh WS message only when the buffer is empty.

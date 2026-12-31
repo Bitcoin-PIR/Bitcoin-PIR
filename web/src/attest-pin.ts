@@ -135,7 +135,7 @@ export interface ServerAttestPin {
    * that offers no hybrid one, which is also what an intermediary hiding the
    * hybrid channel looks like.
    *
-   * DPF and HarmonyPIR upgrade both of their servers together: set the flag
+   * DPF upgrades both of its servers together: set the flag
    * on both pins, once both servers run such a build.
    */
   requireHybridChannel?: boolean;
@@ -163,7 +163,7 @@ export function pinAcceptsBinary(
  * Milan ARK and must meet AMD_MILAN_SEV_SNP_FLOOR. The snapshot-only Tier 3
  * runtime uses kernel 7.0.0-44, with no server identity: a fresh channel key
  * every boot, bound by the report. It runs `oram_server` (Direct ORAM only:
- * the binary links no DPF, HarmonyPIR or OnionPIR engine; the attested root
+ * the binary links no DPF or OnionPIR engine; the attested root
  * is the tagged ORAM-only root), which builds Direct ORAM from hash-checked
  * in-memory inputs at boot (`oram_server build-direct`) and serves it free
  * on a best-effort lane. It answers the hybrid X25519 + ML-KEM-768 channel
@@ -187,7 +187,7 @@ export const PIR2_TIER3_PIN: ServerAttestPin = {
 /**
  * bitcoin-pir-weikeng-laptop.chenweikeng.com — the pir2 replacement after VPSBG pir2
  * (PIR2_TIER3_PIN above) was retired on 2026-10-02: a MacBook (macOS arm64),
- * NO TEE. It serves DPF server 1 and the HarmonyPIR query role (Direct ORAM
+ * NO TEE. It serves DPF server 1 (Direct ORAM
  * runs on the VPSBG host). As with PIR1_PIN there is no MEASUREMENT; the binary pin is not
  * hardware-backed but detects drift from the operator-published build. The
  * operator-signed identity (server id pir2-macbook-v1, pir2 operator key)
@@ -198,12 +198,11 @@ export const PIR2_MACBOOK_PIN: ServerAttestPin = {
   // unified_server of r20, built on the MacBook from main a015a84e (DB V3
   // only) in a clean clone, `--locked --release`, macOS arm64, rustc 1.94.1,
   // without strip. Switched on 2026-12-15; public attest matches this build.
-  // Access policy --require-credits --access dpf=best-effort:2 --access
-  // harmony=best-effort:2 (unchanged).
+  // Access policy --require-credits --access dpf=best-effort:2 (unchanged).
   binarySha256Hex:
     'c2b8426ac1c56323e7e1c578b44666712b27f1ba10dfd94c67eee874a097a029',
   requireHybridChannel: true,
-  description: 'bitcoin-pir-weikeng-laptop.chenweikeng.com (MacBook, no TEE: DPF server 1 + HarmonyPIR query, DPF and HarmonyPIR best-effort free; operator API keys)',
+  description: 'bitcoin-pir-weikeng-laptop.chenweikeng.com (MacBook, no TEE: DPF server 1, DPF best-effort free; operator API keys)',
 };
 
 /**
@@ -224,7 +223,7 @@ export const PIR1_PIN: ServerAttestPin = {
   binarySha256Hex:
     '371f9e1b1bcd94d6544a93ed7a855e8b1238814b82efb7a2ec0a1e7e51679c9c',
   requireHybridChannel: true,
-  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server a015a84e + Intel HEXL 1.2.6: DPF best-effort free, HarmonyPIR hints best-effort free up to 1.5M gas/hour, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
+  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server a015a84e + Intel HEXL 1.2.6: DPF best-effort free, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
 };
 
 /**
@@ -263,7 +262,7 @@ const MAINNET_976083_V3_DB_PROOF_PIN: DatabaseProofPin = {
   description: 'mainnet_976083 native full-build DB V3 snapshot (7680-byte OnionPIR bins, in-bin Merkle paths)',
 };
 
-/** The database DPF and Harmony query: both servers of the pair hold it. */
+/** The database DPF queries: both servers of the pair hold it. */
 export const PRODUCTION_ONION_DB_PROOF_V2_PINS: DatabaseProofPin[] = [MAINNET_976083_V3_DB_PROOF_PIN];
 
 /** The database of pir1 that OnionPIR queries. */

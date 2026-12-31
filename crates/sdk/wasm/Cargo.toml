@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.78"
 authors = ["Bitcoin PIR contributors"]
-description = "WASM bindings for the PIR SDK: sync planning, delta merging, Merkle verification, and async DPF + HarmonyPIR clients"
+description = "WASM bindings for the PIR SDK: sync planning, delta merging, Merkle verification, and async DPF client"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Bitcoin-PIR/Bitcoin-PIR"
 homepage = "https://github.com/Bitcoin-PIR/Bitcoin-PIR"
@@ -17,16 +17,7 @@ categories = ["cryptography", "cryptography::cryptocurrencies", "wasm", "web-pro
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# `fastprp` enables PRP_FASTPRP support in the upstream HarmonyPIR remote client,
-# matching the runtime server's default PRP backend
-# (`apps/server/src/bin/unified_server/` →
-# `harmonypir::remote::PRP_FASTPRP`). Without this feature the WASM client now
-# rejects a PRP_FASTPRP hint stream instead of constructing HMR12 state with
-# a different permutation. The explicit failure is required because a silent
-# backend substitution produces invalid recoveries and failed Merkle checks.
-# Added 2026-05-13 alongside the v15 production rollout.
-default = ["fastprp"]
-fastprp = ["pir-sdk-client/fastprp"]
+default = []
 
 [dependencies]
 pir-sdk = { version = "0.1.0", path = "../core" }
@@ -38,7 +29,7 @@ pir-core = { version = "0.1.0", path = "../../protocol/core" }
 # acceptable.
 pir-sdk-client = { version = "0.1.0", path = "../client", default-features = false }
 # Provides `eph_pub_from_seed` for the bound-nonce derivation in
-# `WasmDpfClient::attest` / `WasmHarmonyClient::attest` (so the SEV-SNP
+# `WasmDpfClient::attest` (so the SEV-SNP
 # REPORT_DATA commits to the *exact* X25519 eph pubkey used in the
 # subsequent `upgradeToSecureChannel` handshake).
 pir-channel = { version = "0.1.0", path = "../../protocol/channel" }
@@ -81,7 +72,7 @@ js-sys = "0.3"
 # that routes spans + events to the browser's `web_sys::console`. Pulled
 # in by the Phase 2+ observability bridge (`tracing_bridge` module) so the
 # `#[tracing::instrument]` attributes laid down on `DpfClient` /
-# `HarmonyClient` / `OnionClient` / `WsConnection` in Phase 1 surface in
+# `OnionClient` / `WsConnection` in Phase 1 surface in
 # the browser DevTools. Not needed on native — native tests install
 # `tracing-subscriber::fmt` directly via the Phase 1 smoke-test path.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -89,19 +80,7 @@ send_wrapper = "0.6"
 tracing-wasm = "0.2"
 console_error_panic_hook = "0.1"
 
-# Native-only dev dependency: the wire-explorer decoder in
-# `harmony_wire::harmony_decode_counts` mirrors
-# `pir_runtime_core::protocol::decode_harmony_batch_query` (see that
-# module's source-of-truth note). The mirror exists because
-# pir-runtime-core pulls in libdpf/memmap2/etc. and doesn't compile to
-# `wasm32-unknown-unknown`. To keep the mirror honest, the module's
-# native unit tests round-trip fixtures through pir-runtime-core's
-# canonical encoder and assert byte-level parity.
-#
-# Gated to `cfg(not(target_arch = "wasm32"))` so wasm-pack builds never
-# attempt to pull pir-runtime-core (which would fail). Dev-dependencies
-# don't normally affect `wasm-pack build`, but the target-gate makes
-# the intent explicit and survives any future resolver shifts.
+# Native-only dev dependencies (cfg-gated so wasm-pack never pulls them).
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 pir-runtime-core = { version = "0.1.0", path = "../../protocol/runtime" }
 # The channel tests implement `PirTransport` for a fake server.

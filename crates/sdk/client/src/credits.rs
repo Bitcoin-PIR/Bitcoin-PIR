@@ -168,18 +168,12 @@ pub struct DatabaseGasCard {
     pub onion_register_keys: Option<u64>,
     pub onion_index_query: Option<u64>,
     pub onion_chunk_query: Option<u64>,
-    pub harmony_pool_entry: Option<u64>,
-    pub harmony_index_sibling_set: Vec<u64>,
-    pub harmony_chunk_sibling_set: Vec<u64>,
-    pub harmony_query_index: Option<u64>,
-    pub harmony_query_chunk: Option<u64>,
     pub oram_lookup: Option<u64>,
 }
 
 impl DatabaseGasCard {
     /// Work gas of `op` on this database, `None` when the server does not
-    /// serve that backend for it. HarmonyPIR queries at a sibling level and
-    /// batch queries are priced from the published single-query figures.
+    /// serve that backend for it.
     pub fn work_gas(&self, op: MeteredOp) -> Option<u64> {
         match op {
             MeteredOp::DpfIndexRound => self.dpf_index_round,
@@ -193,27 +187,6 @@ impl DatabaseGasCard {
             MeteredOp::OnionIndexQuery => self.onion_index_query,
             MeteredOp::OnionChunkQuery => self.onion_chunk_query,
             MeteredOp::OnionTreeTops => self.tree_tops.or(Some(5)),
-            MeteredOp::HarmonyPoolEntry => self.harmony_pool_entry,
-            MeteredOp::HarmonyContinuation => self.harmony_pool_entry.map(|g| g / 2),
-            MeteredOp::HarmonyHintSet { level } => match pir_credit::gas::harmony_level(level)? {
-                (TableKind::Index, None) => self.harmony_pool_entry.map(|g| g / 3),
-                (TableKind::Chunk, None) => self.harmony_pool_entry.map(|g| g - g / 3),
-                (TableKind::Index, Some(level)) => self
-                    .harmony_index_sibling_set
-                    .get(usize::from(level))
-                    .copied(),
-                (TableKind::Chunk, Some(level)) => self
-                    .harmony_chunk_sibling_set
-                    .get(usize::from(level))
-                    .copied(),
-            },
-            MeteredOp::HarmonyQuery { level, sub_queries } => {
-                let single = match pir_credit::gas::harmony_level(level)? {
-                    (TableKind::Index, _) => self.harmony_query_index,
-                    (TableKind::Chunk, _) => self.harmony_query_chunk,
-                }?;
-                Some(single.saturating_mul(u64::from(sub_queries.max(1))))
-            }
             MeteredOp::OramLookup => self.oram_lookup,
         }
     }

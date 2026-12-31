@@ -1,8 +1,6 @@
 /**
  * Result types shared by the DPF, OnionPIR and ORAM clients and the merge
- * utilities. HarmonyPIR has a structurally different result shape
- * (`HarmonyQueryResult`, `HarmonyUtxoEntry` with hex-string txids + `number`
- * amounts) and lives in `harmony-types.ts`.
+ * utilities.
  */
 
 // ─── UTXO entry ─────────────────────────────────────────────────────────────
@@ -94,7 +92,7 @@ export interface OnionMerkleLeaf {
 
 /**
  * Connection lifecycle state reported by clients via `onConnectionStateChange`.
- * Shared across DPF, OnionPIR, and (indirectly through the adapter) HarmonyPIR.
+ * Shared across DPF and OnionPIR.
  */
 export type ConnectionState =
   | 'disconnected'

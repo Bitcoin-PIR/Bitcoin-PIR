@@ -203,7 +203,7 @@ impl MappedSubTable {
     }
 
     /// Bounds-checked variant of [`Self::group_bytes`] for group ids
-    /// that arrive off the wire (HarmonyPIR query paths, S4). Returns
+    /// that arrive off the wire (S4). Returns
     /// `None` when `group_id >= params.k` or when the computed range
     /// would overrun the mmap (possible for a bucket-Merkle sibling table,
     /// whose on-disk size is not asserted at load, and for a table that

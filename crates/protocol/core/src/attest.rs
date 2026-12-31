@@ -154,7 +154,7 @@ pub const ORAM_ONLY_ROOT_DOMAIN_TAG: &[u8] = b"BPIR-ORAM-ONLY-ROOT-V1";
 /// serves only Direct ORAM built from the manifest's `[direct_oram]` inputs.
 /// Attesting the bare manifest root would claim the listed files, so it
 /// attests this derived value: an ORAM client recomputes it from the proof's
-/// manifest root, while a DPF or HarmonyPIR client never matches it.
+/// manifest root, while a DPF client never matches it.
 pub fn oram_only_manifest_root(manifest_root: &Hash256) -> Hash256 {
     let mut preimage = Vec::with_capacity(ORAM_ONLY_ROOT_DOMAIN_TAG.len() + manifest_root.len());
     preimage.extend_from_slice(ORAM_ONLY_ROOT_DOMAIN_TAG);

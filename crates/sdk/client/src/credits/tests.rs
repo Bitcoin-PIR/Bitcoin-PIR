@@ -36,7 +36,7 @@ async fn api_key_presentation_sends_the_key_and_reads_the_answer() {
     assert!(unused.sent.is_empty());
 }
 
-const INFO: &str = r#"{"index_bins_per_table":1,"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":1380,"dpf_chunk_round":4550,"dpf_index_sibling_pass":[456,57,7],"dpf_chunk_sibling_pass":[914,114,14],"tree_tops":5,"onion_register_keys":200,"onion_index_query":197506,"onion_chunk_query":403260,"harmony_pool_entry":129970,"harmony_index_sibling_set":[3780,470,60],"harmony_chunk_sibling_set":[7570,950,120],"harmony_query_index":8,"harmony_query_chunk":12},"1":{"oram_lookup":512}}}}"#;
+const INFO: &str = r#"{"index_bins_per_table":1,"role":"primary","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":1380,"dpf_chunk_round":4550,"dpf_index_sibling_pass":[456,57,7],"dpf_chunk_sibling_pass":[914,114,14],"tree_tops":5,"onion_register_keys":200,"onion_index_query":197506,"onion_chunk_query":403260},"1":{"oram_lookup":512}}}}"#;
 
 #[test]
 fn frame_body_and_response_codecs() {
@@ -104,24 +104,6 @@ fn gas_card_prices_frames_like_the_server() {
         None
     );
     assert_eq!(card.frame_gas(0, MeteredOp::OnionChunkQuery), Some(403_280));
-    assert_eq!(
-        card.frame_gas(0, MeteredOp::HarmonyHintSet { level: 21 }),
-        Some(970)
-    );
-    assert_eq!(
-        card.frame_gas(
-            0,
-            MeteredOp::HarmonyQuery {
-                level: 1,
-                sub_queries: 3
-            }
-        ),
-        Some(56)
-    );
-    assert_eq!(
-        card.frame_gas(0, MeteredOp::HarmonyContinuation),
-        Some(20 + 129_970 / 2)
-    );
     assert_eq!(card.frame_gas(0, MeteredOp::OramLookup), None);
     assert_eq!(card.frame_gas(1, MeteredOp::OramLookup), Some(532));
     assert_eq!(card.frame_gas(2, MeteredOp::OramLookup), None);

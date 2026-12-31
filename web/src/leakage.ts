@@ -40,7 +40,6 @@ export type RoundKind =
   | { kind: 'chunk' }
   | { kind: 'index_merkle_siblings'; level: number }
   | { kind: 'chunk_merkle_siblings'; level: number }
-  | { kind: 'harmony_hint_refresh' }
   | { kind: 'onion_key_register' }
   | { kind: 'info' }
   | { kind: 'merkle_tree_tops' };
@@ -68,7 +67,6 @@ export interface RoundProfile {
    * Server identifier within the backend.
    * - Single-server backends (Onion): always 0.
    * - DPF: 0 = server0, 1 = server1.
-   * - HarmonyPIR: 0 = query server, 1 = hint server.
    */
   server_id: number;
   /** Database identifier the round targets, or `null` for catalog-only rounds. */
@@ -92,7 +90,7 @@ export interface RoundProfile {
  * equality of this object after JSON roundtrip.
  */
 export interface LeakageProfile {
-  /** Backend tag — `"dpf"`, `"harmony"`, or `"onion"`. */
+  /** Backend tag — `"dpf"` or `"onion"`. */
   backend: string;
   /** Rounds in emission order. */
   rounds: RoundProfile[];
@@ -110,7 +108,7 @@ export interface LeakageRecorder {
    * Fired once per (logical round × server) — i.e. per transport-level
    * roundtrip — with the round's wire-observable shape.
    *
-   * `backend` is the same `"dpf" | "harmony" | "onion"` tag used on the
+   * `backend` is the same `"dpf" | "onion"` tag used on the
    * Rust side so a single test fixture can demultiplex.
    */
   recordRound(backend: string, round: RoundProfile): void;

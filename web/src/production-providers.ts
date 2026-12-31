@@ -1,7 +1,7 @@
 /**
  * Production providers the page connects to: pir1 (Hetzner — DPF server0 /
- * Harmony hint / OnionPIR), the pir2 slot (since 2026-10-02 a MacBook without
- * a TEE — DPF server1 / Harmony query) and the Direct ORAM TEE host (VPSBG,
+ * OnionPIR), the pir2 slot (since 2026-10-02 a MacBook without
+ * a TEE — DPF server1) and the Direct ORAM TEE host (VPSBG,
  * AMD Milan SEV-SNP, ORAM only). The page checks each provider against these
  * pins and shows the result; a provider that requires credits
  * (docs/CREDITS.md) is paid per metered frame from the wallet.
@@ -41,7 +41,7 @@ export interface ProductionProviderPin {
     expectedArkFingerprint: Uint8Array | null;
 }
 
-/** pir1 (Hetzner): DPF server0, HarmonyPIR hint, OnionPIR. No SEV. */
+/** pir1 (Hetzner): DPF server0, OnionPIR. No SEV. */
 export const PIR1_PROVIDER: ProductionProviderPin = {
     endpoint: 'wss://weikeng1.bitcoinpir.org',
     serverId: 'pir1-payment-beta',
@@ -53,7 +53,7 @@ export const PIR1_PROVIDER: ProductionProviderPin = {
 };
 
 /**
- * pir2 slot (MacBook, no TEE, since 2026-10-02): DPF server1, HarmonyPIR query.
+ * pir2 slot (MacBook, no TEE, since 2026-10-02): DPF server1.
  * Same operator key as the retired VPSBG pir2, new server identity.
  */
 export const PIR2_PROVIDER: ProductionProviderPin = {

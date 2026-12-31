@@ -50,7 +50,7 @@ const ALPHA: TestProvider = {
   serverId: 'alpha',
   endpoint: 'wss://alpha.pir.example/v1',
   attestation: 'none',
-  backends: [['dpf', 'best-effort'], ['harmony', 'paid'], ['onion', 'paid']],
+  backends: [['dpf', 'best-effort'], ['onion', 'paid']],
 };
 const BETA: TestProvider = {
   seed: 62,
@@ -251,10 +251,9 @@ describe('refreshNostrDirectoryV1', () => {
     }]));
     expect(a.sent.filter((message) => message.startsWith('["CLOSE"'))).toHaveLength(0);
 
-    const summary = (backend: 'dpf' | 'harmony' | 'onion' | 'oram') => result.candidates[backend]
+    const summary = (backend: 'dpf' | 'onion' | 'oram') => result.candidates[backend]
       .map(({ provider, access }) => [provider.serverId, access, provider.trustTier]);
     expect(summary('dpf')).toEqual([['alpha', 'best-effort', 'operator-identity']]);
-    expect(summary('harmony')).toEqual([['alpha', 'paid', 'operator-identity']]);
     expect(summary('onion')).toEqual([['alpha', 'paid', 'operator-identity']]);
     expect(summary('oram')).toEqual([['beta-oram', 'free', 'sev-snp']]);
     expect(result.candidates.dpf[0].provider).toMatchObject({
@@ -262,7 +261,7 @@ describe('refreshNostrDirectoryV1', () => {
       operatorPubkeyHex: bytesToHex(operatorKey(ALPHA)),
       endpoints: ['wss://alpha.pir.example/v1'],
       role: 'primary',
-      backends: { dpf: 'best-effort', harmony: 'paid', onion: 'paid' },
+      backends: { dpf: 'best-effort', onion: 'paid' },
       health: 'available',
     });
     expect(storage.map.has(FLOORS_KEY)).toBe(true);
@@ -392,7 +391,7 @@ describe('directoryBindingMismatchV1', () => {
         credits: {
           enabled: true,
           required: false,
-          access: { dpf: { mode: 'best-effort', free_concurrency: 4 }, harmony: { mode: 'paid' }, onion: { mode: 'paid' } },
+          access: { dpf: { mode: 'best-effort', free_concurrency: 4 }, onion: { mode: 'paid' } },
         },
       },
     };

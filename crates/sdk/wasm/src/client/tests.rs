@@ -256,32 +256,6 @@ fn unpack_script_hashes_non_multiple_errors() {
 }
 
 #[test]
-fn validate_master_key_len_accepts_only_16() {
-    assert!(validate_master_key_len(15).is_err());
-    assert!(validate_master_key_len(17).is_err());
-    assert!(validate_master_key_len(0).is_err());
-    assert!(validate_master_key_len(16).is_ok());
-
-    assert!(validate_master_key_256_len(16).is_err());
-    assert!(validate_master_key_256_len(31).is_err());
-    assert!(validate_master_key_256_len(33).is_err());
-    assert!(validate_master_key_256_len(32).is_ok());
-}
-
-#[test]
-fn validate_prp_backend_matches_constants() {
-    assert!(validate_prp_backend(PRP_HMR12).is_ok());
-    assert!(validate_prp_backend(PRP_FASTPRP).is_ok());
-    assert!(validate_prp_backend(PRP_HMR12_256).is_ok());
-    assert!(validate_prp_backend(PRP_FASTPRP_256).is_ok());
-    // PRP_ALF (= 2) was removed 2026-05-12 and now errors.
-    assert!(validate_prp_backend(2).is_err());
-    assert!(validate_prp_backend(5).is_err());
-    assert!(validate_prp_backend(99).is_err());
-    assert!(validate_prp_backend(255).is_err());
-}
-
-#[test]
 fn sync_result_to_json_shape() {
     use pir_sdk::{QueryResult, SyncResult, UtxoEntry};
 

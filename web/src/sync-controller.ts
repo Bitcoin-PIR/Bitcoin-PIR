@@ -1,6 +1,6 @@
 /**
- * Generic multi-database sync orchestration shared across all three PIR
- * backends (DPF, OnionPIR, HarmonyPIR).
+ * Generic multi-database sync orchestration shared across the PIR
+ * backends (DPF, OnionPIR).
  *
  * Owns:
  *   - The in-memory snapshot cache keyed by scripthash hex
@@ -40,7 +40,7 @@ export interface SyncExecuteHooks<T extends SyncableResult> {
   queryStep: (step: SyncStep, stepIdx: number) => Promise<(T | null)[]>;
   /** Merge a delta step's result onto the current snapshot for one scripthash. */
   mergeStep: (snapshot: T | null, delta: T | null) => T | null;
-  /** Optional hook run before each step (e.g. HarmonyPIR hint switch / re-download). */
+  /** Optional hook run before each step. */
   beforeStep?: (step: SyncStep, stepIdx: number) => Promise<void>;
   /** Error logging callback (non-fatal messages from merge, etc). */
   onError?: (msg: string) => void;

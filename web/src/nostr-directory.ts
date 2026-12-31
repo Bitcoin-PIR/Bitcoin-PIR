@@ -205,7 +205,7 @@ export async function refreshNostrDirectoryV1(
     });
   }
   const candidates: Record<AccessBackend, DirectoryCandidateV1[]> = {
-    dpf: [], harmony: [], onion: [], oram: [],
+    dpf: [], onion: [], oram: [],
   };
   for (const entry of verified.entries) {
     if (entry.hints.length === 0) continue;

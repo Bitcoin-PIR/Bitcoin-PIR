@@ -5,9 +5,9 @@ name: PIR SDK Integration Tests
 # client at https://app.bitcoinpir.org uses) run on the daily schedule or a
 # manual dispatch, so server availability never fails a PR. They run with
 # --test-threads=1 so one runner IP doesn't trip the servers' handshake
-# rate limits. DPF-PIR and HarmonyPIR also need server 1, which is run on a
-# best-effort basis: when it does not answer a WebSocket upgrade, their live
-# tests and leakage canary are skipped with a notice.
+# rate limits. DPF-PIR also needs server 1, which is run on a best-effort
+# basis: when it does not answer a WebSocket upgrade, its live tests and
+# leakage canary are skipped with a notice.
 
 on:
   push:
@@ -20,7 +20,6 @@ on:
       - 'crates/protocol/**'
       - 'crates/trust/**'
       - 'apps/server/Cargo.toml'
-      - 'apps/server/src/hint_pool.rs'
       - 'apps/server/src/bin/unified_server/**'
       - 'crates/server/**'
       - '.github/workflows/pir-sdk-integration.yml'
@@ -34,7 +33,6 @@ on:
       - 'crates/protocol/**'
       - 'crates/trust/**'
       - 'apps/server/Cargo.toml'
-      - 'apps/server/src/hint_pool.rs'
       - 'apps/server/src/bin/unified_server/**'
       - 'crates/server/**'
       - '.github/workflows/pir-sdk-integration.yml'
@@ -60,9 +58,6 @@ jobs:
       PIR_API_KEY: ${{ secrets.PIR_API_KEY }}
       PIR_DPF_SERVER0_URL: wss://weikeng1.bitcoinpir.org
       PIR_DPF_SERVER1_URL: wss://bitcoin-pir-weikeng-laptop.chenweikeng.com
-      # pir1 serves HarmonyPIR hints, pir2 (the MacBook node) queries.
-      PIR_HARMONY_HINT_URL: wss://weikeng1.bitcoinpir.org
-      PIR_HARMONY_QUERY_URL: wss://bitcoin-pir-weikeng-laptop.chenweikeng.com
 
     steps:
       - name: Checkout
@@ -95,7 +90,7 @@ jobs:
       - name: Run unit tests
         run: cargo test -p pir-sdk-client
 
-      # Server 1 (DPF server 1, HarmonyPIR query) answers 101 to a WebSocket
+      # Server 1 (DPF server 1) answers 101 to a WebSocket
       # upgrade when it is up; curl then waits until -m expires (exit 28).
       - name: Probe server 1 (scheduled/manual only)
         id: server1
@@ -108,7 +103,7 @@ jobs:
           if [ "$code" = 101 ]; then
             echo up=true >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Server 1 ($PIR_DPF_SERVER1_URL) is unreachable (HTTP $code); DPF-PIR and HarmonyPIR live tests and leakage canary skipped."
+            echo "::notice::Server 1 ($PIR_DPF_SERVER1_URL) is unreachable (HTTP $code); DPF-PIR live tests and leakage canary skipped."
           fi
 
       # Without server 1, only the pir1-only test runs.
@@ -176,15 +171,6 @@ jobs:
       - name: Clippy with --features onion
         run: cargo clippy --locked --all-targets --no-deps -p pir-sdk-client --features onion -- -D warnings
 
-      # Reuses this job's OnionPIR build: the runtime depends on OnionPIR even
-      # though these tests exercise only HarmonyPIR.
-      - name: Run HarmonyPIR hint-pool and server backend tests
-        run: |
-          cargo test -p runtime --lib hint_pool
-          cargo test -p runtime --no-default-features --lib hint_pool
-          cargo test -p runtime --bin unified_server harmony_dos_guard_tests
-          cargo test -p runtime --no-default-features --bin unified_server harmony_dos_guard_tests
-
       - name: Run ignored OnionPIR integration tests against live PIR servers (scheduled/manual only)
         if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         # Quoted to keep YAML from parsing `::` as a mapping.
@@ -206,7 +192,7 @@ jobs:
     # invariant serialized in this job.
     if: ${{ needs.integration.outputs.server1_up == 'true' }}
     needs: integration
-    name: privacy leakage canary (DPF, HarmonyPIR)
+    name: privacy leakage canary (DPF)
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
@@ -214,8 +200,6 @@ jobs:
       PIR_API_KEY: ${{ secrets.PIR_API_KEY }}
       PIR_DPF_SERVER0_URL: wss://weikeng1.bitcoinpir.org
       PIR_DPF_SERVER1_URL: wss://bitcoin-pir-weikeng-laptop.chenweikeng.com
-      PIR_HARMONY_HINT_URL: wss://weikeng1.bitcoinpir.org
-      PIR_HARMONY_QUERY_URL: wss://bitcoin-pir-weikeng-laptop.chenweikeng.com
 
     steps:
       - name: Checkout
@@ -252,22 +236,6 @@ jobs:
               --release "$test_name" -- \
               --ignored --exact --test-threads=1 --nocapture
           done
-
-      - name: Run HarmonyPIR leakage invariants (one retry)
-        continue-on-error: true
-        run: |
-          run_harmony_invariants() {
-            for test_name in \
-              harmony_per_message_invariants_not_found \
-              harmony_simulator_property_two_not_found \
-              harmony_found_vs_not_found_have_byte_identical_profiles
-            do
-              cargo test -p pir-sdk-client --test leakage_integration_test \
-                --release "$test_name" -- \
-                --ignored --exact --test-threads=1 --nocapture || return 1
-            done
-          }
-          run_harmony_invariants || run_harmony_invariants
 
 
   leakage-canary-onion:

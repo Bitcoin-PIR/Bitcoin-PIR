@@ -1,4 +1,4 @@
-//! WASM bindings for per-bucket bin Merkle verification (DPF/Harmony).
+//! WASM bindings for per-bucket bin Merkle verification (DPF).
 //!
 //! This module exposes the **pure-crypto** half of the Merkle verifier to
 //! JavaScript: tree-top blob parsing, leaf / parent hash primitives, and a

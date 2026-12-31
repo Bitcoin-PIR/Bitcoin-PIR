@@ -28,12 +28,6 @@ pub struct Calibration {
     pub onion_chunk_ms_per_gb: f64,
     /// OnionPIR key registration: milliseconds per registration.
     pub onion_register_keys_ms: f64,
-    /// HarmonyPIR hint-pool entry (INDEX + CHUNK): microseconds per cell.
-    pub harmony_pool_us_per_cell: f64,
-    /// HarmonyPIR on-demand sibling-level hint set: microseconds per cell.
-    pub harmony_sibling_us_per_cell: f64,
-    /// HarmonyPIR query: nanoseconds per random bin read.
-    pub harmony_query_ns_per_read: f64,
     /// Direct ORAM lookup: milliseconds per request slot (provisional
     /// analytical figure; pir2 cannot be sampled from outside).
     pub oram_ms_per_slot: f64,
@@ -49,9 +43,6 @@ impl Calibration {
         onion_index_ms_per_gb: 15_700.0,
         onion_chunk_ms_per_gb: 26_000.0,
         onion_register_keys_ms: 200.0,
-        harmony_pool_us_per_cell: 1.016,
-        harmony_sibling_us_per_cell: 0.71,
-        harmony_query_ns_per_read: 100.0,
         oram_ms_per_slot: 2.0,
         tree_tops_ms: 5.0,
     };
@@ -84,7 +75,7 @@ impl SubTableGeometry {
     }
 }
 
-/// The cuckoo tables DPF and HarmonyPIR share: INDEX, CHUNK, and the
+/// The cuckoo tables DPF scans: INDEX, CHUNK, and the
 /// per-bucket Merkle sibling tables per level.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CuckooGeometry {
@@ -142,32 +133,8 @@ pub enum MeteredOp {
     OnionChunkQuery,
     /// `REQ_ONIONPIR_MERKLE_{INDEX,DATA}_TREE_TOP`.
     OnionTreeTops,
-    /// `REQ_HARMONY_HINTS` at a wire level (see [`harmony_level`]).
-    HarmonyHintSet { level: u8 },
-    /// `REQ_HARMONY_HINTS_V2`: one hint-pool entry (INDEX + CHUNK).
-    HarmonyPoolEntry,
-    /// `REQ_HARMONY_HINTS_V2_HALF`: one half (INDEX or CHUNK) of a
-    /// hint-pool entry, priced at half the entry. The first half with a
-    /// fresh token takes a whole entry from the pool, so the two halves
-    /// of one entry together cost what `REQ_HARMONY_HINTS_V2` costs.
-    HarmonyContinuation,
-    /// `REQ_HARMONY_BATCH_QUERY` at a wire level, `sub_queries` per group.
-    HarmonyQuery { level: u8, sub_queries: u32 },
     /// `REQ_ORAM_LOOKUP_V2`.
     OramLookup,
-}
-
-/// HarmonyPIR wire levels: 0 = INDEX, 1 = CHUNK, `10 + l` = INDEX sibling
-/// level `l`, `20 + l` = CHUNK sibling level `l`. Returns the table kind
-/// and, for sibling levels, the level.
-pub fn harmony_level(level: u8) -> Option<(TableKind, Option<u8>)> {
-    match level {
-        0 => Some((TableKind::Index, None)),
-        1 => Some((TableKind::Chunk, None)),
-        10..=19 => Some((TableKind::Index, Some(level - 10))),
-        20..=29 => Some((TableKind::Chunk, Some(level - 20))),
-        _ => None,
-    }
 }
 
 /// DPF sibling batches encode the table and level in the round id as
@@ -180,12 +147,6 @@ pub fn dpf_sibling_round(round_id: u16) -> Option<(TableKind, u8)> {
         _ => return None,
     };
     Some((table, level as u8))
-}
-
-/// HarmonyPIR segment size for a table of `bins` bins: `T = round(sqrt(2n))`,
-/// the number of indices a query sends per group is `T - 1`.
-pub fn harmony_segment(bins: u64) -> u64 {
-    ((2.0 * bins as f64).sqrt().round()) as u64
 }
 
 /// Gas per metered request for every database a server serves.
@@ -244,47 +205,6 @@ impl GasTable {
             MeteredOp::OnionTreeTops => {
                 db.onion.as_ref()?;
                 c.tree_tops_ms
-            }
-            MeteredOp::HarmonyHintSet { level } => {
-                let cuckoo = db.cuckoo.as_ref()?;
-                let (table, sibling_level) = harmony_level(level)?;
-                match sibling_level {
-                    None => {
-                        let cells = match table {
-                            TableKind::Index => cuckoo.index.cells(),
-                            TableKind::Chunk => cuckoo.chunk.cells(),
-                        };
-                        cells as f64 * c.harmony_pool_us_per_cell / 1e3
-                    }
-                    Some(level) => {
-                        sibling(cuckoo, table, level)?.cells() as f64
-                            * c.harmony_sibling_us_per_cell
-                            / 1e3
-                    }
-                }
-            }
-            MeteredOp::HarmonyPoolEntry => {
-                let cuckoo = db.cuckoo.as_ref()?;
-                (cuckoo.index.cells() + cuckoo.chunk.cells()) as f64 * c.harmony_pool_us_per_cell
-                    / 1e3
-            }
-            MeteredOp::HarmonyContinuation => {
-                return Some(self.work_gas(db_id, MeteredOp::HarmonyPoolEntry)? / 2);
-            }
-            MeteredOp::HarmonyQuery { level, sub_queries } => {
-                let cuckoo = db.cuckoo.as_ref()?;
-                let (table, sibling_level) = harmony_level(level)?;
-                let sub = match sibling_level {
-                    None => match table {
-                        TableKind::Index => &cuckoo.index,
-                        TableKind::Chunk => &cuckoo.chunk,
-                    },
-                    Some(level) => sibling(cuckoo, table, level)?,
-                };
-                let reads = sub.groups as f64
-                    * (harmony_segment(sub.bins_per_group).saturating_sub(1)) as f64
-                    * sub_queries.max(1) as f64;
-                reads * c.harmony_query_ns_per_read / 1e6
             }
             MeteredOp::OramLookup => db.oram.as_ref()?.slots_per_lookup as f64 * c.oram_ms_per_slot,
         };

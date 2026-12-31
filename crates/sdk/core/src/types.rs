@@ -165,7 +165,7 @@ impl DatabaseInfo {
             && self.anchor_bytes == other.anchor_bytes
     }
 
-    /// Bytes of one INDEX slot of the DPF and HarmonyPIR tables: the tag and
+    /// Bytes of one INDEX slot of the DPF tables: the tag and
     /// the 5 bytes that locate the chunks.
     pub fn index_slot_size(&self) -> usize {
         pir_core::params::INDEX_SLOT_V3_SIZE
@@ -491,8 +491,6 @@ impl SyncResult {
 pub enum PirBackendType {
     /// DPF-PIR: Two-server, stateless, Distributed Point Functions.
     Dpf,
-    /// HarmonyPIR: Two-server (hint + query), stateful per-group hints.
-    Harmony,
     /// OnionPIR: Single-server, FHE-based.
     Onion,
 }
@@ -502,7 +500,6 @@ impl PirBackendType {
     pub fn required_servers(&self) -> usize {
         match self {
             PirBackendType::Dpf => 2,
-            PirBackendType::Harmony => 2,
             PirBackendType::Onion => 1,
         }
     }
@@ -511,7 +508,6 @@ impl PirBackendType {
     pub fn is_stateful(&self) -> bool {
         match self {
             PirBackendType::Dpf => false,
-            PirBackendType::Harmony => true,
             PirBackendType::Onion => true,
         }
     }

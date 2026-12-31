@@ -1,7 +1,7 @@
 //! Client-side trait for PIR protocols.
 //!
 //! This module defines the `PirClient` trait that abstracts over different PIR
-//! backends (DPF, HarmonyPIR, OnionPIR), providing a unified interface for:
+//! backends (DPF, OnionPIR), providing a unified interface for:
 //!
 //! - Connecting to PIR servers
 //! - Fetching database catalogs
@@ -37,7 +37,6 @@ use crate::types::{DatabaseCatalog, PirBackendType, QueryResult, ScriptHash, Syn
 /// # Backend Differences
 ///
 /// - **DPF**: Requires two servers, stateless per-query
-/// - **HarmonyPIR**: Requires two servers (hint + query), stateful hints per-group
 /// - **OnionPIR**: Single server, requires FHE key registration at connect time
 #[async_trait]
 pub trait PirClient: Send + Sync {
@@ -46,7 +45,7 @@ pub trait PirClient: Send + Sync {
 
     /// Connect to PIR server(s).
     ///
-    /// For two-server protocols (DPF, HarmonyPIR), both URLs must be configured.
+    /// For two-server protocols (DPF), both URLs must be configured.
     /// For single-server protocols (OnionPIR), only the primary URL is used.
     ///
     /// # Errors

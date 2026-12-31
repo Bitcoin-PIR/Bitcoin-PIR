@@ -14,8 +14,7 @@ use zeroize::Zeroizing;
 
 /// Request variants that carry a query, refused on a host started without
 /// `--serve-queries`. Everything else (info, ping, attest, handshake,
-/// announce, catalog, DB proofs, HarmonyPIR hints, credits) is served
-/// by every role.
+/// announce, catalog, DB proofs, credits) is served by every role.
 pub fn is_query_bearing_variant(variant: u8) -> bool {
     use pir_runtime_core::onionpir::{
         REQ_ONIONPIR_CHUNK_QUERY, REQ_ONIONPIR_INDEX_QUERY, REQ_ONIONPIR_MERKLE_DATA_TREE_TOP,
@@ -27,7 +26,6 @@ pub fn is_query_bearing_variant(variant: u8) -> bool {
             | REQ_CHUNK_BATCH
             | REQ_BUCKET_MERKLE_SIB_BATCH
             | REQ_BUCKET_MERKLE_TREE_TOPS
-            | REQ_HARMONY_BATCH_QUERY
             | REQ_ORAM_LOOKUP_V2
             | REQ_REGISTER_KEYS
             | REQ_ONIONPIR_INDEX_QUERY
@@ -349,30 +347,12 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                 }
                 let variant = payload[0];
 
-                // Mode gate: reject hint or query requests this server isn't
-                // configured for (`--serve-hints` / `--serve-queries` flags).
+                // Mode gate: reject query requests this server isn't
+                // configured for (`--serve-queries` flag).
                 // Whitelisted opcodes (info / ping / attest / handshake /
                 // credential / db-catalog) always pass —
-                // they don't expose hint or query content, only metadata
+                // they don't expose query content, only metadata
                 // needed for clients to discover the server's capabilities.
-                if !front.serve_hints {
-                    match variant {
-                        REQ_HARMONY_HINTS
-                        | REQ_HARMONY_HINTS_V2
-                        | REQ_HARMONY_HINTS_V2_HALF
-                        | REQ_HARMONY_HINTS_V3
-                        | REQ_HARMONY_HINTS_V3_HALF
-                        | REQ_HARMONY_HINTS_256 => {
-                            let resp = Response::Error(
-                                "server not configured to serve hints — start with --serve-hints (see deploy/systemd/*.service)".into(),
-                            );
-                            let _ =
-                                send_resp(&mut sink, channel_session.as_mut(), resp.encode()).await;
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
                 if !front.serve_queries && is_query_bearing_variant(variant) {
                     let resp = Response::Error(
                         "server not configured to answer queries — start with --serve-queries (see deploy/systemd/*.service)".into(),

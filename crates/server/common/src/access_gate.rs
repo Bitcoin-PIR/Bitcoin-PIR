@@ -159,7 +159,7 @@ pub struct AccessGateV1 {
     policy: AccessPolicy,
     /// Whether this server takes credit presentations (an issuer is set).
     can_pay: bool,
-    lanes: [Option<Arc<FreeLane>>; 4],
+    lanes: [Option<Arc<FreeLane>>; 3],
     pool: Option<Arc<rayon::ThreadPool>>,
     free_threads: usize,
     queue_wait: Duration,
@@ -178,9 +178,8 @@ impl fmt::Debug for AccessGateV1 {
 fn lane_index(backend: Backend) -> usize {
     match backend {
         Backend::Dpf => 0,
-        Backend::Harmony => 1,
-        Backend::Onion => 2,
-        Backend::Oram => 3,
+        Backend::Onion => 1,
+        Backend::Oram => 2,
     }
 }
 

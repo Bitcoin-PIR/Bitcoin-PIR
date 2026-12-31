@@ -21,36 +21,8 @@ pub const REQ_CHUNK_BATCH: u8 = 0x21;
 pub const REQ_BUCKET_MERKLE_SIB_BATCH: u8 = 0x33;
 pub const REQ_BUCKET_MERKLE_TREE_TOPS: u8 = 0x34;
 
-// ─── HarmonyPIR request variants ────────────────────────────────────────────
-
-pub const REQ_HARMONY_GET_INFO: u8 = 0x40;
-pub const REQ_HARMONY_HINTS: u8 = 0x41;
-pub const REQ_HARMONY_BATCH_QUERY: u8 = 0x43;
-/// V2 hint request: server generates the PRP key (client does not send one).
-pub const REQ_HARMONY_HINTS_V2: u8 = 0x44;
-/// HarmonyPIR V2 half-stream hint request.
-///
-/// Lets a client split the V2 main hint download across two TCP sockets:
-/// one fetches the INDEX half, the other fetches the CHUNK half. Both
-/// halves share the same PRP key — the server pairs the two requests
-/// by `session_token` and serves both halves from the same pool entry.
-/// This breaks the single-stream bandwidth-delay-product cap on the
-/// ~20 MB V2 stream without changing per-half wire shape: each half
-/// is structurally identical to the corresponding portion of the
-/// existing `REQ_HARMONY_HINTS_V2` response.
-///
-/// Wire: [16B session_token][1B side: 0=INDEX 1=CHUNK]
-///       [optional trailing 1B db_id, only when non-zero —
-///        backward compatible]
-pub const REQ_HARMONY_HINTS_V2_HALF: u8 = 0x46;
-/// HarmonyPIR V3 hint request: server generates an AES-256 PRP key (0x47 key preamble).
-pub const REQ_HARMONY_HINTS_V3: u8 = 0x47;
-/// HarmonyPIR V3 key preamble response discriminator.
-pub const RESP_HARMONY_HINTS_KEY_V3: u8 = 0x47;
-/// HarmonyPIR V3 half-stream hint request (0x48): AES-256 pool key preamble.
-pub const REQ_HARMONY_HINTS_V3_HALF: u8 = 0x48;
-/// HarmonyPIR 256-bit on-demand hint request (0x49): 32-byte client PRP key.
-pub const REQ_HARMONY_HINTS_256: u8 = 0x49;
+// 0x40..=0x44, 0x46..=0x49 (HarmonyPIR) are retired. Do not reuse these
+// values (see `opcodes::RETIRED_OPCODES`).
 
 // ─── TEE ORAM request variants ─────────────────────────────────────────────
 
@@ -188,14 +160,6 @@ pub const RESP_CHUNK_BATCH: u8 = 0x21;
 pub const RESP_BUCKET_MERKLE_SIB_BATCH: u8 = 0x33;
 pub const RESP_BUCKET_MERKLE_TREE_TOPS: u8 = 0x34;
 pub const RESP_ERROR: u8 = 0xFF;
-
-// ─── HarmonyPIR response variants ──────────────────────────────────────────
-
-pub const RESP_HARMONY_INFO: u8 = 0x40;
-pub const RESP_HARMONY_HINTS: u8 = 0x41;
-pub const RESP_HARMONY_BATCH_QUERY: u8 = 0x43;
-/// Key preamble sent before per-group hint frames in V2 protocol.
-pub const RESP_HARMONY_HINTS_KEY: u8 = 0x44;
 pub const RESP_ORAM_LOOKUP_V2: u8 = 0x61;
 
 // ─── Request types ──────────────────────────────────────────────────────────
@@ -214,117 +178,6 @@ pub struct BatchQuery {
     /// Per-group: list of DPF keys. Length = K (75) or K_CHUNK (80).
     /// Inner Vec length = number of cuckoo hash functions (2 for index, 3 for chunks).
     pub keys: Vec<Vec<Vec<u8>>>,
-}
-
-/// HarmonyPIR hint request: client asks Hint Server to compute hints.
-///
-/// Wire: [16B prp_key][1B prp_backend][1B level][1B num_groups][per group: 1B id]
-///       [optional trailing 1B db_id, only when non-zero — backward compatible]
-#[derive(Clone, Debug)]
-pub struct HarmonyHintRequest {
-    pub prp_key: [u8; 16],
-    pub prp_backend: u8,
-    pub level: u8,
-    pub group_ids: Vec<u8>,
-    /// Database ID (0 = main UTXO, 1+ = delta databases).
-    /// Defaults to 0 for backward compatibility.
-    pub db_id: u8,
-}
-
-/// HarmonyPIR V2 hint request: server generates the PRP key.
-///
-/// Wire: [1B level_sentinel=0xFF][1B reserved=0x00]
-///       [optional trailing 1B db_id, only when non-zero — backward compatible]
-///
-/// The server always returns ALL groups for both INDEX and CHUNK levels.
-/// The level sentinel 0xFF signals "both levels."
-#[derive(Clone, Debug)]
-pub struct HarmonyHintRequestV2 {
-    /// Database ID (0 = main UTXO, 1+ = delta databases).
-    pub db_id: u8,
-}
-
-/// HarmonyPIR V2 half-stream hint request.
-///
-/// Pairs with [`HarmonyHintRequestV2`] but only emits one of the two
-/// trees (INDEX = side 0, CHUNK = side 1). The server matches two
-/// requests carrying the same `session_token` against the same pool
-/// entry — both halves therefore expose the same PRP key in their
-/// preambles.
-///
-/// Wire: [16B session_token][1B side: 0=INDEX, 1=CHUNK]
-///       [optional trailing 1B db_id, only when non-zero —
-///        backward compatible]
-///
-/// Response wire shape per side is identical to the corresponding
-/// portion of a [`HarmonyHintRequestV2`] response:
-///   `[KEY_PREAMBLE] + [INDEX or CHUNK frames] + [SENTINEL]`
-///
-/// The server's pending-pool map keeps a token-to-entry mapping with
-/// a short TTL (~30 s). The first arriving half allocates a fresh
-/// pool entry; the second matching half consumes its other side
-/// from the same entry. Lone tokens (one half arrives, the other
-/// never does) expire and release their pool entries to be re-used.
-#[derive(Clone, Debug)]
-pub struct HarmonyHintRequestV2Half {
-    /// 16-byte client-generated random token. Both halves of a logical
-    /// session carry the same token; the server uses it as the key
-    /// into its pending pool entry map.
-    pub session_token: [u8; 16],
-    /// Which half this request is for: 0 = INDEX, 1 = CHUNK.
-    pub side: u8,
-    /// Database ID (0 = main UTXO, 1+ = delta databases).
-    pub db_id: u8,
-}
-
-/// HarmonyPIR batch query: client sends queries for multiple groups in one message.
-///
-/// Wire format:
-///   [1B level][2B round_id LE][2B num_groups LE][1B sub_queries_per_group]
-///   per group:
-///     [1B group_id]
-///     per sub_query (× sub_queries_per_group):
-///       [4B count LE][count × 4B u32 LE indices]
-///   [optional trailing 1B db_id, only when non-zero — backward compatible]
-#[derive(Clone, Debug)]
-pub struct HarmonyBatchQuery {
-    pub level: u8,
-    pub round_id: u16,
-    pub sub_queries_per_group: u8,
-    /// Per-group items.  Each item has `sub_queries_per_group` sub-queries.
-    pub items: Vec<HarmonyBatchItem>,
-    /// Database ID (0 = main UTXO, 1+ = delta databases).
-    /// Defaults to 0 for backward compatibility.
-    pub db_id: u8,
-}
-
-#[derive(Clone, Debug)]
-pub struct HarmonyBatchItem {
-    pub group_id: u8,
-    /// Each sub-query is a Vec of sorted u32 indices.
-    pub sub_queries: Vec<Vec<u32>>,
-}
-
-/// HarmonyPIR batch result.
-///
-/// Wire format:
-///   [1B level][2B round_id LE][2B num_groups LE][1B sub_results_per_group]
-///   per group:
-///     [1B group_id]
-///     per sub_result (× sub_results_per_group):
-///       [4B data_len LE][data_len bytes]
-#[derive(Clone, Debug)]
-pub struct HarmonyBatchResult {
-    pub level: u8,
-    pub round_id: u16,
-    pub sub_results_per_group: u8,
-    pub items: Vec<HarmonyBatchResultItem>,
-}
-
-#[derive(Clone, Debug)]
-pub struct HarmonyBatchResultItem {
-    pub group_id: u8,
-    pub sub_results: Vec<Vec<u8>>,
 }
 
 /// Maximum scripthashes accepted in one native ORAM lookup request.
@@ -450,14 +303,6 @@ pub enum Request {
     IndexBatch(BatchQuery),
     ChunkBatch(BatchQuery),
     BucketMerkleSibBatch(BatchQuery),
-    HarmonyGetInfo,
-    HarmonyHints(HarmonyHintRequest),
-    HarmonyHints256(HarmonyHintRequest256),
-    HarmonyHintsV2(HarmonyHintRequestV2),
-    HarmonyHintsV2Half(HarmonyHintRequestV2Half),
-    HarmonyHintsV3(HarmonyHintRequestV3),
-    HarmonyHintsV3Half(HarmonyHintRequestV3Half),
-    HarmonyBatchQuery(HarmonyBatchQuery),
     OramLookupV3(OramLookupRequestV3),
     /// Operator-signed identity announce. Body is empty — the server
     /// returns its cached, pre-encoded `pir_identity::AnnouncementBundle`
@@ -632,8 +477,6 @@ pub enum Response {
     ChunkBatch(BatchResult),
     BucketMerkleSibBatch(BatchResult),
     Error(String),
-    HarmonyInfo(ServerInfo),
-    HarmonyBatchResult(HarmonyBatchResult),
     OramLookupResultV3(OramLookupResult),
     /// Credits accepted: `gas_added` gas bought, `gas_balance` the
     /// connection's balance afterwards (negative only transiently, after an
@@ -706,50 +549,6 @@ impl Request {
             Request::BucketMerkleSibBatch(q) => {
                 payload.push(REQ_BUCKET_MERKLE_SIB_BATCH);
                 encode_batch_query(&mut payload, q);
-            }
-            Request::HarmonyGetInfo => {
-                payload.push(REQ_HARMONY_GET_INFO);
-            }
-            Request::HarmonyHints(h) => {
-                payload.push(REQ_HARMONY_HINTS);
-                payload.extend_from_slice(&h.prp_key);
-                payload.push(h.prp_backend);
-                payload.push(h.level);
-                payload.push(h.group_ids.len() as u8);
-                payload.extend_from_slice(&h.group_ids);
-                // Trailing db_id byte: only appended when non-zero for backward compatibility.
-                if h.db_id != 0 {
-                    payload.push(h.db_id);
-                }
-            }
-            Request::HarmonyHintsV2(h) => {
-                payload.push(REQ_HARMONY_HINTS_V2);
-                payload.push(0xFFu8); // level_sentinel: all levels
-                payload.push(0x00u8); // reserved
-                if h.db_id != 0 {
-                    payload.push(h.db_id);
-                }
-            }
-            Request::HarmonyHintsV2Half(h) => {
-                payload.push(REQ_HARMONY_HINTS_V2_HALF);
-                payload.extend_from_slice(&h.session_token);
-                payload.push(h.side);
-                if h.db_id != 0 {
-                    payload.push(h.db_id);
-                }
-            }
-            Request::HarmonyHints256(h) => {
-                pq::encode_harmony_hint_request_256(&mut payload, h);
-            }
-            Request::HarmonyHintsV3(h) => {
-                pq::encode_harmony_hint_request_v3(&mut payload, h);
-            }
-            Request::HarmonyHintsV3Half(h) => {
-                pq::encode_harmony_hint_request_v3_half(&mut payload, h);
-            }
-            Request::HarmonyBatchQuery(q) => {
-                payload.push(REQ_HARMONY_BATCH_QUERY);
-                encode_harmony_batch_query(&mut payload, q);
             }
             Request::OramLookupV3(q) => {
                 payload.push(REQ_ORAM_LOOKUP_V2);
@@ -847,35 +646,6 @@ impl Request {
             REQ_BUCKET_MERKLE_SIB_BATCH => {
                 let q = decode_batch_query(&data[1..], 0)?;
                 Ok(Request::BucketMerkleSibBatch(q))
-            }
-            REQ_HARMONY_GET_INFO => Ok(Request::HarmonyGetInfo),
-            REQ_HARMONY_HINTS => {
-                let h = decode_harmony_hint_request(&data[1..])?;
-                Ok(Request::HarmonyHints(h))
-            }
-            REQ_HARMONY_HINTS_V2 => {
-                let h = decode_harmony_hint_request_v2(&data[1..])?;
-                Ok(Request::HarmonyHintsV2(h))
-            }
-            REQ_HARMONY_HINTS_V2_HALF => {
-                let h = decode_harmony_hint_request_v2_half(&data[1..])?;
-                Ok(Request::HarmonyHintsV2Half(h))
-            }
-            REQ_HARMONY_HINTS_256 => {
-                let h = pq::decode_harmony_hint_request_256(&data[1..])?;
-                Ok(Request::HarmonyHints256(h))
-            }
-            REQ_HARMONY_HINTS_V3 => {
-                let h = pq::decode_harmony_hint_request_v3(&data[1..])?;
-                Ok(Request::HarmonyHintsV3(h))
-            }
-            REQ_HARMONY_HINTS_V3_HALF => {
-                let h = pq::decode_harmony_hint_request_v3_half(&data[1..])?;
-                Ok(Request::HarmonyHintsV3Half(h))
-            }
-            REQ_HARMONY_BATCH_QUERY => {
-                let q = decode_harmony_batch_query(&data[1..])?;
-                Ok(Request::HarmonyBatchQuery(q))
             }
             REQ_ORAM_LOOKUP_V2 => {
                 let q = decode_oram_lookup_request_v3(&data[1..])?;
@@ -993,22 +763,6 @@ impl Response {
                 let bytes = msg.as_bytes();
                 payload.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
                 payload.extend_from_slice(bytes);
-            }
-            Response::HarmonyInfo(info) => {
-                payload.push(RESP_HARMONY_INFO);
-                payload.extend_from_slice(&info.index_bins_per_table.to_le_bytes());
-                payload.extend_from_slice(&info.chunk_bins_per_table.to_le_bytes());
-                payload.push(info.index_k);
-                payload.push(info.chunk_k);
-                payload.extend_from_slice(&info.tag_seed.to_le_bytes());
-                // Master seeds and anchor follow tag_seed.
-                payload.extend_from_slice(&info.index_master_seed.to_le_bytes());
-                payload.extend_from_slice(&info.chunk_master_seed.to_le_bytes());
-                encode_anchor_ext(&mut payload, &info.anchor);
-            }
-            Response::HarmonyBatchResult(r) => {
-                payload.push(RESP_HARMONY_BATCH_QUERY);
-                encode_harmony_batch_result(&mut payload, r);
             }
             Response::OramLookupResultV3(r) => {
                 payload.push(RESP_ORAM_LOOKUP_V2);
@@ -1151,41 +905,6 @@ impl Response {
                 let msg = String::from_utf8_lossy(&data[5..5 + len]).to_string();
                 Ok(Response::Error(msg))
             }
-            RESP_HARMONY_INFO => {
-                if data.len() < 19 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "harmony info too short",
-                    ));
-                }
-                let (index_master_seed, chunk_master_seed, anchor) = if data.len() >= 35 {
-                    let ims = u64::from_le_bytes(data[19..27].try_into().unwrap());
-                    let cms = u64::from_le_bytes(data[27..35].try_into().unwrap());
-                    let mut pos = 36;
-                    let anchor = if data.len() >= 36 {
-                        decode_anchor_ext(data[35], data, &mut pos)?
-                    } else {
-                        None
-                    };
-                    (ims, cms, anchor)
-                } else {
-                    (0, 0, None)
-                };
-                Ok(Response::HarmonyInfo(ServerInfo {
-                    index_bins_per_table: u32::from_le_bytes(data[1..5].try_into().unwrap()),
-                    chunk_bins_per_table: u32::from_le_bytes(data[5..9].try_into().unwrap()),
-                    index_k: data[9],
-                    chunk_k: data[10],
-                    tag_seed: u64::from_le_bytes(data[11..19].try_into().unwrap()),
-                    index_master_seed,
-                    chunk_master_seed,
-                    anchor,
-                }))
-            }
-            RESP_HARMONY_BATCH_QUERY => {
-                let r = decode_harmony_batch_result(&data[1..])?;
-                Ok(Response::HarmonyBatchResult(r))
-            }
             RESP_ORAM_LOOKUP_V2 => {
                 let r = decode_oram_lookup_result(&data[1..])?;
                 Ok(Response::OramLookupResultV3(r))
@@ -1199,25 +918,17 @@ impl Response {
 }
 
 mod pq;
-pub use pq::{
-    AttestV3Result, HandshakeV2Result, HarmonyHintRequest256, HarmonyHintRequestV3,
-    HarmonyHintRequestV3Half,
-};
+pub use pq::{AttestV3Result, HandshakeV2Result};
 
 mod wire;
 use wire::{
     decode_anchor_ext, decode_attest_result, decode_batch_query, decode_batch_result,
-    decode_db_catalog, decode_db_proof_bundle, decode_harmony_batch_result,
-    decode_harmony_hint_request, decode_harmony_hint_request_v2,
-    decode_harmony_hint_request_v2_half, decode_oram_lookup_request_v3, decode_oram_lookup_result,
-    encode_anchor_ext, encode_attest_result, encode_batch_query, encode_batch_result,
-    encode_db_catalog, encode_db_proof_bundle, encode_harmony_batch_result,
-    encode_oram_lookup_request, encode_oram_lookup_result,
+    decode_db_catalog, decode_db_proof_bundle, decode_oram_lookup_request_v3,
+    decode_oram_lookup_result, encode_anchor_ext, encode_attest_result, encode_batch_query,
+    encode_batch_result, encode_db_catalog, encode_db_proof_bundle, encode_oram_lookup_request,
+    encode_oram_lookup_result,
 };
-pub use wire::{
-    decode_harmony_batch_query, encode_harmony_batch_query, validate_dpf_key_bytes,
-    MAX_DPF_DOMAIN_N, MIN_DPF_DOMAIN_N,
-};
+pub use wire::{validate_dpf_key_bytes, MAX_DPF_DOMAIN_N, MIN_DPF_DOMAIN_N};
 
 #[cfg(test)]
 mod tests;

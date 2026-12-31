@@ -17,7 +17,7 @@
 #![allow(dead_code)]
 
 use pir_sdk::{PirError, PirResult};
-use pir_sdk_client::{DatabaseProofPolicy, DpfClient, HarmonyClient, OnionClient, PirClient};
+use pir_sdk_client::{DatabaseProofPolicy, DpfClient, OnionClient};
 
 fn fresh_32() -> PirResult<[u8; 32]> {
     let mut bytes = [0u8; 32];
@@ -88,61 +88,6 @@ pub fn main_db(catalog: &pir_sdk::DatabaseCatalog) -> PirResult<&pir_sdk::Databa
     catalog
         .best_full_snapshot()
         .ok_or_else(|| PirError::NoSyncPath("the catalog lists no full snapshot".into()))
-}
-
-/// `HintProgress` sink for test-side pre-fetch calls.
-struct NoopHintProgress;
-impl pir_sdk_client::HintProgress for NoopHintProgress {
-    fn on_group_complete(&self, _done: u32, _total: u32, _phase: &str) {}
-}
-
-/// Complete the live session sequence for a HarmonyPIR query: install the
-/// verified database proof, open the secure channel to both servers,
-/// preflight the proof-verified tree tops, and download the main +
-/// Merkle-sibling hints.
-pub async fn admit_harmony_live(
-    client: &mut HarmonyClient,
-    db_id: u8,
-    proof_policy: &DatabaseProofPolicy,
-) -> PirResult<()> {
-    let roots = client.verify_database_proof(db_id, proof_policy).await?;
-    client.install_verified_database_roots(roots)?;
-
-    let catalog = client.fetch_catalog().await?;
-    let db_info = catalog
-        .databases
-        .iter()
-        .find(|db| db.db_id == db_id)
-        .cloned()
-        .ok_or(PirError::DatabaseNotFound(db_id))?;
-    let hint_key = channel_key(
-        client
-            .attest(0, fresh_32()?)
-            .await?
-            .response
-            .server_static_pub,
-        "hint",
-    )?;
-    let query_key = channel_key(
-        client
-            .attest(1, fresh_32()?)
-            .await?
-            .response
-            .server_static_pub,
-        "query",
-    )?;
-    client
-        .upgrade_to_secure_channel(hint_key, query_key)
-        .await?;
-    if let Some(key) = api_key() {
-        client.present_api_key(0, &key).await?;
-        client.present_api_key(1, &key).await?;
-    }
-    client.preflight_verified_database(db_id).await?;
-    client
-        .fetch_complete_hints_with_progress(&db_info, &NoopHintProgress)
-        .await?;
-    Ok(())
 }
 
 /// Complete the live session sequence for an OnionPIR session on the
