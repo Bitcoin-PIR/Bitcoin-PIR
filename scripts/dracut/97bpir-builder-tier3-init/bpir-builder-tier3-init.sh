@@ -79,9 +79,9 @@ mount_rootfs_data() {
 
 load_sev_snp() {
     echo "--- loading SEV-SNP kernel modules ---"
-    modprobe ccp 2>/dev/null || echo "[bpir-builder-tier3-init] WARN: modprobe ccp failed"
-    modprobe sev-guest 2>/dev/null || echo "[bpir-builder-tier3-init] WARN: modprobe sev-guest failed"
-    modprobe tsm_report 2>/dev/null || true
+    modprobe ccp 2>&1 || echo "[bpir-builder-tier3-init] WARN: modprobe ccp failed"
+    modprobe sev-guest 2>&1 || echo "[bpir-builder-tier3-init] WARN: modprobe sev-guest failed"
+    modprobe tsm_report 2>&1 || true
 
     echo "--- sev modules + device ---"
     grep -E "sev|ccp|tsm" /proc/modules 2>/dev/null ||
@@ -89,9 +89,10 @@ load_sev_snp() {
     if [ -c /dev/sev-guest ]; then
         ls -la /dev/sev-guest
         echo "[bpir-builder-tier3-init] /dev/sev-guest ready"
+        return 0
     else
         echo "[bpir-builder-tier3-init] FATAL: /dev/sev-guest missing" >&2
-        halt_vm 1
+        return 1
     fi
 }
 
@@ -100,9 +101,16 @@ echo 0 > /proc/sys/kernel/sysrq 2>/dev/null || true
 echo 0 > /proc/sys/kernel/ctrl-alt-del 2>/dev/null || true
 
 mount_rootfs_data
-load_sev_snp
 
 LOG=/home/pir/data/attested-builder-runs/builder-tier3-init.log
+{
+    echo "[bpir-builder-tier3-init] $(date -u +%Y-%m-%dT%H:%M:%SZ) rootfs mounted; loading SEV-SNP"
+    load_sev_snp
+} 2>&1 | tee -a "$LOG"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+    halt_vm 1
+fi
+
 echo "[bpir-builder-tier3-init] starting builder runner; log=$LOG"
 set +e
 /usr/local/bin/bpir-builder-run 2>&1 | tee -a "$LOG"

@@ -11,7 +11,7 @@ check() {
     local b
     for b in bash awk sort find tee date sed diff wc tr stat truncate dirname basename \
         mktemp mv chmod rm mkdir cp ln sha256sum df sync blkid grep cut cat \
-        sleep mount modprobe ls; do
+        sleep mount modprobe kmod ls; do
         if ! command -v "$b" >/dev/null 2>&1; then
             derror "bpir-builder-tier3-init: $b not in PATH on build host"
             return 1
@@ -26,14 +26,14 @@ check() {
 }
 
 depends() {
-    echo "busybox base"
+    echo "base"
     return 0
 }
 
 install() {
     inst_multiple bash env awk sort find tee date sed diff wc tr stat truncate dirname \
         basename mktemp mv chmod rm mkdir cp ln sha256sum df sync blkid grep \
-        cut cat sleep mount modprobe ls sh
+        cut cat sleep mount modprobe kmod ls sh
 
     # Use busybox for the hard-stop path; systemd poweroff is not available in
     # this no-systemd initramfs.
