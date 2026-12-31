@@ -19,8 +19,6 @@ mod onion;
 #[cfg(feature = "onion")]
 mod onion_merkle;
 mod oram;
-#[cfg(feature = "onion")]
-mod platform_time;
 mod protocol;
 #[cfg(any(feature = "onion", test))]
 mod tag_matches;

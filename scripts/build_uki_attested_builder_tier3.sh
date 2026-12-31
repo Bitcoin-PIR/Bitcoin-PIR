@@ -83,10 +83,10 @@ ATTESTED_BUILDER_BIN=${ATTESTED_BUILDER_BIN:-$ATTESTED_BUILDER_REPO/target/relea
 SKIP_BUILDER_CARGO_BUILD=${SKIP_BUILDER_CARGO_BUILD:-0}
 # Native snapshot/delta producer that writes the raw OnionPIR tables with
 # 7680-byte bins and leaves the NTT form to the serving host (`onion_prepare`).
-# 0ab7220d is the attested-builder commit with DB_SCHEMA=4 (OnionPIR-only
-# DB V4 snapshot and delta builds, BuildEvidence version 4), which is what
-# the measured runner asks it for.
-ATTESTED_BUILDER_REQUIRED_GIT_COMMIT=${ATTESTED_BUILDER_REQUIRED_GIT_COMMIT:-0ab7220dd5aa980692d0b8ea609b055c9f5c4a3d}
+# 48eedf53 is the attested-builder main merge commit for PR #19 (DB_SCHEMA=4,
+# OnionPIR-only DB V4 snapshot and delta builds, BuildEvidence version 4),
+# which is what the measured runner asks it for.
+ATTESTED_BUILDER_REQUIRED_GIT_COMMIT=${ATTESTED_BUILDER_REQUIRED_GIT_COMMIT:-48eedf5352018c8927ebfd1c1220182341b055cb}
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 DRACUT_MODULE_DIR="$SCRIPT_DIR/dracut"

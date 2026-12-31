@@ -182,28 +182,6 @@ fn assert_merkle_per_level_uniform(profile: &LeakageProfile) {
     }
 }
 
-/// Assert per-group item-count uniformity within each round of the
-/// given kind. The expected value is whatever `items[0]` is — we
-/// don't hardcode INDEX_CUCKOO_NUM_HASHES (DPF/Onion)
-/// here because some are computed per-DB. Catches any drift between
-/// groups within a single round.
-#[cfg(feature = "onion")]
-fn assert_per_round_uniform(profile: &LeakageProfile, kind_match: &RoundKind) {
-    for (i, r) in profile.rounds_of_kind(kind_match).enumerate() {
-        if r.items.is_empty() {
-            continue;
-        }
-        let first = r.items[0];
-        for (g, &v) in r.items.iter().enumerate() {
-            assert_eq!(
-                v, first,
-                "round[{} of {:?}] group[{}]={}, expected uniform (first={})",
-                i, r.kind, g, v, first,
-            );
-        }
-    }
-}
-
 /// Assert the simulator property at structural level: two profiles
 /// agree on every wire-observable shape (round kinds, server ids,
 /// db_ids, item shapes, byte counts).
