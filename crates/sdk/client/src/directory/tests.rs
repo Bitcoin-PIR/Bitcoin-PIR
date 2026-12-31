@@ -75,7 +75,7 @@ async fn an_empty_relay_yields_a_degraded_catalog_with_every_shard_rejected() {
         .iter()
         .all(|rejection| rejection.relay.is_none()));
     assert_eq!(found.catalog.state, DirectoryRollbackFloorsV1::default());
-    assert_eq!(found.candidates(DirectoryBackendV1::Dpf).count(), 0);
+    assert_eq!(found.candidates(DirectoryBackendV1::Onion).count(), 0);
 }
 
 #[tokio::test]
@@ -190,12 +190,15 @@ fn candidates_pair_each_entry_with_its_hint_for_the_backend() {
             entries: vec![
                 entry(
                     "a",
-                    vec![hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::Free)],
+                    vec![hint(
+                        DirectoryBackendV1::Onion,
+                        DirectoryAccessClassV1::Free,
+                    )],
                 ),
                 entry(
                     "b",
                     vec![
-                        hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::Paid),
+                        hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
                         hint(DirectoryBackendV1::Oram, DirectoryAccessClassV1::BestEffort),
                     ],
                 ),
@@ -204,17 +207,16 @@ fn candidates_pair_each_entry_with_its_hint_for_the_backend() {
             state: DirectoryRollbackFloorsV1::default(),
         },
     };
-    let dpf = found
-        .candidates(DirectoryBackendV1::Dpf)
+    let onion = found
+        .candidates(DirectoryBackendV1::Onion)
         .map(|(entry, hint)| (entry.server_id.as_str(), hint.access))
         .collect::<Vec<_>>();
     assert_eq!(
-        dpf,
+        onion,
         [
             ("a", DirectoryAccessClassV1::Free),
             ("b", DirectoryAccessClassV1::Paid)
         ]
     );
     assert_eq!(found.candidates(DirectoryBackendV1::Oram).count(), 1);
-    assert_eq!(found.candidates(DirectoryBackendV1::Onion).count(), 0);
 }

@@ -15,7 +15,7 @@
 #                        name server_id endpoint role attestation backends source
 #                        [assertion_valid_until]
 #                        backends: comma-separated NAME=ACCESS, as the live
-#                        GET_INFO_JSON `credits.access` says (dpf=best-effort,...)
+#                        GET_INFO_JSON `credits.access` says (onion=best-effort,...)
 #                        source: the operator's key file (signed here), the
 #                        operator's own assertion file (*.bin, with its
 #                        valid_until in the last column: an entry cannot

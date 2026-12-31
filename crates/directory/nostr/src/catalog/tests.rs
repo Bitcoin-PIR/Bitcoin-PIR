@@ -35,10 +35,7 @@ const PROVIDERS: [Provider; 2] = [
         server_id: "alpha",
         endpoint: "wss://alpha.pir.example/v1",
         attestation: DirectoryAttestationV1::None,
-        backends: &[
-            (DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
-            (DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
-        ],
+        backends: &[(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid)],
     },
     Provider {
         operator_seed: 62,
@@ -192,20 +189,12 @@ fn one_relay_view_yields_entries_hints_and_replayable_floors() {
             .iter()
             .map(|hint| (hint.backend, hint.role, hint.access, hint.attestation))
             .collect::<Vec<_>>(),
-        [
-            (
-                DirectoryBackendV1::Dpf,
-                DirectoryServerRoleV1::Primary,
-                DirectoryAccessClassV1::BestEffort,
-                DirectoryAttestationV1::None
-            ),
-            (
-                DirectoryBackendV1::Onion,
-                DirectoryServerRoleV1::Primary,
-                DirectoryAccessClassV1::Paid,
-                DirectoryAttestationV1::None
-            ),
-        ]
+        [(
+            DirectoryBackendV1::Onion,
+            DirectoryServerRoleV1::Primary,
+            DirectoryAccessClassV1::Paid,
+            DirectoryAttestationV1::None
+        ),]
     );
     let beta = first
         .entries
@@ -417,7 +406,7 @@ fn serializes_the_browser_json_shape_with_the_wire_names() {
     assert_eq!(alpha["health"], "available");
     assert_eq!(
         alpha["hints"][0],
-        serde_json::json!({"backend": "dpf", "role": "primary", "access": "best-effort", "attestation": "none"})
+        serde_json::json!({"backend": "onion", "role": "primary", "access": "paid", "attestation": "none"})
     );
     let beta = json["entries"]
         .as_array()

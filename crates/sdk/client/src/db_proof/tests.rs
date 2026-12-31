@@ -21,16 +21,10 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 /// bundle carry a placeholder params hash; [`sample_bundle`] turns it into
 /// the bundle the verifier accepts.
 fn base_bundle() -> (DatabaseProofBundle, DatabaseInfo) {
-    let roots = vec![
-        pir_db_attest::NamedRoot {
-            label: "merkle/bucket/super_root".into(),
-            root: [7u8; 32],
-        },
-        pir_db_attest::NamedRoot {
-            label: "merkle/onion/super_root".into(),
-            root: [8u8; 32],
-        },
-    ];
+    let roots = vec![pir_db_attest::NamedRoot {
+        label: "merkle/onion/super_root".into(),
+        root: [8u8; 32],
+    }];
     let payload = RootBundlePayload {
         network_magic: [0xf9, 0xbe, 0xb4, 0xd9],
         build_kind: BuildKind::Delta,
@@ -52,9 +46,9 @@ fn base_bundle() -> (DatabaseProofBundle, DatabaseInfo) {
     let root_bundle_payload = payload.encode().unwrap();
     let database_manifest_sha256 = b"database manifest\n".to_vec();
     let all_artifacts_manifest_sha256 = b"all artifacts\n".to_vec();
-    let server_db_manifest_toml = b"[[file]]\npath='batch_pir_cuckoo.bin'\n".to_vec();
+    let server_db_manifest_toml = b"[[file]]\npath='onion_chunk_cuckoo.bin'\n".to_vec();
     let evidence = pir_db_attest::BuildEvidence {
-        version: EVIDENCE_VERSION_V3,
+        version: EVIDENCE_VERSION_V4,
         builder_git_commit: "abc123".into(),
         builder_binary_sha256: [1u8; 32],
         tee_platform: "sev-snp".into(),
@@ -76,10 +70,7 @@ fn base_bundle() -> (DatabaseProofBundle, DatabaseInfo) {
         dust_threshold_sats: 576,
         max_utxos_per_spk: 100,
         params_hash: [6u8; 32],
-        index_bins_per_table: 53_282,
-        chunk_bins_per_table: 112_332,
         onion_entry_size: 3328,
-        bucket_super_root: [7u8; 32],
         onion_super_root: [8u8; 32],
         root_bundle_payload_sha256: sha256(&root_bundle_payload),
         signed_root_bundle_sha256: None,
@@ -93,7 +84,7 @@ fn base_bundle() -> (DatabaseProofBundle, DatabaseInfo) {
     };
     let build_evidence = evidence.encode().unwrap();
     let report_data =
-        pir_db_attest::report_data_for_evidence_bytes(EVIDENCE_VERSION_V3, &build_evidence)
+        pir_db_attest::report_data_for_evidence_bytes(EVIDENCE_VERSION_V4, &build_evidence)
             .unwrap();
     let mut sev_snp_report = vec![
         0u8;
@@ -131,14 +122,11 @@ fn base_bundle() -> (DatabaseProofBundle, DatabaseInfo) {
         },
         name: "delta_940611_948454".into(),
         height: 948_454,
-        index_bins: 53_282,
-        chunk_bins: 112_332,
+        index_bins: 965,
+        chunk_bins: 4_792,
         index_k: pir_core::params::K as u8,
         chunk_k: pir_core::params::K_CHUNK as u8,
         tag_seed: seeds.index_tag,
-        dpf_n_index: 16,
-        dpf_n_chunk: 17,
-        has_bucket_merkle: true,
         index_master_seed: seeds.index_master,
         chunk_master_seed: seeds.chunk_master,
         anchor_kind: 2,
@@ -218,11 +206,7 @@ fn sample_bundle(snapshot: bool) -> (DatabaseProofBundle, DatabaseInfo) {
     }
 
     let layout = OnionQueryLayoutV2::v3(116_030, 965, 4_792, 3_328);
-    let params = BuildParamsV3::current(
-        evidence.index_bins_per_table,
-        evidence.chunk_bins_per_table,
-        layout,
-    );
+    let params = BuildParamsV4::current(layout);
     payload.params_hash = params.params_hash();
     bundle.root_bundle_payload = payload.encode().unwrap();
     evidence.onion_layout_v2 = Some(layout);
@@ -272,15 +256,12 @@ fn encode_catalog_response(db: &DatabaseInfo) -> Vec<u8> {
     response.push(db.index_k);
     response.push(db.chunk_k);
     response.extend_from_slice(&db.tag_seed.to_le_bytes());
-    response.push(db.dpf_n_index);
-    response.push(db.dpf_n_chunk);
-    response.push(if db.has_bucket_merkle { 1 } else { 0 });
     response.push(0x01); // CATALOG_EXT_V1
     response.extend_from_slice(&db.index_master_seed.to_le_bytes());
     response.extend_from_slice(&db.chunk_master_seed.to_le_bytes());
     response.push(db.anchor_kind);
     response.extend_from_slice(&db.anchor_bytes);
-    response.extend_from_slice(&[0x02, 3, 32, 8]); // CATALOG_EXT_V2
+    response.extend_from_slice(&[0x02, 4, 32, 8]); // CATALOG_EXT_V2
     response
 }
 
@@ -388,7 +369,6 @@ async fn fetch_catalog_and_proof_over_transport() {
     assert_eq!(catalog_db.chunk_bins, db_info.chunk_bins);
     assert_eq!(catalog_db.index_k, db_info.index_k);
     assert_eq!(catalog_db.chunk_k, db_info.chunk_k);
-    assert_eq!(catalog_db.has_bucket_merkle, db_info.has_bucket_merkle);
 
     let fetched = fetch_database_proof_v2(&mut transport, 1).await.unwrap();
     assert_eq!(fetched, bundle);
@@ -399,7 +379,7 @@ async fn fetch_catalog_and_proof_over_transport() {
     )
     .unwrap();
     assert_eq!(verified.muhash, [5u8; 32]);
-    assert_eq!(verified.bucket_super_root, [7u8; 32]);
+    assert_eq!(verified.onion_super_root, [8u8; 32]);
 
     assert_eq!(transport.requests.len(), 2);
     assert_eq!(transport.requests[0][4], REQ_GET_DB_CATALOG_V2);
@@ -455,12 +435,11 @@ fn verify_database_proof_checks_catalog_and_policy() {
     assert_eq!(verified.db_id, 1);
     assert_eq!(verified.height, 948_454);
     assert_eq!(verified.from_height, 940_611);
-    assert_eq!(verified.bucket_super_root, [7u8; 32]);
     assert_eq!(verified.onion_super_root, [8u8; 32]);
     assert_eq!(verified.onion_entry_size, 3328);
     assert_eq!(
         verified.manifest_root,
-        sha256(b"[[file]]\npath='batch_pir_cuckoo.bin'\n")
+        sha256(b"[[file]]\npath='onion_chunk_cuckoo.bin'\n")
     );
 
     // Each policy field is enforced.
@@ -531,20 +510,6 @@ fn verify_database_proof_rejects_untrusted_catalog_query_parameters() {
             "tag_seed",
             DatabaseInfo {
                 tag_seed: db_info.tag_seed ^ 1,
-                ..db_info.clone()
-            },
-        ),
-        (
-            "dpf_n_index",
-            DatabaseInfo {
-                dpf_n_index: db_info.dpf_n_index.wrapping_add(1),
-                ..db_info.clone()
-            },
-        ),
-        (
-            "dpf_n_chunk",
-            DatabaseInfo {
-                dpf_n_chunk: db_info.dpf_n_chunk.wrapping_add(1),
                 ..db_info.clone()
             },
         ),
@@ -652,19 +617,11 @@ fn proof_rejects_catalog_seeds_from_another_seed_domain() {
     }
 }
 
-/// Build evidence of version 1 or 2 is refused, even when the SEV-SNP
-/// report binds it as a builder of that version did: only version 3 proves
-/// a database this SDK queries.
 #[test]
 fn evidence_of_another_version_is_rejected() {
     let policy = DatabaseProofPolicy::mainnet();
-    for version in [1u16, 2] {
+    for version in [1u16, 2, 3] {
         let (mut bundle, db_info) = sample_bundle(false);
-        // The version field of the evidence (version 1 evidence ends
-        // before the evidence mode, 15 bytes earlier), then REPORT_DATA as
-        // the builder of that version computed it: the evidence digest
-        // under `build-evidence/v<version>`, then the digest of that under
-        // `build-evidence/report-data/v<version>`.
         bundle.build_evidence[..2].copy_from_slice(&version.to_le_bytes());
         if version == 1 {
             bundle
@@ -689,8 +646,6 @@ fn evidence_of_another_version_is_rejected() {
     }
 }
 
-/// The params hash commits to the typed Onion layout, not to the DPF bin
-/// counts a second time: each Onion dimension is individually bound.
 #[test]
 fn verifier_rejects_layout_not_committed_by_params_hash() {
     let bump: [fn(&mut OnionQueryLayoutV2); 3] = [
@@ -702,9 +657,13 @@ fn verifier_rejects_layout_not_committed_by_params_hash() {
         let (mut bundle, db_info) = sample_bundle(false);
         let mut evidence = pir_db_attest::BuildEvidence::decode(&bundle.build_evidence).unwrap();
         bump(evidence.onion_layout_v2.as_mut().unwrap());
+        let layout = evidence.onion_layout_v2.unwrap();
+        let mut info = db_info.clone();
+        info.index_bins = layout.index_bins_per_table;
+        info.chunk_bins = layout.chunk_bins_per_table;
         rebind_evidence(&mut bundle, &evidence);
-        let err = verify_database_proof_v2(&db_info, &bundle, &DatabaseProofPolicy::mainnet())
-            .unwrap_err();
-        assert!(err.to_string().contains("params_hash_v3 mismatch"), "{err}");
+        let err =
+            verify_database_proof_v2(&info, &bundle, &DatabaseProofPolicy::mainnet()).unwrap_err();
+        assert!(err.to_string().contains("params_hash_v4 mismatch"), "{err}");
     }
 }

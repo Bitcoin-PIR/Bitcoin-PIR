@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.78"
 authors = ["Bitcoin PIR contributors"]
-description = "WASM bindings for the PIR SDK: sync planning, delta merging, Merkle verification, and async DPF client"
+description = "WASM bindings for the PIR SDK: sync planning, delta merging, OnionPIR/ORAM verification, and async ORAM client"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Bitcoin-PIR/Bitcoin-PIR"
 homepage = "https://github.com/Bitcoin-PIR/Bitcoin-PIR"
@@ -29,7 +29,7 @@ pir-core = { version = "0.1.0", path = "../../protocol/core" }
 # acceptable.
 pir-sdk-client = { version = "0.1.0", path = "../client", default-features = false }
 # Provides `eph_pub_from_seed` for the bound-nonce derivation in
-# `WasmDpfClient::attest` (so the SEV-SNP
+# `WasmOramClient::attest` (so the SEV-SNP
 # REPORT_DATA commits to the *exact* X25519 eph pubkey used in the
 # subsequent `upgradeToSecureChannel` handshake).
 pir-channel = { version = "0.1.0", path = "../../protocol/channel" }
@@ -46,7 +46,7 @@ pir-db-attest = { path = "../../trust/db-attest" }
 # Nostr service-directory codec: the browser verifies relay events,
 # checkpoints and rollback floors with it (`directory` module).
 pir-directory-nostr = { version = "0.1.0", path = "../../directory/nostr" }
-# Per-handshake nonce + ephemeral seed in `WasmDpfClient::attest`. The
+# Per-handshake nonce + ephemeral seed in `WasmOramClient::attest`. The
 # "js" feature lets it use `crypto.getRandomValues` on wasm32; on
 # native (used only by `cargo test`) it reads /dev/urandom.
 getrandom = { version = "0.2", features = ["js"] }
@@ -71,7 +71,7 @@ js-sys = "0.3"
 # `tracing-wasm` is wasm32-only: it provides a `tracing::Subscriber` impl
 # that routes spans + events to the browser's `web_sys::console`. Pulled
 # in by the Phase 2+ observability bridge (`tracing_bridge` module) so the
-# `#[tracing::instrument]` attributes laid down on `DpfClient` /
+# `#[tracing::instrument]` attributes laid down on `OramClient` /
 # `OnionClient` / `WsConnection` in Phase 1 surface in
 # the browser DevTools. Not needed on native — native tests install
 # `tracing-subscriber::fmt` directly via the Phase 1 smoke-test path.

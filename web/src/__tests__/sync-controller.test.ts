@@ -94,7 +94,7 @@ describe('SyncController', () => {
     expect(controller.hasSnapshotFor(scriptHash)).toBe(true);
 
     const db = (dbId: number, dbType: number, baseHeight: number, height: number) =>
-      ({ dbId, dbType, name: `db${dbId}`, baseHeight, height, schemaVersion: 3 });
+      ({ dbId, dbType, name: `db${dbId}`, baseHeight, height, schemaVersion: 4 });
     const catalog = {
       databases: [db(0, 0, 0, 100), db(1, 1, 100, 110), db(2, 1, 110, 120)],
     } as unknown as DatabaseCatalog;

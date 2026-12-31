@@ -94,11 +94,11 @@ function tree(leaves: Uint8Array[]) {
   return { top: levels[IN_BIN_LEVELS], root: levels[levels.length - 1][0], path };
 }
 
-/** The one-database catalog a server answers 0x16 with: DB V3 unless
+/** The one-database catalog a server answers 0x16 with: DB V4 unless
  * another schema tuple is given. */
-function catalogBody(schema: number[] = [3, 32, 8]): Uint8Array {
+function catalogBody(schema: number[] = [4, 32, 8]): Uint8Array {
   const name = new TextEncoder().encode('main');
-  const out = new Uint8Array(1 + 3 + name.length + 4 * 4 + 2 + 8 + 2 + 1 + 1 + 17 + 1 + 3);
+  const out = new Uint8Array(1 + 3 + name.length + 4 * 4 + 2 + 8 + 1 + 17 + 1 + 3);
   const dv = new DataView(out.buffer);
   let pos = 0;
   out[pos++] = 1; // databases
@@ -113,9 +113,6 @@ function catalogBody(schema: number[] = [3, 32, 8]): Uint8Array {
   out[pos++] = K;
   out[pos++] = K_CHUNK;
   dv.setBigUint64(pos, TAG_SEED, true); pos += 8;
-  out[pos++] = 1; // dpf_n index
-  out[pos++] = 1; // dpf_n chunk
-  out[pos++] = 0; // no bucket Merkle
   out[pos++] = 0x01; // seeds extension
   dv.setBigUint64(pos, INDEX_SEED, true); pos += 8;
   dv.setBigUint64(pos, CHUNK_SEED, true); pos += 8;
@@ -229,12 +226,10 @@ function buildScenario(target: Uint8Array, mode: Mode, tamper: Tamper) {
     index_k: K,
     chunk_k: K_CHUNK,
     tag_seed: TAG_SEED.toString(),
-    index_dpf_n: 1,
-    chunk_dpf_n: 1,
-    index_slots_per_bin: 4,
-    index_slot_size: 13,
-    chunk_slots_per_bin: 3,
-    chunk_slot_size: 44,
+    index_slots_per_bin: SLOTS_PER_BIN,
+    index_slot_size: SLOT,
+    chunk_slots_per_bin: 1,
+    chunk_slot_size: ENTRY_SIZE,
     role: 'primary',
     onionpir,
     onionpir_merkle: {
@@ -375,7 +370,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('OnionPirWebClient on a DB V3 database (in-bin Merkle)', () => {
+describe('OnionPirWebClient on a DB V4 database (in-bin Merkle)', () => {
   it('verifies found, not-found and whale results without any sibling round', async () => {
     const found = await run('found');
     const foundSecondBin = await run('found-h1');
@@ -454,18 +449,18 @@ describe('OnionPirWebClient on a DB V3 database (in-bin Merkle)', () => {
   });
 });
 
-describe('OnionPirWebClient and a database that is not DB V3', () => {
+describe('OnionPirWebClient and a database that is not DB V4', () => {
   // Frames that carry a query: key registration, INDEX, CHUNK, tree-tops.
   const QUERY_OPCODES = [0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56];
 
   it('never queries a database the catalog lists in another schema', async () => {
-    // A DB V2 catalog entry, a DB V3 version with 20-byte keys, an unknown schema.
-    for (const schema of [[2, 20, 8], [3, 20, 8], [4, 32, 8]]) {
+    // A DB V3 catalog entry, a DB V4 version with 20-byte keys, an unknown schema.
+    for (const schema of [[3, 32, 8], [4, 20, 8], [5, 32, 8]]) {
       const failure = await run('found', 'none', catalogBody(schema)).then(
         () => { throw new Error('the query must fail'); },
         (error: Error & { sentOpcodes: number[]; catalog: unknown }) => error,
       );
-      expect(failure.message).toContain('No DB V3 database catalog from the server');
+      expect(failure.message).toContain('No DB V4 database catalog from the server');
       // The catalog was rejected whole, and no script key left the client.
       expect(failure.catalog).toBeNull();
       expect(failure.sentOpcodes.filter((op) => QUERY_OPCODES.includes(op))).toEqual([]);
@@ -477,7 +472,7 @@ describe('OnionPirWebClient and a database that is not DB V3', () => {
       () => { throw new Error('the query must fail'); },
       (error: Error & { sentOpcodes: number[]; catalog: unknown }) => error,
     );
-    expect(failure.message).toContain('No DB V3 database catalog from the server');
+    expect(failure.message).toContain('No DB V4 database catalog from the server');
     expect(failure.catalog).toBeNull();
     // One catalog request, 0x16; the server's refusal is not followed by 0x02.
     expect(failure.sentOpcodes.filter((op) => op === 0x16 || op === 0x02)).toEqual([0x16]);

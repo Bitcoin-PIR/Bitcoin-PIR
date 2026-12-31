@@ -28,17 +28,15 @@ pub fn is_free_lane_busy(message: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
-    Dpf,
     Onion,
     Oram,
 }
 
 impl Backend {
-    pub const ALL: [Backend; 3] = [Backend::Dpf, Backend::Onion, Backend::Oram];
+    pub const ALL: [Backend; 2] = [Backend::Onion, Backend::Oram];
 
     pub const fn name(self) -> &'static str {
         match self {
-            Backend::Dpf => "dpf",
             Backend::Onion => "onion",
             Backend::Oram => "oram",
         }
@@ -59,10 +57,6 @@ impl MeteredOp {
     /// The backend family this op belongs to.
     pub const fn backend(self) -> Backend {
         match self {
-            MeteredOp::DpfIndexRound
-            | MeteredOp::DpfChunkRound
-            | MeteredOp::DpfSiblingPass { .. }
-            | MeteredOp::TreeTops => Backend::Dpf,
             MeteredOp::OnionRegisterKeys
             | MeteredOp::OnionIndexQuery
             | MeteredOp::OnionChunkQuery
@@ -172,7 +166,6 @@ impl fmt::Display for Access {
 /// One server's policy: an [`Access`] per backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccessPolicy {
-    dpf: Access,
     onion: Access,
     oram: Access,
 }
@@ -180,7 +173,6 @@ pub struct AccessPolicy {
 impl AccessPolicy {
     pub const fn uniform(access: Access) -> Self {
         Self {
-            dpf: access,
             onion: access,
             oram: access,
         }
@@ -188,7 +180,6 @@ impl AccessPolicy {
 
     pub const fn get(&self, backend: Backend) -> Access {
         match backend {
-            Backend::Dpf => self.dpf,
             Backend::Onion => self.onion,
             Backend::Oram => self.oram,
         }
@@ -196,7 +187,6 @@ impl AccessPolicy {
 
     pub fn set(&mut self, backend: Backend, access: Access) {
         match backend {
-            Backend::Dpf => self.dpf = access,
             Backend::Onion => self.onion = access,
             Backend::Oram => self.oram = access,
         }
@@ -224,7 +214,6 @@ impl AccessPolicy {
     /// The published form (`"credits": {"access": ...}`).
     pub fn published(&self) -> PublishedAccess {
         PublishedAccess {
-            dpf: Some(self.dpf),
             onion: Some(self.onion),
             oram: Some(self.oram),
         }
@@ -247,8 +236,6 @@ impl fmt::Display for AccessPolicy {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishedAccess {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dpf: Option<Access>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onion: Option<Access>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oram: Option<Access>,
@@ -265,7 +252,6 @@ impl PublishedAccess {
         };
         let published = published.copied().unwrap_or_default();
         AccessPolicy {
-            dpf: published.dpf.unwrap_or(fallback),
             onion: published.onion.unwrap_or(fallback),
             oram: published.oram.unwrap_or(fallback),
         }

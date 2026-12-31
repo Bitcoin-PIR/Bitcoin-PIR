@@ -88,9 +88,9 @@ fn main() {
     assert!(meta.len() >= 44, "{} is truncated", meta_path);
     let magic_xor = u64::from_le_bytes(meta[0..8].try_into().unwrap()) ^ INDEX_META_MAGIC;
     assert!(
-        magic_xor == pir_core::cuckoo::ANCHOR_MAGIC_V3_SNAPSHOT_XOR
-            || magic_xor == pir_core::cuckoo::ANCHOR_MAGIC_V3_DELTA_XOR,
-        "{} is not a DB V3 Onion INDEX header",
+        magic_xor == pir_core::cuckoo::ANCHOR_MAGIC_V4_SNAPSHOT_XOR
+            || magic_xor == pir_core::cuckoo::ANCHOR_MAGIC_V4_DELTA_XOR,
+        "{} is not a DB V4 Onion INDEX header",
         meta_path
     );
     let k = u32::from_le_bytes(meta[8..12].try_into().unwrap()) as usize;

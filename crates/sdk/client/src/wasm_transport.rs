@@ -25,7 +25,7 @@
 //! `web_sys::WebSocket`, `Closure<_>`, and `Rc<RefCell<_>>` are all
 //! `!Send + !Sync`. But `PirTransport: Send + Sync` is a supertrait
 //! requirement — without it, `Box<dyn PirTransport>` couldn't be stored in
-//! a `DpfClient` that must itself be `Send + Sync` to satisfy `PirClient`.
+//! a client that must itself be `Send + Sync` to satisfy `PirClient`.
 //! And `#[async_trait]` makes trait-method futures `Send`, which in turn
 //! requires all captured state to be `Send`.
 //!

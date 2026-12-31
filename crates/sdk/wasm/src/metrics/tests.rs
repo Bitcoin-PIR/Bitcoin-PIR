@@ -40,16 +40,12 @@ fn recorder_handle_is_shared_arc() {
 }
 
 #[test]
-fn recorder_handle_installs_on_dpf_client() {
-    use pir_sdk_client::DpfClient;
+fn recorder_handle_installs_on_oram_client() {
+    use pir_sdk_client::OramClient;
 
     let m = WasmAtomicMetrics::new();
-    let mut client = DpfClient::new("wss://a", "wss://b");
+    let mut client = OramClient::new("wss://a");
     client.set_metrics_recorder(Some(m.recorder_handle()));
-    // No connect here — we can't connect without a live WS. The
-    // test simply proves installation compiles + doesn't panic;
-    // the `MockTransport` integration tests in `pir-sdk-client`
-    // cover end-to-end recorder behaviour for the native client.
     let _ = client;
 }
 
@@ -58,15 +54,15 @@ fn recorder_handle_installs_on_dpf_client() {
 /// JS side can keep reading the last-observed counters.
 #[test]
 fn uninstall_preserves_js_handle() {
-    use pir_sdk_client::DpfClient;
+    use pir_sdk_client::OramClient;
 
     let m = WasmAtomicMetrics::new();
-    let mut client = DpfClient::new("wss://a", "wss://b");
+    let mut client = OramClient::new("wss://a");
     client.set_metrics_recorder(Some(m.recorder_handle()));
 
     // Fire a few events directly on the shared handle.
     let handle = m.recorder_handle();
-    handle.on_connect("dpf", "wss://a");
+    handle.on_connect("oram", "wss://a");
 
     // Uninstall from the client. The JS-side handle still works.
     client.set_metrics_recorder(None);

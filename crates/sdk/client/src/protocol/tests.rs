@@ -14,7 +14,7 @@ fn extension_blocks(entries: usize, schema: [u8; 3]) -> Vec<u8> {
     out
 }
 
-const DB_V3: [u8; 3] = [3, 32, 8];
+const DB_V4: [u8; 3] = [4, 32, 8];
 
 /// Round-trip one full catalog entry through `decode_catalog`, mirroring
 /// the server encoder's exact byte layout.
@@ -26,7 +26,7 @@ fn decode_catalog_single_entry() {
     buf.extend_from_slice(&0x5555_6666_7777_8888u64.to_le_bytes()); // chunk_master_seed
     buf.push(0); // no anchor
     buf.push(0x02);
-    buf.extend_from_slice(&DB_V3);
+    buf.extend_from_slice(&DB_V4);
 
     let catalog = decode_catalog(&buf).expect("decode");
     assert_eq!(catalog.databases.len(), 1);
@@ -40,15 +40,11 @@ fn decode_catalog_single_entry() {
     assert_eq!(db.index_k, 75);
     assert_eq!(db.chunk_k, 80);
     assert_eq!(db.tag_seed, 0xdead_beef_cafe_f00d);
-    assert!(db.has_bucket_merkle);
     assert_eq!(db.index_master_seed, 0x1111_2222_3333_4444);
     assert_eq!(db.chunk_master_seed, 0x5555_6666_7777_8888);
     assert_eq!(db.anchor_kind, 0);
 }
 
-/// A catalog entry is queried with 32-byte script hashes and 8-byte tags
-/// only. An entry without a schema record, or with another one, fails the
-/// decode: no layout is assumed for it.
 #[test]
 fn decode_catalog_requires_the_schema_record_of_every_entry() {
     let entries = catalog_entries(750_000, 1_500_000, 75, 80);
@@ -57,42 +53,45 @@ fn decode_catalog_requires_the_schema_record_of_every_entry() {
         other => panic!("expected a decode error, got {other:?}"),
     };
 
-    // No extension at all, and the seed block without the schema block.
     assert!(decode_error(&entries).contains("no schema extension"));
     let mut seeds_only = entries.clone();
-    seeds_only.extend_from_slice(&extension_blocks(1, DB_V3)[..18]);
+    seeds_only.extend_from_slice(&extension_blocks(1, DB_V4)[..18]);
     assert!(decode_error(&seeds_only).contains("no schema extension"));
 
-    // A record that is not (3, 32, 8).
-    for record in [[2, 20, 8], [3, 20, 8], [3, 32, 16], [4, 32, 8], [0, 0, 0]] {
+    // Any record other than (4, 32, 8) is rejected.
+    for record in [
+        [2, 20, 8],
+        [3, 32, 8],
+        [4, 20, 8],
+        [4, 32, 16],
+        [5, 32, 8],
+        [0, 0, 0],
+    ] {
         let mut bytes = entries.clone();
         bytes.extend_from_slice(&extension_blocks(1, record));
         let message = decode_error(&bytes);
         assert!(message.contains("schema record"), "{record:?}: {message}");
     }
 
-    // A schema block shorter than its entries.
     let mut truncated = entries.clone();
-    truncated.extend_from_slice(&extension_blocks(1, DB_V3));
+    truncated.extend_from_slice(&extension_blocks(1, DB_V4));
     truncated.pop();
     assert!(decode_error(&truncated).contains("truncated catalog schema extension"));
 
-    // Two entries, the second with another record.
     let mut two = entries.clone();
     two[0] = 2;
     let mut second = entries[1..].to_vec();
-    second[0] = 1; // db_id
+    second[0] = 1;
     two.extend_from_slice(&second);
-    let mut blocks = extension_blocks(2, DB_V3);
+    let mut blocks = extension_blocks(2, DB_V4);
     let len = blocks.len();
-    blocks[len - 3..].copy_from_slice(&[2, 20, 8]);
+    blocks[len - 3..].copy_from_slice(&[3, 32, 8]);
     let mut mixed = two.clone();
     mixed.extend_from_slice(&blocks);
     assert!(decode_error(&mixed).contains("DB 1"));
-    two.extend_from_slice(&extension_blocks(2, DB_V3));
+    two.extend_from_slice(&extension_blocks(2, DB_V4));
     assert_eq!(decode_catalog(&two).unwrap().databases.len(), 2);
 
-    // A catalog that lists no database has nothing to describe.
     assert!(decode_catalog(&[0]).unwrap().databases.is_empty());
 }
 
@@ -103,7 +102,7 @@ fn decode_catalog_rejects_empty() {
 }
 
 /// The entry section of a single-entry catalog with caller-chosen geometry:
-/// 1 num_dbs + entry(1 db_id + 1 db_type + 1 name_len + 4 name + 29 fixed).
+/// 1 num_dbs + entry(1 db_id + 1 db_type + 1 name_len + 4 name + 26 fixed).
 fn catalog_entries(index_bins: u32, chunk_bins: u32, index_k: u8, chunk_k: u8) -> Vec<u8> {
     let mut buf = vec![
         1u8, // num_dbs
@@ -119,16 +118,13 @@ fn catalog_entries(index_bins: u32, chunk_bins: u32, index_k: u8, chunk_k: u8) -
     buf.push(index_k);
     buf.push(chunk_k);
     buf.extend_from_slice(&0xdead_beef_cafe_f00du64.to_le_bytes()); // tag_seed
-    buf.push(17u8); // dpf_n_index
-    buf.push(18u8); // dpf_n_chunk
-    buf.push(1u8); // has_bucket_merkle
     buf
 }
 
 /// A well-formed single-entry catalog with caller-chosen geometry.
 fn catalog_with_geometry(index_bins: u32, chunk_bins: u32, index_k: u8, chunk_k: u8) -> Vec<u8> {
     let mut buf = catalog_entries(index_bins, chunk_bins, index_k, chunk_k);
-    buf.extend_from_slice(&extension_blocks(1, DB_V3));
+    buf.extend_from_slice(&extension_blocks(1, DB_V4));
     buf
 }
 

@@ -24,7 +24,6 @@ use crate::credit_gate::GasBalanceV1;
 use crate::credit_issuer::CreditsV1;
 use crate::credit_meter::{CreditMeterV1, METER_REPORT_INTERVAL};
 use crate::io::*;
-use pir_core::params;
 
 /// What every server binary holds, whatever engines it runs.
 pub struct Front {
@@ -50,7 +49,7 @@ pub struct Front {
     /// Operator-issued API keys (`--api-key-file`); `None` keeps
     /// `REQ_API_KEY` refused (docs/CREDITS.md "API keys").
     pub api_keys: Option<ApiKeysV1>,
-    /// Whether this server accepts PIR query opcodes (DPF + OnionPIR).
+    /// Whether this server accepts PIR query opcodes (OnionPIR / Direct ORAM).
     /// Mirrors `CliArgs::serve_queries`.
     pub serve_queries: bool,
     /// Direct ORAM only (the `oram_server` binary): the databases carry no
@@ -154,15 +153,16 @@ impl Front {
     }
 
     pub fn server_info(&self) -> ServerInfo {
+        let db = self.main_db();
         ServerInfo {
-            index_bins_per_table: self.main_db().index.bins_per_table as u32,
-            chunk_bins_per_table: self.main_db().chunk.bins_per_table as u32,
-            index_k: self.main_db().index.params.k as u8,
-            chunk_k: self.main_db().chunk.params.k as u8,
-            tag_seed: self.main_db().index.tag_seed,
-            index_master_seed: self.main_db().index.master_seed,
-            chunk_master_seed: self.main_db().chunk.master_seed,
-            anchor: self.main_db().index.anchor,
+            index_bins_per_table: db.index_bins_per_table as u32,
+            chunk_bins_per_table: db.chunk_bins_per_table as u32,
+            index_k: db.index_k as u8,
+            chunk_k: db.chunk_k as u8,
+            tag_seed: db.tag_seed,
+            index_master_seed: db.index_master_seed,
+            chunk_master_seed: db.chunk_master_seed,
+            anchor: db.anchor,
         }
     }
 
@@ -182,17 +182,14 @@ impl Front {
                     name: db.descriptor.name.clone(),
                     base_height: db.descriptor.base_height,
                     height: db.descriptor.height,
-                    index_bins_per_table: db.index.bins_per_table as u32,
-                    chunk_bins_per_table: db.chunk.bins_per_table as u32,
-                    index_k: db.index.params.k as u8,
-                    chunk_k: db.chunk.params.k as u8,
-                    tag_seed: db.index.tag_seed,
-                    dpf_n_index: params::compute_dpf_n(db.index.bins_per_table),
-                    dpf_n_chunk: params::compute_dpf_n(db.chunk.bins_per_table),
-                    has_bucket_merkle: db.has_bucket_merkle(),
-                    index_master_seed: db.index.master_seed,
-                    chunk_master_seed: db.chunk.master_seed,
-                    anchor: db.index.anchor,
+                    index_bins_per_table: db.index_bins_per_table as u32,
+                    chunk_bins_per_table: db.chunk_bins_per_table as u32,
+                    index_k: db.index_k as u8,
+                    chunk_k: db.chunk_k as u8,
+                    tag_seed: db.tag_seed,
+                    index_master_seed: db.index_master_seed,
+                    chunk_master_seed: db.chunk_master_seed,
+                    anchor: db.anchor,
                 })
                 .collect(),
         }
@@ -202,19 +199,14 @@ impl Front {
     /// role. The caller appends its engines' fields, then
     /// [`Front::info_json_tail`].
     pub fn info_json_head(&self) -> String {
+        let db = self.main_db();
         format!(
-            r#"{{"index_bins_per_table":{},"chunk_bins_per_table":{},"index_k":{},"chunk_k":{},"tag_seed":"0x{:016x}","index_dpf_n":{},"chunk_dpf_n":{},"index_slots_per_bin":{},"index_slot_size":{},"chunk_slots_per_bin":{},"chunk_slot_size":{},"role":"{}""#,
-            self.main_db().index.bins_per_table,
-            self.main_db().chunk.bins_per_table,
-            self.main_db().index.params.k,
-            self.main_db().chunk.params.k,
-            self.main_db().index.tag_seed,
-            params::compute_dpf_n(self.main_db().index.bins_per_table),
-            params::compute_dpf_n(self.main_db().chunk.bins_per_table),
-            self.main_db().index.params.slots_per_bin,
-            self.main_db().index.params.slot_size,
-            self.main_db().chunk.params.slots_per_bin,
-            self.main_db().chunk.params.slot_size,
+            r#"{{"index_bins_per_table":{},"chunk_bins_per_table":{},"index_k":{},"chunk_k":{},"tag_seed":"0x{:016x}","role":"{}""#,
+            db.index_bins_per_table,
+            db.chunk_bins_per_table,
+            db.index_k,
+            db.chunk_k,
+            db.tag_seed,
             match self.role {
                 ServerRole::Primary => "primary",
                 ServerRole::Secondary => "secondary",
@@ -315,8 +307,7 @@ impl Front {
 
         // Gas table for every loaded database plus the hourly meter
         // (docs/CREDITS.md).
-        let credit_meter =
-            CreditMeterV1::from_loaded(gas_params, &state, onion, oram_slots, oram_only);
+        let credit_meter = CreditMeterV1::from_loaded(gas_params, &state, onion, oram_slots);
         for line in credit_meter.startup_lines() {
             println!("  {line}");
         }

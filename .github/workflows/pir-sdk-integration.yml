@@ -5,9 +5,7 @@ name: PIR SDK Integration Tests
 # client at https://app.bitcoinpir.org uses) run on the daily schedule or a
 # manual dispatch, so server availability never fails a PR. They run with
 # --test-threads=1 so one runner IP doesn't trip the servers' handshake
-# rate limits. DPF-PIR also needs server 1, which is run on a best-effort
-# basis: when it does not answer a WebSocket upgrade, its live tests and
-# leakage canary are skipped with a notice.
+# rate limits.
 
 on:
   push:
@@ -49,15 +47,12 @@ jobs:
     name: pir-sdk-client integration tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    outputs:
-      server1_up: ${{ steps.server1.outputs.up }}
     env:
       CARGO_TERM_COLOR: always
       # Operator API key (docs/CREDITS.md "API keys"), presented on every leg
       # once the secure channel is open, so paid backends serve the suite.
       PIR_API_KEY: ${{ secrets.PIR_API_KEY }}
-      PIR_DPF_SERVER0_URL: wss://weikeng1.bitcoinpir.org
-      PIR_DPF_SERVER1_URL: wss://bitcoin-pir-weikeng-laptop.chenweikeng.com
+      PIR_ONION_URL: wss://weikeng1.bitcoinpir.org
 
     steps:
       - name: Checkout
@@ -90,31 +85,9 @@ jobs:
       - name: Run unit tests
         run: cargo test -p pir-sdk-client
 
-      # Server 1 (DPF server 1) answers 101 to a WebSocket
-      # upgrade when it is up; curl then waits until -m expires (exit 28).
-      - name: Probe server 1 (scheduled/manual only)
-        id: server1
-        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-        run: |
-          code=$(curl -s -o /dev/null -w '%{http_code}' --http1.1 \
-            -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-            -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
-            -m 10 "https://${PIR_DPF_SERVER1_URL#wss://}" || true)
-          if [ "$code" = 101 ]; then
-            echo up=true >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::Server 1 ($PIR_DPF_SERVER1_URL) is unreachable (HTTP $code); DPF-PIR live tests and leakage canary skipped."
-          fi
-
-      # Without server 1, only the pir1-only test runs.
       - name: Run ignored integration tests against live PIR servers (scheduled/manual only)
         if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-        env:
-          SERVER1_UP: ${{ steps.server1.outputs.up }}
-        run: |
-          filter=
-          [ "$SERVER1_UP" = true ] || filter=test_wsconnection_reconnect_roundtrip
-          cargo test -p pir-sdk-client --test integration_test -- --ignored --test-threads=1 --nocapture $filter
+        run: cargo test -p pir-sdk-client --test integration_test -- --ignored --test-threads=1 --nocapture test_wsconnection_reconnect_roundtrip
 
       - name: Save Cargo registry + target (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -185,58 +158,6 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-
-  leakage-canary:
-    # Many live WebSocket connections: runs after the integration job, only
-    # when its probe reached server 1 (so on schedule or dispatch only), every
-    # invariant serialized in this job.
-    if: ${{ needs.integration.outputs.server1_up == 'true' }}
-    needs: integration
-    name: privacy leakage canary (DPF)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    env:
-      CARGO_TERM_COLOR: always
-      PIR_API_KEY: ${{ secrets.PIR_API_KEY }}
-      PIR_DPF_SERVER0_URL: wss://weikeng1.bitcoinpir.org
-      PIR_DPF_SERVER1_URL: wss://bitcoin-pir-weikeng-laptop.chenweikeng.com
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install --profile minimal
-
-      # The cache of leakage-canary-onion, the other job that builds this
-      # test in release. This job stores none of its own: it would be 1.1 GB
-      # for the same dependencies.
-      - name: Restore Cargo registry + target
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-sdk-leakage-onion-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-sdk-leakage-onion-
-            ${{ runner.os }}-cargo-sdk-onion-
-
-      - name: Run DPF leakage invariants
-        run: |
-          for test_name in \
-            dpf_per_message_invariants_not_found \
-            dpf_simulator_property_two_not_found \
-            dpf_found_vs_not_found_have_byte_identical_profiles
-          do
-            cargo test -p pir-sdk-client --test leakage_integration_test \
-              --release "$test_name" -- \
-              --ignored --exact --test-threads=1 --nocapture
-          done
-
 
   leakage-canary-onion:
     # OnionPIR needs only pir1, so its canary runs after the OnionPIR job and

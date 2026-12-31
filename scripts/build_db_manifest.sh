@@ -19,15 +19,15 @@ Output is deterministic: paths use forward slashes and are sorted
 under LC_ALL=C.
 
 To commit Direct ORAM sources before BuildEvidence is created, provide all:
-  --direct-oram-index PATH       (DB V3 records: 32B script key, 37B each;
-                                  PATH.schema must hold 3)
+  --direct-oram-index PATH       (DB V4 records: 32B script key, 37B each;
+                                  PATH.schema must hold 4)
   --direct-oram-chunks PATH
   --direct-index-slots-per-bin N
   --direct-index-hash-fns N
   --direct-index-load-factor-ppb N
   --direct-index-seed N
 
-DB_SCHEMA may be unset or 3; any other value stops the script.
+DB_SCHEMA may be unset or 4; any other value stops the script.
 
 Exit codes:
   0  manifest written
@@ -37,10 +37,10 @@ EOF
     exit 64
 fi
 
-# The databases are DB V3 and nothing else. A caller that asks for another
+# The databases are DB V4 and nothing else. A caller that asks for another
 # schema is stopped here.
-if [ "${DB_SCHEMA:-3}" != 3 ]; then
-    echo "error: DB_SCHEMA=$DB_SCHEMA is not supported: the databases are DB V3 only (unset DB_SCHEMA, or set it to 3)" >&2
+if [ "${DB_SCHEMA:-4}" != 4 ]; then
+    echo "error: DB_SCHEMA=$DB_SCHEMA is not supported: the databases are DB V4 only (unset DB_SCHEMA, or set it to 4)" >&2
     exit 64
 fi
 
@@ -79,10 +79,10 @@ done
 if [ "$direct_requested" -eq 1 ]; then
     [ -f "$direct_index" ] || { echo "error: direct INDEX source missing: $direct_index" >&2; exit 1; }
     [ -f "$direct_chunks" ] || { echo "error: direct CHUNK source missing: $direct_chunks" >&2; exit 1; }
-    # The INDEX records carry no key width; the builders mark DB V3 records
-    # with a `.schema` file holding 3.
-    [ "$(cat "$direct_index.schema" 2>/dev/null)" = "3" ] \
-        || { echo "error: direct INDEX source is not marked DB V3 ($direct_index.schema must hold 3)" >&2; exit 1; }
+    # The INDEX records carry no key width; the builders mark DB V4 records
+    # with a `.schema` file holding 4.
+    [ "$(cat "$direct_index.schema" 2>/dev/null)" = "4" ] \
+        || { echo "error: direct INDEX source is not marked DB V4 ($direct_index.schema must hold 4)" >&2; exit 1; }
     for pair in "slots:$direct_slots" "hash_fns:$direct_hash_fns" "load_factor_ppb:$direct_load_ppb" "seed:$direct_seed"; do
         label=${pair%%:*}
         value=${pair#*:}
@@ -160,19 +160,8 @@ generated_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     fi
     printf '[files]\n'
     while IFS= read -r f; do
-        # Cuckoo table files are several GB — skip hashing them.
-        # The server (pir-runtime-core::manifest::verify_dir_contents)
-        # checks their existence but skips content-hash verification;
-        # the table bytes are covered by SEV-SNP MEASUREMENT instead.
-        case "$f" in
-            *_cuckoo.bin)
-                printf '"%s" = "%s"\n' "$f" "0000000000000000000000000000000000000000000000000000000000000000"
-                ;;
-            *)
-                h=$(hash_one "$f")
-                printf '"%s" = "%s"\n' "$f" "$h"
-                ;;
-        esac
+        h=$(hash_one "$f")
+        printf '"%s" = "%s"\n' "$f" "$h"
     done < "$files_list"
 } > "$out_tmp"
 

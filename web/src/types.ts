@@ -1,5 +1,5 @@
 /**
- * Result types shared by the DPF, OnionPIR and ORAM clients and the merge
+ * Result types shared by the OnionPIR and ORAM clients and the merge
  * utilities.
  */
 
@@ -21,7 +21,7 @@ export interface UtxoEntry {
 // ─── Query result ───────────────────────────────────────────────────────────
 
 /**
- * Result of a DPF/OnionPIR/ORAM batch query for a single scripthash:
+ * Result of an OnionPIR/ORAM batch query for a single scripthash:
  *   1. **User-facing data** (`entries`, `totalSats`, `isWhale`).
  *   2. **Sync / merge metadata** (`startChunkId`, `numChunks`, `numRounds`,
  *      `rawChunkData`, `scriptHash`, `merkleVerified`, `merkleRootHex`).
@@ -92,7 +92,7 @@ export interface OnionMerkleLeaf {
 
 /**
  * Connection lifecycle state reported by clients via `onConnectionStateChange`.
- * Shared across DPF and OnionPIR.
+ * Shared across OnionPIR and ORAM.
  */
 export type ConnectionState =
   | 'disconnected'

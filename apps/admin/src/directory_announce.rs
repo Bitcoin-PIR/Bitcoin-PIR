@@ -44,10 +44,10 @@ pub struct AnnounceArgs {
     /// The node's operator assertion (`directory-artifact assertion`).
     #[arg(long)]
     assertion: PathBuf,
-    /// DPF slot the node runs as (`role` in its GET_INFO_JSON).
+    /// Server role (`role` in its GET_INFO_JSON).
     #[arg(long, value_enum)]
     role: RoleArg,
-    /// `BACKEND=ACCESS` the node serves, e.g. `dpf=best-effort`
+    /// `BACKEND=ACCESS` the node serves, e.g. `onion=paid`
     /// (`credits.access` in GET_INFO_JSON). Repeat per backend.
     #[arg(long = "backend", required = true)]
     backends: Vec<String>,

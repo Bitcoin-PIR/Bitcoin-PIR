@@ -18,11 +18,11 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 pub mod hybrid;
-pub mod v3;
+pub mod v4;
 use std::fs;
 use std::io;
 use std::path::Path;
-pub use v3::BuildParamsV3;
+pub use v4::BuildParamsV4;
 
 /// Domain-separation prefix for bundle signatures. Versioned: any change
 /// to the payload layout must bump both this tag and `PAYLOAD_VERSION`.

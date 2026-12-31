@@ -1,4 +1,4 @@
-//! Exact bytes of the frames a client of a DB V3 database exchanges with a
+//! Exact bytes of the frames a client of a DB V4 database exchanges with a
 //! server: catalog, info, database proof, Direct ORAM lookup, credits.
 //! Each expected value is a literal, so a change to an encoder shows here.
 
@@ -11,10 +11,10 @@ fn unhex(s: &str) -> Vec<u8> {
 }
 
 /// `REQ_GET_DB_CATALOG_V2` answer of a server with one snapshot database.
-const CATALOG_ONE: &str = "6000000016010000046d61696e00000000d3e40e00d11000009c2900004b50c04e1d6073029af70d0e010151114f1fa8d6ffe9dadac6e2632b39bf01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fd3e40e0002032008";
+const CATALOG_ONE: &str = "5d00000016010000046d61696e00000000d3e40e00d11000009c2900004b50c04e1d6073029af70151114f1fa8d6ffe9dadac6e2632b39bf01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fd3e40e0002042008";
 
 /// The same for a snapshot and a delta on top of it.
-const CATALOG_TWO: &str = "ef00000016020000046d61696e00000000d3e40e0068cf0800249010004b50080706050403020114150101011364656c74615f3937363038335f393737303030d3e40e0068e80e0069cf0800259010004b500907060504030201141500014444333322221111888877776666555501a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1d3e40e004544333322221111898877776666555502a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1d3e40e00b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b268e80e0002032008032008";
+const CATALOG_TWO: &str = "e900000016020000046d61696e00000000d3e40e0068cf0800249010004b50080706050403020101011364656c74615f3937363038335f393737303030d3e40e0068e80e0069cf0800259010004b500907060504030201014444333322221111888877776666555501a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1d3e40e004544333322221111898877776666555502a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1d3e40e00b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b268e80e0002042008042008";
 
 fn decode_catalog(frame: &[u8]) -> DatabaseCatalog {
     match Response::decode(&frame[4..]).unwrap() {
@@ -45,8 +45,6 @@ fn catalog_request_and_response() {
         (4305, 10652)
     );
     assert_eq!((main.index_k, main.chunk_k), (75, 80));
-    assert_eq!((main.dpf_n_index, main.dpf_n_chunk), (13, 14));
-    assert!(main.has_bucket_merkle);
     assert_eq!(main.tag_seed, 0xf79a_0273_601d_4ec0);
     let mut block_hash = [0u8; 32];
     for (i, byte) in block_hash.iter_mut().enumerate() {
@@ -70,7 +68,6 @@ fn catalog_request_and_response() {
         (1, 1, "delta_976083_977000")
     );
     assert_eq!((delta.base_height, delta.height), (976_083, 977_000));
-    assert!(!delta.has_bucket_merkle);
     assert_eq!(delta.index_master_seed, 0x1111_2222_3333_4445);
     assert_eq!(delta.chunk_master_seed, 0x5555_6666_7777_8889);
     let snapshot = ChainAnchor {
@@ -91,11 +88,11 @@ fn catalog_request_and_response() {
 }
 
 /// The catalog ends in the schema block: its marker, then
-/// `[schema 3][32-byte script key][8-byte tag]` per database.
+/// `[schema 4][32-byte script key][8-byte tag]` per database.
 #[test]
 fn catalog_ends_in_the_schema_block() {
-    assert!(CATALOG_ONE.ends_with("02032008"));
-    assert!(CATALOG_TWO.ends_with("02032008032008"));
+    assert!(CATALOG_ONE.ends_with("02042008"));
+    assert!(CATALOG_TWO.ends_with("02042008042008"));
 }
 
 #[test]

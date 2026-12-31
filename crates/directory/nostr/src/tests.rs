@@ -47,8 +47,11 @@ fn hint(backend: DirectoryBackendV1, access: DirectoryAccessClassV1) -> Director
     }
 }
 
-fn dpf_hint() -> DirectoryCatalogHintV1 {
-    hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort)
+fn onion_hint() -> DirectoryCatalogHintV1 {
+    hint(
+        DirectoryBackendV1::Onion,
+        DirectoryAccessClassV1::BestEffort,
+    )
 }
 
 fn active_entry(sequence: u64, assertion_epoch: u64) -> DirectoryEntryV1 {
@@ -56,7 +59,7 @@ fn active_entry(sequence: u64, assertion_epoch: u64) -> DirectoryEntryV1 {
         sequence,
         2_500,
         operator_assertion(assertion_epoch, 3),
-        vec![dpf_hint()],
+        vec![onion_hint()],
         health(DirectoryHealthClassV1::Available),
         NOW,
     )
@@ -173,8 +176,11 @@ fn publisher_entry_roundtrip_is_pinned_and_nip01_signed() {
 fn catalog_hints_roundtrip_with_live_policy_names_and_fail_closed_when_malformed() {
     let publisher = DirectoryPublisherKeyV1::from_secret_bytes([21; 32]).unwrap();
     let hints = vec![
-        hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
-        hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
+        hint(
+            DirectoryBackendV1::Onion,
+            DirectoryAccessClassV1::BestEffort,
+        ),
+        hint(DirectoryBackendV1::Oram, DirectoryAccessClassV1::Paid),
     ];
     let entry = DirectoryEntryV1::new_active(
         1,
@@ -192,7 +198,7 @@ fn catalog_hints_roundtrip_with_live_policy_names_and_fail_closed_when_malformed
     assert_eq!(verified.discovery_entry().catalog_hints(), hints.as_slice());
     let text = std::str::from_utf8(&json).unwrap();
     assert!(text.contains(
-        "{\\\"backend\\\":\\\"dpf\\\",\\\"role\\\":\\\"primary\\\",\\\"access\\\":\\\"best-effort\\\",\\\"attestation\\\":\\\"none\\\"}"
+        "{\\\"backend\\\":\\\"onion\\\",\\\"role\\\":\\\"primary\\\",\\\"access\\\":\\\"best-effort\\\",\\\"attestation\\\":\\\"none\\\"}"
     ));
     assert!(!text.contains("policy"));
     assert!(!text.contains("price"));
@@ -210,31 +216,34 @@ fn catalog_hints_roundtrip_with_live_policy_names_and_fail_closed_when_malformed
     };
     assert_eq!(
         make(vec![
-            hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
-            hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
+            hint(DirectoryBackendV1::Oram, DirectoryAccessClassV1::Paid),
+            hint(
+                DirectoryBackendV1::Onion,
+                DirectoryAccessClassV1::BestEffort
+            ),
         ]),
         Err(DirectoryErrorV1::InvalidCatalogHints)
     );
     assert_eq!(
         make(vec![
-            hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::Free),
-            hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::Paid),
+            hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Free),
+            hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
         ]),
         Err(DirectoryErrorV1::InvalidCatalogHints)
     );
-    let mut secondary = hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid);
+    let mut secondary = hint(DirectoryBackendV1::Oram, DirectoryAccessClassV1::Paid);
     secondary.role = DirectoryServerRoleV1::Secondary;
     assert_eq!(
-        make(vec![dpf_hint(), secondary]),
+        make(vec![onion_hint(), secondary]),
         Err(DirectoryErrorV1::InvalidCatalogHints)
     );
     let mut sev = hint(DirectoryBackendV1::Oram, DirectoryAccessClassV1::Free);
     sev.attestation = DirectoryAttestationV1::SevSnp;
     assert_eq!(
-        make(vec![dpf_hint(), sev]),
+        make(vec![onion_hint(), sev]),
         Err(DirectoryErrorV1::InvalidCatalogHints)
     );
-    let unknown_backend = text.replacen("\\\"onion\\\"", "\\\"tee-oram-v1\\\"", 1);
+    let unknown_backend = text.replacen("\\\"oram\\\"", "\\\"tee-oram-v1\\\"", 1);
     assert!(verify_directory_entry_event_v1(
         unknown_backend.as_bytes(),
         publisher.public_key(),
@@ -345,7 +354,7 @@ fn nip01_addressable_order_and_strict_nip78_profile_are_enforced() {
         1,
         2_500,
         operator_assertion(1, 4),
-        vec![dpf_hint()],
+        vec![onion_hint()],
         health(DirectoryHealthClassV1::Available),
         NOW,
     )
@@ -536,8 +545,11 @@ fn discovery_hints_only_survive_exact_live_identity_binding() {
         2_500,
         assertion.clone(),
         vec![
-            hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
-            hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
+            hint(
+                DirectoryBackendV1::Onion,
+                DirectoryAccessClassV1::BestEffort,
+            ),
+            hint(DirectoryBackendV1::Oram, DirectoryAccessClassV1::Paid),
         ],
         health(DirectoryHealthClassV1::Available),
         NOW,
@@ -549,8 +561,10 @@ fn discovery_hints_only_survive_exact_live_identity_binding() {
             .unwrap();
 
     let live_access = [
-        (DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
-        (DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
+        (
+            DirectoryBackendV1::Onion,
+            DirectoryAccessClassV1::BestEffort,
+        ),
         (DirectoryBackendV1::Oram, DirectoryAccessClassV1::Paid),
     ];
     let announce = LiveAnnounceIdentityV1 {
@@ -635,28 +649,34 @@ fn discovery_hints_only_survive_exact_live_identity_binding() {
         ),
         Err(DirectoryErrorV1::LiveIdentityMismatch)
     );
-    let onion_free = [
-        (DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
-        (DirectoryBackendV1::Onion, DirectoryAccessClassV1::Free),
+    let oram_free = [
+        (
+            DirectoryBackendV1::Onion,
+            DirectoryAccessClassV1::BestEffort,
+        ),
+        (DirectoryBackendV1::Oram, DirectoryAccessClassV1::Free),
     ];
     assert_eq!(
         bind_directory_entry_to_live_identity_v1(
             &catalog,
             &provider_id,
             LiveProviderIdentityV1 {
-                access: &onion_free,
+                access: &oram_free,
                 ..live
             },
         ),
         Err(DirectoryErrorV1::LiveIdentityMismatch)
     );
-    let dpf_only = [(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort)];
+    let onion_only = [(
+        DirectoryBackendV1::Onion,
+        DirectoryAccessClassV1::BestEffort,
+    )];
     assert_eq!(
         bind_directory_entry_to_live_identity_v1(
             &catalog,
             &provider_id,
             LiveProviderIdentityV1 {
-                access: &dpf_only,
+                access: &onion_only,
                 ..live
             },
         ),
@@ -778,7 +798,7 @@ fn entry_rollback_tombstone_and_reactivation_rules_fail_closed() {
         2,
         2_500,
         operator_assertion_for_endpoint(1, 3, "wss://pir-a.example/v2"),
-        vec![dpf_hint()],
+        vec![onion_hint()],
         health(DirectoryHealthClassV1::Available),
         NOW,
     )

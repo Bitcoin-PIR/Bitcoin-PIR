@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.78"
 authors = ["Bitcoin PIR contributors"]
-description = "Native Rust PIR client for DPF and OnionPIR backends (two-server and single-server FHE)"
+description = "Native Rust PIR client for OnionPIR and Direct ORAM backends"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Bitcoin-PIR/Bitcoin-PIR"
 homepage = "https://github.com/Bitcoin-PIR/Bitcoin-PIR"
@@ -52,12 +52,9 @@ pir-db-attest = { path = "../../trust/db-attest" }
 # Pure-crypto Ed25519 — compiles to wasm32 without modification.
 pir-identity = { version = "0.1.0", path = "../../trust/identity" }
 # Per-handshake ephemeral seed + nonce generation in
-# `DpfClient::upgrade_to_secure_channel`. The "js" feature lets it
-# use WebCrypto on wasm32; on native it reads /dev/urandom.
+# `OramClient::upgrade_to_secure_channel` / `OnionClient`. The "js" feature
+# lets it use WebCrypto on wasm32; on native it reads /dev/urandom.
 getrandom = { version = "0.2", features = ["js"] }
-
-# DPF library — pure Rust, works on any target.
-libdpf = { git = "https://github.com/weikengchen/libdpf.git", rev = "8ceb5903ae38c6f16a5ee92c0706dd50f5a42110" }
 
 # OnionPIR v2 FFI bindings — C++ BV-keyswitch FHE (SEAL-free). Pulled in only
 # under the `onion` feature because it requires a native toolchain (cmake +
@@ -104,10 +101,7 @@ serde_json = "1"
 # Human-readable hash mismatch messages for DB proof policy failures.
 hex = "0.4"
 
-# Scripthash-derived synthetic CHUNK padding (dpf::derive_synthetic_chunk_ids).
-# Pulls a SHA-256 KDF instead of the legacy deterministic `0..M` synthetic
-# IDs so the PBC planner can pack batched CHUNK rounds densely across
-# not-found-heavy wallet syncs. Pure-Rust, no C deps; already a
+# Pure-Rust SHA-256 KDF for proof verification and padding; already a
 # transitive dep via pir-channel.
 sha2 = { version = "0.10", default-features = false }
 zeroize = "1"

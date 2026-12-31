@@ -1,15 +1,8 @@
 /**
  * Bitcoin Batch PIR Web Client
  *
- * Main entry point for the two-level Batch PIR web client library.
+ * Main entry point for the Batch PIR web client library.
  */
-
-export {
-  BatchPirClientAdapter,
-  type BatchPirClientConfig,
-  type OperatorIdentity,
-  gateOperatorIdentity,
-} from './dpf-adapter.js';
 
 export type {
   ConnectionState,
@@ -105,9 +98,7 @@ export {
   AMD_TURIN_ARK_FINGERPRINT,
   AMD_TURIN_ARK_FINGERPRINT_HEX,
   PIR1_PIN,
-  PIR2_MACBOOK_PIN,
   PIR2_TIER3_PIN,
-  PRODUCTION_ONION_DB_PROOF_V2_PINS,
   PRODUCTION_ONIONPIR_DB_PROOF_PINS,
   PRODUCTION_ORAM_DB_PROOF_V2_PINS,
   type ServerAttestPin,
@@ -162,8 +153,8 @@ export {
 } from './codec.js';
 
 export {
-  isDbV3,
-  requireDbV3,
+  isDbV4,
+  requireDbV4,
   fetchDatabaseCatalog,
   decodeDatabaseCatalog,
   type DatabaseCatalog,
@@ -213,7 +204,6 @@ export {
   ORAM_PAUSED_MESSAGE,
   ORAM_PROVIDER,
   PIR1_PROVIDER,
-  PIR2_PROVIDER,
   PRODUCTION_DIRECTORY,
   PRODUCTION_ORAM_BATCH_PLANNER,
   type ProductionProviderPin,

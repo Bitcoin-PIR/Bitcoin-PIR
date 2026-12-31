@@ -9,19 +9,8 @@ interface PirSdkWasm {
   WasmDatabaseCatalog: {
     fromJson(json: any): WasmDatabaseCatalog;
   };
-  // Native-WASM DPF client — used by `dpf-adapter.ts` to retire the pure-TS
-  // `BatchPirClient`. The class is constructed with two server URLs; its
-  // `connect()` opens both WebSockets via the wasm32 transport layer in
-  // `pir-sdk-client::wasm_transport`. The adapter owns padding invariants
-  // (K=75 INDEX / K_CHUNK=80 CHUNK / 25-MERKLE) by delegating the query
-  // machinery to the native `DpfClient` underneath — there is no way the
-  // adapter could bypass them.
-  WasmDpfClient: {
-    new(server0Url: string, server1Url: string): WasmDpfClient;
-  };
   // Native-WASM ORAM client — single-server TEE backend. Constructed
-  // with one attested query server URL. Unlike DPF, this backend
-  // does not expose PBC inspector results; it returns decoded direct-entry
+  // with one attested query server URL. Returns decoded direct-entry
   // ORAM query results from `queryBatch`.
   WasmOramClient: {
     new(serverUrl: string): WasmOramClient;
@@ -62,7 +51,7 @@ interface PirSdkWasm {
    * running the in-bundle chain check. Throws on a wire-format violation
    * or a server `RESP_ERROR` envelope (e.g. "announce not configured").
    *
-   * For transports that don't go through `WasmDpfClient` — the
+   * For transports that don't go through `WasmOramClient` — the
    * standalone `OnionPirWebClient` does its own REQ_ANNOUNCE round-trip
    * and hands the response bytes here, reusing the exact Rust parsing +
    * chain verification. Mirrors
@@ -100,7 +89,7 @@ interface WasmDatabaseCatalog {
 }
 
 /**
- * JS-visible result of a `WasmDpfClient.attest()` call. Mirrors the Rust struct
+ * JS-visible result of a `WasmOramClient.attest()` call. Mirrors the Rust struct
  * `pir_sdk_wasm::WasmAttestVerification`.
  *
  * Use the `serverStaticPub` getter (raw 32 bytes) as input to
@@ -235,7 +224,7 @@ export interface WasmPolicyRequirements {
 }
 
 /**
- * JS-visible result of a `WasmDpfClient.announce()` call. Mirrors
+ * JS-visible result of a `WasmOramClient.announce()` call. Mirrors
  * `pir_sdk_wasm::WasmAnnounceVerification`. Carries the parsed
  * operator-signed bundle; the caller layers verification:
  *   - `checkPinnedOperator(pin, now)` — operator pubkey match + cert
@@ -284,7 +273,6 @@ export interface WasmDatabaseProof {
   readonly height: number;
   readonly blockHashHex: string;
   readonly muhashHex: string;
-  readonly bucketSuperRootHex: string;
   readonly onionSuperRootHex: string;
   readonly paramsHashHex: string;
   readonly networkMagicHex: string;
@@ -300,97 +288,12 @@ export interface WasmDatabaseProof {
   toJson(): any;
 }
 
-export interface WasmDpfClient {
-  free(): void;
-  readonly isConnected: boolean;
-  connect(): Promise<void>;
-  /** Connect both DPF legs through Iroh's public relay preset. */
-  connectIroh(ticket0: string, ticket1: string): Promise<void>;
-  disconnect(): Promise<void>;
-  /** Send REQ_ATTEST to one of the connected servers (`serverIndex`
-   *  ∈ {0, 1}) and return a verification result. The 32-byte nonce
-   *  is generated browser-side via `crypto.getRandomValues`. Use the
-   *  returned `serverStaticPub` (32 bytes) as input to
-   *  `upgradeToSecureChannel`. */
-  attest(serverIndex: number): Promise<WasmAttestVerification>;
-  /** Hybrid counterpart of `attest` (`REQ_ATTEST_V3`): the report also
-   *  binds the server's ML-KEM-768 key, returned as `serverStaticKemEk`.
-   *  Resolves to `undefined` when the server has no hybrid channel; `attest`
-   *  still works on the same connection. An attestation of either kind
-   *  replaces the previous one for that server. */
-  attestV3(serverIndex: number): Promise<WasmAttestVerification | undefined>;
-  /** Send REQ_ANNOUNCE to one of the connected servers (`serverIndex`
-   *  ∈ {0, 1}) and return the parsed operator-signed identity bundle.
-   *  Rejects with "announce not configured" when the server was started
-   *  without `--identity-*` flags. See `WasmAnnounceVerification` for the
-   *  verification methods to run on the result. */
-  announce(serverIndex: number): Promise<WasmAnnounceVerification>;
-  /** Pay one leg's metered frames from `provider` when that server requires
-   *  credits (`docs/CREDITS.md`): `provider(credits)` returns
-   *  `{ kind, payload, credits }` or `null` and is called from inside query
-   *  calls whenever the connection's balance runs short. Resolves to
-   *  `"not-enabled"`, `"not-required"`, `"required"`, or
-   *  `"best-effort"`. Call after
-   *  `upgradeToSecureChannel`. */
-  enableCredits(serverIndex: number, provider: (credits: number) => unknown): Promise<string>;
-  /** Present an operator-issued API key on one leg (`docs/CREDITS.md`
-   *  "API keys"); that connection is then unmetered. Bearer material: call
-   *  after `upgradeToSecureChannel`. */
-  presentApiKey(serverIndex: number, key: string): Promise<void>;
-  /** Wrap both server connections with the encrypted-channel transport.
-   *  Caller MUST first verify `pub0`/`pub1` came from a trustworthy
-   *  source (call `attest` first, and check the SEV-SNP report's AMD
-   *  VCEK chain where there is one). After this returns, every subsequent
-   *  query is AEAD-sealed via `pir_channel`'s ChaCha20-Poly1305 frame
-   *  layer; cloudflared sees only ciphertext.
-   *
-   *  Each pubkey arg must be exactly 32 bytes (rejects with a `Error`
-   *  otherwise). On handshake failure both connections are dropped —
-   *  call `connect` again to retry. */
-  upgradeToSecureChannel(pub0: Uint8Array, pub1: Uint8Array): Promise<void>;
-  /** Wrap both connections with the hybrid X25519 + ML-KEM-768 channel.
-   *  Each server's two keys come from its `attestV3` result, which must
-   *  exist for both servers. */
-  upgradeToSecureChannelV2(
-    pub0: Uint8Array,
-    kemEk0: Uint8Array,
-    pub1: Uint8Array,
-    kemEk1: Uint8Array,
-  ): Promise<void>;
-  /** Populate the native-side catalog so subsequent `queryBatchVerified` calls
-   * can resolve `db_id`
-   * against an in-memory catalog. Returns the freshly fetched catalog. */
-  fetchCatalog(): Promise<WasmDatabaseCatalog>;
-  /** Fetch and verify an attested-builder database proof against the
-   * native catalog. Optional string policy pins may be `undefined` or empty.
-   * Mainnet network magic is always enforced by the WASM method. */
-  verifyDatabaseProof(
-    dbId: number,
-    expectedParamsHashHex?: string | null,
-    allowedBuilderBinarySha256Hex?: string | null,
-    allowedBuilderGitCommit?: string | null,
-  ): Promise<WasmDatabaseProof>;
-  /** Install the roots of a proof from `verifyDatabaseProof`; queries then
-   * check the Merkle tree-tops against them. Takes ownership of `proof`. */
-  installVerifiedDatabaseProof(proof: WasmDatabaseProof): void;
-  /** Check this DB's Merkle tree-tops against the installed proof root. */
-  preflightDatabase(dbId: number): Promise<void>;
-  /** Query with inspector state: one result per input, each with the bins
-   * it probed and its own `merkleVerified`. */
-  queryBatchVerified(scriptHashes: Uint8Array, dbId: number): Promise<WasmQueryResult[]>;
-  /** Register a JS callback for every `ConnectionState` transition; the
-   * callback receives a single string (`"connecting"` / `"connected"` /
-   * `"disconnected"`). Replaces any previously registered listener. */
-  onStateChange(cb: (state: string) => void): void;
-}
-
 /**
- * Native-WASM ORAM client. See `crates/sdk/wasm/src/client.rs::WasmOramClient`.
+ * Native-WASM ORAM client. See `crates/sdk/wasm/src/client/oram.rs::WasmOramClient`.
  *
  * This is the direct TEE backend surface: one server connection, one
  * attestation/channel upgrade, then fixed-budget server-side ORAM lookup.
- * `queryBatch` returns plain `QueryResult` JSON objects or `null`, matching
- * the decoded shape used by the DPF high-level wrapper.
+ * `queryBatch` returns plain `QueryResult` JSON objects or `null`.
  * `queryBatchPadded` sends the same real script hashes padded with explicit
  * empty slots inside the TEE ORAM request, and returns only real results.
  */
@@ -398,14 +301,16 @@ export interface WasmOramClient {
   free(): void;
   readonly isConnected: boolean;
   connect(): Promise<void>;
+  /** Connect to the ORAM server through an Iroh public relay ticket. */
+  connectIroh(ticket: string): Promise<void>;
   disconnect(): Promise<void>;
   attest(): Promise<WasmAttestVerification>;
-  /** Hybrid counterpart of `attest`; see `WasmDpfClient.attestV3`. */
+  /** Hybrid counterpart of `attest` (`REQ_ATTEST_V3`). */
   attestV3(): Promise<WasmAttestVerification | undefined>;
   announce(): Promise<WasmAnnounceVerification>;
-  /** Pay the server's metered frames from `provider` when it requires credits; see `WasmDpfClient.enableCredits`. */
+  /** Pay the server's metered frames from `provider` when it requires credits. */
   enableCredits(provider: (credits: number) => unknown): Promise<string>;
-  /** Present an operator-issued API key; see `WasmDpfClient.presentApiKey`. */
+  /** Present an operator-issued API key. */
   presentApiKey(key: string): Promise<void>;
   upgradeToSecureChannel(serverStaticPub: Uint8Array): Promise<void>;
   /** Hybrid upgrade with the two keys of the `attestV3` result. */
@@ -493,7 +398,5 @@ export function requireSdkWasm(): PirSdkWasm {
   return sdkWasm;
 }
 
-// Re-export the adapter-facing interface types so `dpf-adapter.ts` can
-// import them without having to reach into this module's type-only
-// `PirSdkWasm` shape.
+// Re-export the adapter-facing interface types.
 export type { WasmDatabaseCatalog };

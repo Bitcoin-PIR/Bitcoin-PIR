@@ -66,12 +66,12 @@
 //!
 //! let recorder = Arc::new(AtomicMetrics::new());
 //!
-//! // Imagine a `DpfClient` has fired a few callbacks here.
-//! recorder.on_connect("dpf", "wss://server0");
-//! recorder.on_bytes_sent("dpf", 1024);
-//! recorder.on_bytes_received("dpf", 2048);
-//! recorder.on_roundtrip_end("dpf", 1024, 2048, Duration::from_millis(15));
-//! recorder.on_query_end("dpf", 0, 10, true, Duration::from_millis(42));
+//! // Imagine an `OramClient` has fired a few callbacks here.
+//! recorder.on_connect("oram", "wss://server0");
+//! recorder.on_bytes_sent("oram", 1024);
+//! recorder.on_bytes_received("oram", 2048);
+//! recorder.on_roundtrip_end("oram", 1024, 2048, Duration::from_millis(15));
+//! recorder.on_query_end("oram", 0, 10, true, Duration::from_millis(42));
 //!
 //! let snap = recorder.snapshot();
 //! assert_eq!(snap.connects, 1);

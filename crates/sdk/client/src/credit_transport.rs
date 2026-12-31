@@ -136,11 +136,7 @@ pub async fn enable_credits(
         Access::Paid => CreditStatus::Required,
         Access::BestEffort { .. } => CreditStatus::BestEffort,
     };
-    // Bucket-Merkle tree tops follow DPF access, so
-    // a free backend can still send a frame priced by the other one.
-    let sends_only_free =
-        policy.get(backend).is_free() && policy.for_op(MeteredOp::TreeTops).1.is_free();
-    if sends_only_free {
+    if policy.get(backend).is_free() {
         return (conn, Ok(status));
     }
     let Some(card) = info.gas else {

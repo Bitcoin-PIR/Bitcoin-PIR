@@ -26,7 +26,7 @@ import { decodeResultData, DummyRng } from './codec.js';
 import { unpackOnionPlaintext } from './onion-unpack.js';
 import { findEntryInOnionPirIndexResult, TagMatches } from './scan.js';
 import { ManagedWebSocket } from './ws.js';
-import { dbV3CatalogSchema, fetchServerInfoJson, requireDbV3Entry } from './server-info.js';
+import { dbV4CatalogSchema, fetchServerInfoJson, requireDbV4Entry } from './server-info.js';
 import {
   initSdkWasm,
   isSdkWasmReady,
@@ -826,14 +826,11 @@ export class OnionPirWebClient {
         indexK: db.indexK,
         chunkK: db.chunkK,
         tagSeed: `0x${db.tagSeed.toString(16)}`,
-        dpfNIndex: db.dpfNIndex,
-        dpfNChunk: db.dpfNChunk,
-        hasBucketMerkle: db.hasBucketMerkle,
         indexMasterSeed: `0x${db.indexMasterSeed.toString(16)}`,
         chunkMasterSeed: `0x${db.chunkMasterSeed.toString(16)}`,
         anchorKind: db.anchorKind,
         anchorHex: db.anchorHex,
-        ...dbV3CatalogSchema(db),
+        ...dbV4CatalogSchema(db),
       })),
     };
     return requireSdkWasm().WasmDatabaseCatalog.fromJson(json);
@@ -1172,12 +1169,12 @@ export class OnionPirWebClient {
   }
 
   /** Take a pin-matched typed proof's Onion root as the database's Merkle
-   * root. The proof must be BuildEvidence version 3 for a DB V3 database.
+   * root. The proof must be BuildEvidence version 4 for a DB V4 database.
    * Throws, consuming `proof`, when the proof's layout does not match the
    * server's query metadata. */
   installVerifiedDatabaseProof(proof: WasmDatabaseProof): void {
     try {
-      const catalogEntry = requireDbV3Entry(this.catalog, proof.dbId);
+      const catalogEntry = requireDbV4Entry(this.catalog, proof.dbId);
       const advertised = this.getOnionPirForDb(proof.dbId);
       const merkle = this.getOnionPirMerkleForDb(proof.dbId);
       if (!advertised || !merkle) {
@@ -1213,10 +1210,9 @@ export class OnionPirWebClient {
       const check = (field: string, actual: unknown, expected: unknown) => {
         if (actual !== expected) mismatches.push(`${field}: expected ${String(expected)}, got ${String(actual)}`);
       };
-      // The standard proof catalog carries the shared DPF table bins. Onion
-      // has separately packed tables, so its bins are bound by the proof's
-      // typed Onion layout and checked against the Onion query metadata below, not against the
-      // standard catalog's indexBinsPerTable/chunkBinsPerTable.
+      // The catalog bins match the proof's typed Onion layout directly in DB V4.
+      check('catalog.index_bins', catalogEntry.indexBinsPerTable, indexBinsPerTable);
+      check('catalog.chunk_bins', catalogEntry.chunkBinsPerTable, chunkBinsPerTable);
       check('catalog.index_k', catalogEntry.indexK, indexK);
       check('catalog.chunk_k', catalogEntry.chunkK, chunkK);
       check('onion.total_packed_entries', advertised.total_packed_entries, totalPackedEntries);
@@ -1341,7 +1337,7 @@ export class OnionPirWebClient {
   /**
    * Query `scriptHashes` (32-byte script keys, SHA-256 of the scriptPubKey)
    * against `dbIdOverride`, which becomes the active database, or the active
-   * database. The database must be a DB V3 database of the catalog.
+   * database. The database must be a DB V4 database of the catalog.
    *
    * When the database has Merkle data the batch is verified before this
    * returns, as in the Rust `OnionClient`: each result carries
@@ -1358,7 +1354,7 @@ export class OnionPirWebClient {
     if (dbIdOverride !== undefined) this.setDbId(dbIdOverride);
     const dbId = this.dbId;
     if (scriptHashes.length === 0) return [];
-    requireDbV3Entry(this.catalog, dbId);
+    requireDbV4Entry(this.catalog, dbId);
     for (const [index, key] of scriptHashes.entries()) {
       if (key.length !== SCRIPT_KEY_LENGTH) {
         throw new Error(`scriptKey[${index}] must be ${SCRIPT_KEY_LENGTH} bytes, got ${key.length}`);

@@ -7,7 +7,7 @@
 
 use bitcoinpir_oram::{DirectOramDatasetBindingV2, DirectTableMetadata};
 use pir_db_attest::{
-    BuildEvidence, BuildKind, ChainAnchor, EvidenceMode, OnionQueryLayoutV2, EVIDENCE_VERSION_V3,
+    BuildEvidence, BuildKind, ChainAnchor, EvidenceMode, OnionQueryLayoutV2, EVIDENCE_VERSION_V4,
 };
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -28,11 +28,11 @@ const INPUT_SHA256: &[(&str, &str)] = &[
     ),
     (
         "input/build-evidence.bin",
-        "3c4e345e98327a28d07fd829401de55f221c521facaecc2047f15f37fd6f0923",
+        "f8f0ed4e56ff49d371413f390993b363169f2703f62d9627a761b4c6840d2ed6",
     ),
     (
         "input/root-bundle-payload.bin",
-        "d7fae2fd63cdad8da1e4d29044350cb6ad21badca2fe0cea4e8e7b991ec9647b",
+        "97604bd4208adb6bc6bb00bc64ce55731cabbeb500a7b9be227e3e4c3ed259d5",
     ),
     (
         "input/utxo_chunks_index_nodust.bin",
@@ -80,11 +80,11 @@ const REPRODUCIBLE_OUTPUT_SHA256: &[(&str, &str)] = &[
     ),
     (
         "repro/bulk/oram-build-evidence.bin",
-        "86161dbc958c5d22e91f9f26a7152cca8cfd58760fb865bd2493b57fe6ac0037",
+        "f8925683387b4d41d2dcb51425cdcb759c5a0f8a3248076790f06b81cc5f16f5",
     ),
     (
         "repro/bulk/oram-build-evidence.json",
-        "667f0fa197e21aacde98a02b13eb62453917c126310016cd303d1fbbf911c645",
+        "d4d5a9f44648dd264b2428b4d35dbafbf3be9a0afbb146e949ca8ed09e50a92c",
     ),
     (
         "repro/trusted/direct-chunk.auth.state",
@@ -350,7 +350,7 @@ fn write_inputs(root: &Path) -> Inputs {
         chunks.len(),
     );
     let evidence = BuildEvidence {
-        version: EVIDENCE_VERSION_V3,
+        version: EVIDENCE_VERSION_V4,
         builder_git_commit: "db-v3-pin".into(),
         builder_binary_sha256: [0x80; 32],
         tee_platform: "test".into(),
@@ -372,10 +372,7 @@ fn write_inputs(root: &Path) -> Inputs {
         dust_threshold_sats: 576,
         max_utxos_per_spk: 100,
         params_hash: [0x20; 32],
-        index_bins_per_table: 1,
-        chunk_bins_per_table: 1,
         onion_entry_size: 3_840,
-        bucket_super_root: [0x30; 32],
         onion_super_root: [0x40; 32],
         root_bundle_payload_sha256: sha256(&payload),
         signed_root_bundle_sha256: None,
@@ -503,7 +500,7 @@ fn root_payload() -> Vec<u8> {
     out.extend_from_slice(&[0x20; 32]);
     out.extend_from_slice(&1_780_000_000i64.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
-    let label = b"dpf/index/super_root";
+    let label = b"merkle/onion/super_root";
     out.push(label.len() as u8);
     out.extend_from_slice(label);
     out.extend_from_slice(&[0x70; 32]);

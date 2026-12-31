@@ -89,7 +89,7 @@ fn a_sidecar_that_lists_merkle_sibling_tables_is_refused() {
         }] {
             assert!(err.contains(section), "{err}");
             assert!(err.contains("merkle_onion_sib_"), "{err}");
-            assert!(err.contains("not the tables of a DB V3 database"), "{err}");
+            assert!(err.contains("not the tables of a DB V4 database"), "{err}");
         }
     }
 }

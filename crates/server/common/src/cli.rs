@@ -73,7 +73,7 @@ pub struct CliArgs {
     /// response message untaken, before it is closed.
     pub connection_idle_timeout_ms: u64,
     /// Whether this server answers PIR query requests (`--serve-queries`):
-    /// DPF batches, OnionPIR queries, Merkle siblings and tree-tops.
+    /// OnionPIR queries, Merkle tree-tops and Direct ORAM lookups.
     pub serve_queries: bool,
     /// Path to the server's long-lived Ed25519 identity key (raw 32-byte
     /// seed). Combined with `--identity-cert-path` to build the
@@ -125,13 +125,13 @@ pub fn parse_direct_oram_db_arg(spec: &str) -> Result<(u8, PathBuf), String> {
     Ok((db_id, PathBuf::from(dir_raw)))
 }
 
-/// `BACKEND=MODE` for `--access`: `dpf=best-effort:2`, `onion=paid`, ...
+/// `BACKEND=MODE` for `--access`: `onion=paid`, `oram=best-effort:2`, ...
 pub fn parse_access_arg(spec: &str) -> Result<(pir_credit::Backend, pir_credit::Access), String> {
     let (backend, mode) = spec
         .split_once('=')
         .ok_or_else(|| format!("--access expects BACKEND=MODE, got `{spec}`"))?;
     let backend = pir_credit::Backend::parse(backend)
-        .ok_or_else(|| format!("--access: unknown backend `{backend}` (dpf, onion, oram)"))?;
+        .ok_or_else(|| format!("--access: unknown backend `{backend}` (onion, oram)"))?;
     let access = pir_credit::Access::parse(mode).map_err(|e| format!("--access {spec}: {e}"))?;
     Ok((backend, access))
 }

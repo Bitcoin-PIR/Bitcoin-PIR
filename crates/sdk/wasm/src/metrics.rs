@@ -7,14 +7,13 @@
 //! # Usage
 //!
 //! ```javascript
-//! import init, { WasmDpfClient, WasmAtomicMetrics } from 'pir-sdk-wasm';
+//! import init, { WasmOramClient, WasmAtomicMetrics } from 'pir-sdk-wasm';
 //! await init();
 //!
 //! const metrics = new WasmAtomicMetrics();
-//! const client = new WasmDpfClient('wss://s0', 'wss://s1');
+//! const client = new WasmOramClient('wss://s0');
 //! client.setMetricsRecorder(metrics);          // install before connect
 //! await client.connect();
-//! await client.sync(scriptHashes, null);
 //!
 //! const snap = metrics.snapshot();             // plain JS object
 //! console.log(snap.bytesSent, snap.queriesStarted, snap.queryErrors);
@@ -143,7 +142,7 @@ impl WasmAtomicMetrics {
 
 impl WasmAtomicMetrics {
     /// Return a `Send + Sync` trait-object handle suitable for passing
-    /// to `DpfClient::set_metrics_recorder`. Clones the inner `Arc` —
+    /// to `OramClient::set_metrics_recorder`. Clones the inner `Arc` —
     /// the counters are shared with the JS-side handle.
     ///
     /// Crate-visible so the `client.rs` wrappers can install the

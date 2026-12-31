@@ -1,29 +1,7 @@
 use super::*;
 
-fn sub(bins: u64, groups: u64, bin_bytes: u64) -> SubTableGeometry {
-    SubTableGeometry {
-        bins_per_group: bins,
-        groups,
-        bytes: bins * groups * bin_bytes,
-    }
-}
-
 fn checkpoint_948454() -> DatabaseGeometry {
     DatabaseGeometry {
-        cuckoo: Some(CuckooGeometry {
-            index: sub(567_558, 75, 52),
-            chunk: sub(1_066_928, 80, 132),
-            index_siblings: vec![
-                sub(70_945, 75, 256),
-                sub(8_869, 75, 256),
-                sub(1_109, 75, 256),
-            ],
-            chunk_siblings: vec![
-                sub(133_366, 80, 256),
-                sub(16_671, 80, 256),
-                sub(2_084, 80, 256),
-            ],
-        }),
         onion: Some(OnionGeometry {
             index_ntt_bytes: 12_580_000_000,
             chunk_ntt_bytes: 15_510_000_000,
@@ -38,12 +16,6 @@ fn meter() -> CreditMeterV1 {
     databases.insert(
         1,
         DatabaseGeometry {
-            cuckoo: Some(CuckooGeometry {
-                index: sub(10_000, 75, 52),
-                chunk: sub(20_000, 80, 132),
-                index_siblings: vec![sub(1_250, 75, 256)],
-                chunk_siblings: vec![sub(2_500, 80, 256)],
-            }),
             onion: None,
             oram: Some(OramGeometry {
                 slots_per_lookup: 256,
@@ -53,56 +25,11 @@ fn meter() -> CreditMeterV1 {
     CreditMeterV1::new(GasParams::PRODUCTION_2026_09, databases)
 }
 
-fn batch(level: u8, round_id: u16, db_id: u8) -> BatchQuery {
-    // The decoder parses every DPF key, so the keys must be real ones.
-    let key = libdpf::Dpf::with_default_key().gen(1, 8).0.to_bytes();
-    BatchQuery {
-        level,
-        round_id,
-        db_id,
-        keys: vec![vec![key.clone(), key]; 3],
-    }
-}
-
 #[test]
-fn classifies_dpf_frames_by_opcode_round_and_database() {
-    let index = Request::IndexBatch(batch(0, 0, 1)).encode();
-    assert_eq!(
-        metered_op_for_frame(REQ_INDEX_BATCH, &index[4..]),
-        Some((MeteredOp::DpfIndexRound, 1))
-    );
-    let chunk = Request::ChunkBatch(batch(1, 3, 0)).encode();
-    assert_eq!(
-        metered_op_for_frame(REQ_CHUNK_BATCH, &chunk[4..]),
-        Some((MeteredOp::DpfChunkRound, 0))
-    );
-    let sib = Request::BucketMerkleSibBatch(batch(0, 102, 0)).encode();
-    assert_eq!(
-        metered_op_for_frame(REQ_BUCKET_MERKLE_SIB_BATCH, &sib[4..]),
-        Some((
-            MeteredOp::DpfSiblingPass {
-                table: TableKind::Chunk,
-                level: 2
-            },
-            0
-        ))
-    );
-    assert_eq!(
-        metered_op_for_frame(
-            REQ_BUCKET_MERKLE_TREE_TOPS,
-            &[REQ_BUCKET_MERKLE_TREE_TOPS, 1]
-        ),
-        Some((MeteredOp::TreeTops, 1))
-    );
-    assert_eq!(
-        metered_op_for_frame(REQ_BUCKET_MERKLE_TREE_TOPS, &[REQ_BUCKET_MERKLE_TREE_TOPS]),
-        Some((MeteredOp::TreeTops, 0))
-    );
-    // Undecodable frames are unmetered here; dispatch reports the error.
-    assert_eq!(
-        metered_op_for_frame(REQ_INDEX_BATCH, &[REQ_INDEX_BATCH, 0]),
-        None
-    );
+fn classifies_retired_dpf_and_unmetered_frames_as_none() {
+    for retired in [0x11u8, 0x21, 0x33, 0x34] {
+        assert_eq!(metered_op_for_frame(retired, &[retired, 0, 1]), None);
+    }
     assert_eq!(metered_op_for_frame(REQ_PING, &[REQ_PING]), None);
 }
 
@@ -166,8 +93,8 @@ fn classifies_oram_and_onion_frames() {
 #[test]
 fn frame_gas_adds_base_fee_and_egress_and_ignores_unserved_backends() {
     let m = meter();
-    let index = m.frame_gas(Some((MeteredOp::DpfIndexRound, 0)), 8_109);
-    let work = m.table().work_gas(0, MeteredOp::DpfIndexRound).unwrap();
+    let index = m.frame_gas(Some((MeteredOp::OnionIndexQuery, 0)), 8_109);
+    let work = m.table().work_gas(0, MeteredOp::OnionIndexQuery).unwrap();
     assert_eq!(index, work + 20 + 8);
     assert_eq!(m.frame_gas(None, 1_000_000), 0);
     assert_eq!(m.frame_gas(Some((MeteredOp::OnionIndexQuery, 1)), 0), 0);
@@ -184,20 +111,21 @@ fn startup_lines_and_info_json_list_only_served_backends() {
     let lines = m.startup_lines();
     assert_eq!(lines.len(), 3);
     assert!(lines[0].starts_with("Gas meter: unit=cpu_ms_pir1 credit_sat=10 gas_per_credit=72000"));
-    assert!(lines[1].starts_with("[gas db=0] dpf_index_round="));
+    assert!(lines[1].starts_with("[gas db=0] onion_register_keys="));
     assert!(lines[1].contains("onion_index_query="));
     assert!(lines[1].contains("onion_chunk_query="));
+    assert!(lines[1].contains("onion_tree_tops=5"));
+    assert!(!lines[1].contains("dpf_"));
     assert!(!lines[1].contains("onion_sibling_query="));
     assert!(!lines[1].contains("oram_lookup="));
     assert!(lines[2].contains("oram_lookup=512"));
     assert!(!lines[2].contains("onion_"));
     let json = m.info_json_fragment();
-    assert!(json.starts_with(r#","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"dpf_index_round":"#));
-    assert!(json.contains(r#""dpf_index_sibling_pass":["#));
-    assert!(json.contains(r#""1":{"#));
+    assert!(json.starts_with(r#","gas":{"unit":"cpu_ms_pir1","params":{"credit_sat":10,"gas_per_credit":72000,"base_gas_per_frame":20,"egress_gas_per_mb":1000},"databases":{"0":{"onion_register_keys":"#));
+    assert!(!json.contains("dpf_"));
+    assert!(json.contains(r#""1":{"oram_lookup":512}"#));
     assert!(!json.contains("onion_sibling_query"));
     assert!(json.ends_with("}}"));
-    // The fragment must splice into an object: balanced braces overall.
     let opens = json.matches('{').count();
     let closes = json.matches('}').count();
     assert_eq!(opens, closes);
@@ -210,15 +138,15 @@ fn meter_records_frames_and_reports_hourly() {
     assert_eq!(request.in_flight, 1);
     m.finish(
         request,
-        REQ_INDEX_BATCH,
-        Some((MeteredOp::DpfIndexRound, 0)),
+        REQ_ONIONPIR_INDEX_QUERY,
+        Some((MeteredOp::OnionIndexQuery, 0)),
         8_109,
     );
     assert_eq!(m.in_flight.load(Ordering::Relaxed), 0);
     assert!(m.due_lines(Instant::now()).is_none());
     let lines = m.due_lines(Instant::now() + METER_REPORT_INTERVAL).unwrap();
     assert_eq!(lines.len(), 2);
-    assert!(lines[0].starts_with("[meter op=0x11 db=0] last 3600s: n=1 gas_mean="));
+    assert!(lines[0].starts_with("[meter op=0x51 db=0] last 3600s: n=1 gas_mean="));
     assert!(lines[1].starts_with("[meter] last 3600s: frames=1 gas_total="));
 }
 
@@ -228,29 +156,7 @@ fn meter_records_frames_and_reports_hourly() {
 #[test]
 fn client_classifier_agrees_with_the_server_for_every_metered_request() {
     use pir_sdk_client::credit_frames::classify_frame;
-    let key = libdpf::Dpf::with_default_key().gen(1, 8).0.to_bytes();
     let mut frames: Vec<Vec<u8>> = vec![
-        Request::IndexBatch(BatchQuery {
-            level: 0,
-            round_id: 0,
-            db_id: 0,
-            keys: vec![vec![key.clone(), key.clone()]; 2],
-        })
-        .encode(),
-        Request::ChunkBatch(BatchQuery {
-            level: 1,
-            round_id: 7,
-            db_id: 2,
-            keys: vec![vec![key.clone(), key.clone(), key.clone()]; 3],
-        })
-        .encode(),
-        Request::BucketMerkleSibBatch(BatchQuery {
-            level: 0,
-            round_id: 101,
-            db_id: 1,
-            keys: vec![vec![key.clone()]; 4],
-        })
-        .encode(),
         Request::OramLookupV3(OramLookupRequestV3 {
             db_id: 1,
             script_hashes: vec![[1u8; 32], [2u8; 32]],
@@ -283,12 +189,15 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
     }
     // Tree-top requests carry an optional db_id byte after the variant.
     for variant in [
-        REQ_BUCKET_MERKLE_TREE_TOPS,
         REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP,
         REQ_ONIONPIR_MERKLE_DATA_TREE_TOP,
     ] {
         frames.push(vec![1, 0, 0, 0, variant]);
         frames.push(vec![2, 0, 0, 0, variant, 1]);
+    }
+    // Retired DPF variants are unmetered on both sides.
+    for variant in [0x11u8, 0x21, 0x33, 0x34] {
+        frames.push(vec![2, 0, 0, 0, variant, 0]);
     }
     // Unmetered requests must be unmetered on both sides.
     frames.push(Request::Ping.encode());
@@ -296,7 +205,6 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
     frames.push(Request::Announce.encode());
     frames.push(Request::GetDbCatalogV2.encode());
     frames.push(Request::GetDbProofV2 { db_id: 0 }.encode());
-    // The variants of the removed catalog, proof and ORAM requests.
     frames.push(vec![1, 0, 0, 0, 0x02]);
     frames.push(vec![2, 0, 0, 0, 0x0a, 0]);
     frames.push(vec![5, 0, 0, 0, 0x60, 1, 1, 0, 7]);
@@ -307,7 +215,6 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
         }
         .encode(),
     );
-    assert!(frames.len() >= 19);
     for frame in &frames {
         let variant = frame[4];
         let server = metered_op_for_frame(variant, &frame[4..]);
@@ -319,7 +226,7 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
             .iter()
             .filter(|frame| classify_frame(frame).is_some())
             .count(),
-        13
+        8
     );
 }
 

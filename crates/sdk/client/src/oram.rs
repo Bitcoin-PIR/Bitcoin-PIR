@@ -19,6 +19,8 @@ use crate::protocol::{encode_request, request_catalog, RESP_ERROR};
 use crate::transport::PirTransport;
 use crate::verified_roots::VerifiedRootState;
 #[cfg(target_arch = "wasm32")]
+use crate::wasm_iroh_transport::WasmIrohTransport;
+#[cfg(target_arch = "wasm32")]
 use crate::wasm_transport::WasmWebSocketTransport;
 use pir_core::params::SCRIPT_HASH_V3_SIZE;
 use pir_sdk::{
@@ -122,13 +124,15 @@ impl OramClient {
         let conn: Box<dyn PirTransport> =
             Box::new(WasmWebSocketTransport::connect(&self.server_url).await?);
 
-        self.conn = Some(conn);
-        if let Some(rec) = self.metrics_recorder.clone() {
-            if let Some(conn) = &mut self.conn {
-                conn.set_metrics_recorder(Some(rec), "oram");
-            }
-        }
-        self.fire_connect();
+        self.connect_with_transport(conn);
+        Ok(())
+    }
+
+    /// Open a browser Iroh transport using a single server endpoint ticket.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn connect_iroh(&mut self, ticket: &str) -> PirResult<()> {
+        let conn: Box<dyn PirTransport> = Box::new(WasmIrohTransport::connect(ticket).await?);
+        self.connect_with_transport(conn);
         Ok(())
     }
 
@@ -210,8 +214,7 @@ impl OramClient {
         crate::attest::attest(self.conn_mut()?.as_mut(), nonce).await
     }
 
-    /// Hybrid counterpart of [`Self::attest`] (`REQ_ATTEST_V3`). See
-    /// [`crate::DpfClient::attest_v3`].
+    /// Hybrid counterpart of [`Self::attest`] (`REQ_ATTEST_V3`).
     pub async fn attest_v3(
         &mut self,
         nonce: [u8; 32],
@@ -233,8 +236,7 @@ impl OramClient {
         crate::announce::announce(self.conn_mut()?.as_mut()).await
     }
 
-    /// Pay the server's metered frames from `provider` when it requires
-    /// credits; see [`crate::DpfClient::enable_credits`].
+    /// Pay the server's metered frames from `provider` when it requires credits.
     pub async fn enable_credits(
         &mut self,
         provider: std::sync::Arc<dyn crate::credit_transport::CreditProvider>,
@@ -260,8 +262,7 @@ impl OramClient {
         crate::credits::present_credits(self.conn_mut()?.as_mut(), kind, payload).await
     }
 
-    /// Present an operator-issued API key; see
-    /// [`crate::DpfClient::present_api_key`].
+    /// Present an operator-issued API key.
     pub async fn present_api_key(&mut self, key: &str) -> PirResult<()> {
         crate::credits::present_api_key(self.conn_mut()?.as_mut(), key).await
     }
@@ -727,8 +728,8 @@ fn explain_chunk_budget_refusal(message: String) -> String {
     format!(
         "{message}. The scripts of this request hold {demand} chunks of UTXO data; one Direct \
          ORAM lookup reads at most {budget}, for all its scripts together. An address with more \
-         chunks than that cannot be served by Direct ORAM: query it with DPF-PIR \
-         or OnionPIR. Several smaller addresses fit when sent in separate requests."
+         chunks than that cannot be served by Direct ORAM: query it with \
+         OnionPIR. Several smaller addresses fit when sent in separate requests."
     )
 }
 

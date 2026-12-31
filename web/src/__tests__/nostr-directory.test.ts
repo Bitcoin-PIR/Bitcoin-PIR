@@ -50,7 +50,7 @@ const ALPHA: TestProvider = {
   serverId: 'alpha',
   endpoint: 'wss://alpha.pir.example/v1',
   attestation: 'none',
-  backends: [['dpf', 'best-effort'], ['onion', 'paid']],
+  backends: [['onion', 'best-effort']],
 };
 const BETA: TestProvider = {
   seed: 62,
@@ -251,17 +251,16 @@ describe('refreshNostrDirectoryV1', () => {
     }]));
     expect(a.sent.filter((message) => message.startsWith('["CLOSE"'))).toHaveLength(0);
 
-    const summary = (backend: 'dpf' | 'onion' | 'oram') => result.candidates[backend]
+    const summary = (backend: 'onion' | 'oram') => result.candidates[backend]
       .map(({ provider, access }) => [provider.serverId, access, provider.trustTier]);
-    expect(summary('dpf')).toEqual([['alpha', 'best-effort', 'operator-identity']]);
-    expect(summary('onion')).toEqual([['alpha', 'paid', 'operator-identity']]);
+    expect(summary('onion')).toEqual([['alpha', 'best-effort', 'operator-identity']]);
     expect(summary('oram')).toEqual([['beta-oram', 'free', 'sev-snp']]);
-    expect(result.candidates.dpf[0].provider).toMatchObject({
+    expect(result.candidates.onion[0].provider).toMatchObject({
       providerIdHex: bytesToHex(providerId(ALPHA)),
       operatorPubkeyHex: bytesToHex(operatorKey(ALPHA)),
       endpoints: ['wss://alpha.pir.example/v1'],
       role: 'primary',
-      backends: { dpf: 'best-effort', onion: 'paid' },
+      backends: { onion: 'best-effort' },
       health: 'available',
     });
     expect(storage.map.has(FLOORS_KEY)).toBe(true);
@@ -322,7 +321,7 @@ describe('refreshNostrDirectoryV1', () => {
     const strict = await refresh(STRICT, { [RELAY_A]: new FakeRelay(events), [RELAY_B]: new FakeRelay(events, true) });
     expect(strict.degraded).toBe(true);
     expect(strict.rejected).toEqual([{ relay: RELAY_B, shard: null, reason: expect.stringMatching(/EOSE/) }]);
-    expect(strict.candidates.dpf).toHaveLength(1);
+    expect(strict.candidates.onion).toHaveLength(1);
   });
 
   it('rejects and reports a tampered event or signature', async () => {
@@ -339,11 +338,11 @@ describe('refreshNostrDirectoryV1', () => {
       { relay: RELAY_A, shard: shardOf(ALPHA), reason: expect.stringMatching(/event id/) },
     ].sort((left, right) => left.shard - right.shard));
     expect(strict.degraded).toBe(true);
-    expect(strict.candidates.dpf).toHaveLength(1);
+    expect(strict.candidates.onion).toHaveLength(1);
     expect(strict.candidates.oram).toHaveLength(1);
 
     const central = await refresh(CENTRAL, { [RELAY_A]: new FakeRelay(tampered) });
-    expect(central.candidates.dpf).toEqual([]);
+    expect(central.candidates.onion).toEqual([]);
     expect(central.candidates.oram).toEqual([]);
     expect(central.rejected.filter((rejection) => rejection.relay === null).map((rejection) => rejection.shard))
       .toEqual([shardOf(BETA), shardOf(ALPHA)].sort());
@@ -357,7 +356,7 @@ describe('refreshNostrDirectoryV1', () => {
 
     const older = await refresh(CENTRAL, { [RELAY_A]: new FakeRelay(catalog(1, 7, NOW - 600)) }, storage);
     expect(older.validUntil).toBe(0);
-    expect(older.candidates.dpf).toEqual([]);
+    expect(older.candidates.onion).toEqual([]);
     expect(older.candidates.oram).toEqual([]);
     const relayRejections = older.rejected.filter((rejection) => rejection.relay === RELAY_A);
     expect(relayRejections).toHaveLength(16);
@@ -380,7 +379,7 @@ describe('refreshNostrDirectoryV1', () => {
 describe('directoryBindingMismatchV1', () => {
   it('binds by announce identity, or an SEV-SNP provider by its pinned attestation', async () => {
     const result = await refresh(CENTRAL, { [RELAY_A]: new FakeRelay(catalog(1, 7, NOW - 600)) });
-    const alpha = result.candidates.dpf[0].provider;
+    const alpha = result.candidates.onion[0].provider;
     const beta = result.candidates.oram[0].provider;
 
     const noTee: DirectoryLiveServerV1 = {
@@ -391,7 +390,7 @@ describe('directoryBindingMismatchV1', () => {
         credits: {
           enabled: true,
           required: false,
-          access: { dpf: { mode: 'best-effort', free_concurrency: 4 }, onion: { mode: 'paid' } },
+          access: { onion: { mode: 'best-effort', free_concurrency: 4 } },
         },
       },
     };
@@ -403,7 +402,7 @@ describe('directoryBindingMismatchV1', () => {
     expect(directoryBindingMismatchV1(alpha, { ...noTee, info: { role: 'secondary', credits: noTee.info.credits } }))
       .toMatch(/role/);
     expect(directoryBindingMismatchV1(alpha, { ...noTee, info: { role: 'primary', credits: { enabled: true, required: true } } }))
-      .toMatch(/dpf access is paid/);
+      .toMatch(/onion access is paid/);
 
     const sevSnp: DirectoryLiveServerV1 = {
       identity: { state: 'unconfigured' },

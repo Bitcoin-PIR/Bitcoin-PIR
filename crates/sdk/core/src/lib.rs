@@ -7,14 +7,14 @@
 //!
 //! # Architecture
 //!
-//! The SDK supports two PIR backends:
-//! - **DPF-PIR**: Two-server, stateless, uses Distributed Point Functions
+//! The SDK supports two PIR/TEE backends:
 //! - **OnionPIR**: Single-server, FHE-based, requires key registration
+//! - **Direct ORAM**: Single-server, TEE-backed oblivious lookup
 //!
-//! All backends share the same two-level (INDEX + CHUNK) cuckoo table structure
-//! and support chained delta synchronization (snapshot A -> delta A->B -> delta B->C -> ...).
+//! All backends share 32-byte SHA-256 script keys and support chained delta
+//! synchronization (snapshot A -> delta A->B -> delta B->C -> ...).
 //!
-//! The backend clients (`DpfClient`, `OnionClient`, `OramClient`) live in `pir-sdk-client`.
+//! The backend clients (`OnionClient`, `OramClient`) live in `pir-sdk-client`.
 
 #![forbid(unsafe_code)]
 

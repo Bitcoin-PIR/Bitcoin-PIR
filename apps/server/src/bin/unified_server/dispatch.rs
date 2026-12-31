@@ -6,7 +6,6 @@ use crate::unsafe_debug_log;
 use runtime::onionpir::*;
 use runtime::protocol::*;
 use std::sync::Arc;
-use std::time::Instant;
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -23,160 +22,15 @@ where
         request_was_encrypted: _,
         role_name,
         client_id,
-        peer,
+        peer: _,
         gas_balance: _,
         client_supports_chunks,
-        free_pool,
+        free_pool: _,
     } = frame;
     let variant = payload[0];
     let body = &payload[1..];
     // Route by variant byte
     match variant {
-        // ── DPF batch queries (both roles) ──────────────────
-        REQ_INDEX_BATCH => {
-            if let Ok(Request::IndexBatch(q)) = Request::decode(payload) {
-                let s = Arc::clone(&server);
-                // Not `spawn_heavy`: a DPF query can wait for another query's
-                // scan, which a job on the free pool must not do. The scan
-                // alone runs on that pool (`ScanBatcher::scan`).
-                let resp = tokio::task::spawn_blocking(move || {
-                    let db = match s.state.get_db(q.db_id) {
-                        Some(db) => db,
-                        None => return Response::Error(format!("unknown db_id {}", q.db_id)),
-                    };
-                    let t = Instant::now();
-                    let n = q.keys.len();
-                    let (batch, dpf_sum, fetch_sum) =
-                        s.process_index_batch(&q, db, free_pool.as_deref());
-                    let wall = t.elapsed();
-                    unsafe_debug_log!(
-                        "[index] db={} {} groups {:.2?} | dpf {:.2?} fetch+xor {:.2?}",
-                        q.db_id,
-                        n,
-                        wall,
-                        dpf_sum,
-                        fetch_sum
-                    );
-                    Response::IndexBatch(batch)
-                })
-                .await
-                .unwrap();
-                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-            }
-        }
-        REQ_CHUNK_BATCH => {
-            if let Ok(Request::ChunkBatch(q)) = Request::decode(payload) {
-                let s = Arc::clone(&server);
-                let resp = tokio::task::spawn_blocking(move || {
-                    let db = match s.state.get_db(q.db_id) {
-                        Some(db) => db,
-                        None => return Response::Error(format!("unknown db_id {}", q.db_id)),
-                    };
-                    let t = Instant::now();
-                    let n = q.keys.len();
-                    let round = q.round_id;
-                    let (batch, dpf_sum, fetch_sum) =
-                        s.process_chunk_batch(&q, db, free_pool.as_deref());
-                    let wall = t.elapsed();
-                    unsafe_debug_log!(
-                        "[chunk] db={} r{} {} groups {:.2?} | dpf {:.2?} fetch+xor {:.2?}",
-                        q.db_id,
-                        round,
-                        n,
-                        wall,
-                        dpf_sum,
-                        fetch_sum
-                    );
-                    Response::ChunkBatch(batch)
-                })
-                .await
-                .unwrap();
-                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-            }
-        }
-
-        // (0x31 REQ_MERKLE_SIBLING_BATCH / 0x32 REQ_MERKLE_TREE_TOP
-        //  retired — legacy global N-ary tree Merkle. The per-bucket
-        //  bin Merkle arms below are the active scheme.)
-
-        // ── Per-bucket bin Merkle sibling batch queries ──────
-        REQ_BUCKET_MERKLE_SIB_BATCH => {
-            if let Ok(Request::BucketMerkleSibBatch(q)) = Request::decode(payload) {
-                let s = Arc::clone(&server);
-                let resp = tokio::task::spawn_blocking(move || {
-                    let db = match s.state.get_db(q.db_id) {
-                        Some(db) if db.has_bucket_merkle() => db,
-                        _ => {
-                            return Response::Error(format!("db {} has no bucket merkle", q.db_id))
-                        }
-                    };
-                    let t = Instant::now();
-                    let n = q.keys.len();
-                    // round_id encodes: table_type * 100 + level
-                    let table_type = q.round_id / 100;
-                    let level = (q.round_id % 100) as usize;
-                    let sib_tables = if table_type == 0 {
-                        &db.bucket_merkle_index_siblings
-                    } else {
-                        &db.bucket_merkle_chunk_siblings
-                    };
-                    if level >= sib_tables.len() {
-                        return Response::Error(format!("bucket merkle: invalid level {}", level));
-                    }
-                    let sib = &sib_tables[level];
-                    let (batch, dpf_sum, fetch_sum) =
-                        s.process_generic_batch(&q, sib, free_pool.as_deref());
-                    let wall = t.elapsed();
-                    unsafe_debug_log!(
-                        "[bkt-merkle-sib] db={} T{} L{} {} groups {:.2?} | dpf {:.2?} fetch {:.2?}",
-                        q.db_id,
-                        table_type,
-                        level,
-                        n,
-                        wall,
-                        dpf_sum,
-                        fetch_sum
-                    );
-                    Response::BucketMerkleSibBatch(batch)
-                })
-                .await
-                .unwrap();
-                let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
-            }
-        }
-
-        // ── Per-bucket Merkle tree-tops fetch ────────────────
-        REQ_BUCKET_MERKLE_TREE_TOPS => {
-            // Optional db_id byte: payload[1] if present, else 0.
-            let db_id = if payload.len() > 1 { payload[1] } else { 0 };
-            let db = server.state.get_db(db_id);
-            let tops = db.and_then(|d| d.bucket_merkle_tree_tops.as_ref());
-            if let Some(tops) = tops {
-                let payload_len = 1 + tops.len();
-                let mut msg = Vec::with_capacity(4 + payload_len);
-                msg.extend_from_slice(&(payload_len as u32).to_le_bytes());
-                msg.push(RESP_BUCKET_MERKLE_TREE_TOPS);
-                msg.extend_from_slice(tops);
-                // Tree-top blobs for the live main database are
-                // larger than a browser-safe WebSocket frame.
-                // All current SDK transports reassemble the
-                // shared CHUNK_MAGIC envelope, so use it here
-                // unconditionally rather than allowing a large
-                // single-frame write to stall until the
-                // pre-authorization deadline.
-                if let Err(error) =
-                    send_resp_chunked(sink, channel_session.as_mut(), msg, true).await
-                {
-                    unsafe_debug_log!("[{}] bucket Merkle tree-tops send error: {}", peer, error);
-                    return;
-                }
-                unsafe_debug_log!("[bkt-merkle-tops] db={} sent {} bytes", db_id, tops.len());
-            } else {
-                let err = Response::Error(format!("db {} has no bucket merkle tree-tops", db_id));
-                let _ = send_resp(sink, channel_session.as_mut(), err.encode()).await;
-            }
-        }
-
         // ── OnionPIR (primary only, if available) ────────────
         REQ_REGISTER_KEYS if server.has_any_onionpir() => match RegisterKeysMsg::decode(body) {
             Ok(keys_msg) => {

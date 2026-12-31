@@ -27,7 +27,7 @@ fn raw_database() -> (tempfile::TempDir, PathBuf) {
     write(INDEX_BINS_FILENAME, bytes(2, 2 * 3 * entry_size));
     write(
         INDEX_META_FILENAME,
-        index_meta(ANCHOR_MAGIC_V3_SNAPSHOT_XOR, &[0x5a; CHAIN_ANCHOR_BYTES]),
+        index_meta(ANCHOR_MAGIC_V4_SNAPSHOT_XOR, &[0x5a; CHAIN_ANCHOR_BYTES]),
     );
     (root, db)
 }
@@ -102,7 +102,7 @@ fn a_db_v3_database_derives_no_sibling_tables() {
     let index_all = std::fs::read(derived.join(INDEX_ALL_FILENAME)).unwrap();
     assert_eq!(
         u64_at(&index_all, 0),
-        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_V3_SNAPSHOT_XOR
+        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_V4_SNAPSHOT_XOR
     );
 }
 
@@ -146,13 +146,15 @@ fn bad_inputs_and_a_used_directory_are_refused() {
 /// chain anchor and the DB V2 snapshot and delta headers (markers 1 and 2
 /// where DB V3 has 3 and 4).
 #[test]
-fn a_database_that_is_not_db_v3_is_refused() {
+fn a_database_that_is_not_db_v4_is_refused() {
     let (root, db) = raw_database();
-    let headers: [(u64, usize); 4] = [
+    let headers: [(u64, usize); 6] = [
         (0, 0),
         (0x0000_0001_0000_0000, CHAIN_ANCHOR_BYTES),
         (0x0000_0002_0000_0000, DELTA_ANCHOR_BYTES),
-        (0x0000_0005_0000_0000, CHAIN_ANCHOR_BYTES),
+        (0x0000_0003_0000_0000, CHAIN_ANCHOR_BYTES),
+        (0x0000_0004_0000_0000, DELTA_ANCHOR_BYTES),
+        (0x0000_0007_0000_0000, CHAIN_ANCHOR_BYTES),
     ];
     for (case, (magic_xor, anchor_len)) in headers.into_iter().enumerate() {
         std::fs::write(
@@ -163,7 +165,7 @@ fn a_database_that_is_not_db_v3_is_refused() {
         let derived = root.path().join(format!("derived-{case}"));
         let error = prepare(&db, &derived, false).unwrap_err();
         assert!(
-            error.contains("is not a DB V3 Onion INDEX header"),
+            error.contains("is not a DB V4 Onion INDEX header"),
             "{error}"
         );
         assert!(!derived.join(DERIVED_FILENAME).exists());
@@ -220,7 +222,7 @@ fn multi_tile_multi_batch_shared_store_matches_single_call_reference() {
 fn anchored_index_meta_roundtrips_and_rejects_a_truncated_anchor() {
     let (root, db) = raw_database();
     let anchor = [0x5au8; CHAIN_ANCHOR_BYTES];
-    let mut meta = index_meta(ANCHOR_MAGIC_V3_SNAPSHOT_XOR, &anchor);
+    let mut meta = index_meta(ANCHOR_MAGIC_V4_SNAPSHOT_XOR, &anchor);
 
     let derived = root.path().join("derived-anchored");
     let report = prepare(&db, &derived, true).unwrap();
@@ -228,7 +230,7 @@ fn anchored_index_meta_roundtrips_and_rejects_a_truncated_anchor() {
     assert_eq!(index_all.len() as u64, report.index_all_bytes);
     assert_eq!(
         u64_at(&index_all, 0),
-        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_V3_SNAPSHOT_XOR
+        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_V4_SNAPSHOT_XOR
     );
     assert_eq!(&index_all[index_all.len() - CHAIN_ANCHOR_BYTES..], &anchor);
 
@@ -236,7 +238,7 @@ fn anchored_index_meta_roundtrips_and_rejects_a_truncated_anchor() {
     let delta_anchor = [0xa5u8; DELTA_ANCHOR_BYTES];
     std::fs::write(
         db.join(INDEX_META_FILENAME),
-        index_meta(ANCHOR_MAGIC_V3_DELTA_XOR, &delta_anchor),
+        index_meta(ANCHOR_MAGIC_V4_DELTA_XOR, &delta_anchor),
     )
     .unwrap();
     let derived = root.path().join("derived-delta");
@@ -244,7 +246,7 @@ fn anchored_index_meta_roundtrips_and_rejects_a_truncated_anchor() {
     let index_all = std::fs::read(derived.join(INDEX_ALL_FILENAME)).unwrap();
     assert_eq!(
         u64_at(&index_all, 0),
-        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_V3_DELTA_XOR
+        INDEX_ALL_MAGIC ^ ANCHOR_MAGIC_V4_DELTA_XOR
     );
     assert_eq!(
         &index_all[index_all.len() - DELTA_ANCHOR_BYTES..],

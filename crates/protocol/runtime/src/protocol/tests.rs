@@ -43,9 +43,6 @@ mod attest_wire_tests {
             index_k: 75,
             chunk_k: 80,
             tag_seed: 0xAABB_CCDD_EEFF_0011,
-            dpf_n_index: 20,
-            dpf_n_chunk: 21,
-            has_bucket_merkle: true,
             index_master_seed: 0x1111_2222_3333_4444,
             chunk_master_seed: 0x5555_6666_7777_8888,
             anchor,
@@ -98,31 +95,30 @@ mod attest_wire_tests {
         assert_eq!(decoded.databases[2].anchor, None);
     }
 
-    /// The catalog ends in the schema block: its marker, then the DB V3
-    /// tuple `[3][32][8]` per database. A catalog with another tuple, or
+    /// The catalog ends in the schema block: its marker, then the DB V4
+    /// tuple `[4][32][8]` per database. A catalog with another tuple, or
     /// without the block, lists databases this code does not read.
     #[test]
-    fn db_catalog_schema_block_is_db_v3_only() {
+    fn db_catalog_schema_block_is_db_v4_only() {
         let cat = DatabaseCatalog {
             databases: vec![sample_entry(0, None), sample_entry(1, None)],
         };
         let mut buf = Vec::new();
         encode_db_catalog(&mut buf, &cat);
-        assert!(buf.ends_with(&[0x02, 3, 32, 8, 3, 32, 8]));
+        assert!(buf.ends_with(&[0x02, 4, 32, 8, 4, 32, 8]));
         decode_db_catalog(&buf).unwrap();
 
-        // The tuple of a database with 20-byte script keys.
         let len = buf.len();
-        let mut v2_first = buf.clone();
-        v2_first[len - 6..len - 3].copy_from_slice(&[2, 20, 8]);
-        let err = decode_db_catalog(&v2_first).unwrap_err();
+        let mut v3_first = buf.clone();
+        v3_first[len - 6..len - 3].copy_from_slice(&[3, 32, 8]);
+        let err = decode_db_catalog(&v3_first).unwrap_err();
         assert!(
             err.to_string().contains("database 0 has schema tuple"),
             "{err}"
         );
-        let mut v2_second = buf.clone();
-        v2_second[len - 3..].copy_from_slice(&[2, 20, 8]);
-        let err = decode_db_catalog(&v2_second).unwrap_err();
+        let mut v3_second = buf.clone();
+        v3_second[len - 3..].copy_from_slice(&[3, 32, 8]);
+        let err = decode_db_catalog(&v3_second).unwrap_err();
         assert!(
             err.to_string().contains("database 1 has schema tuple"),
             "{err}"
@@ -132,8 +128,6 @@ mod attest_wire_tests {
         assert!(decode_db_catalog(&invalid).is_err());
         assert!(decode_db_catalog(&buf[..len - 1]).is_err());
 
-        // No schema block at all: what a server of databases with 20-byte
-        // script keys sends.
         let err = decode_db_catalog(&buf[..len - 7]).unwrap_err();
         assert!(err.to_string().contains("no schema block"), "{err}");
     }
@@ -176,7 +170,7 @@ mod attest_wire_tests {
         // Cut everything from CATALOG_EXT_V1 on. One entry is
         // 1 num + (1+1+1+name + 28 + 1).
         let name_len = 3; // "db0"
-        let entries_len = 1 + (1 + 1 + 1 + name_len + 4 + 4 + 4 + 4 + 1 + 1 + 8 + 1 + 1 + 1);
+        let entries_len = 1 + (1 + 1 + 1 + name_len + 4 + 4 + 4 + 4 + 1 + 1 + 8);
         assert_eq!(buf[entries_len], 0x01);
         let err = decode_db_catalog(&buf[..entries_len]).unwrap_err();
         assert!(err.to_string().contains("no seed block"), "{err}");
@@ -189,7 +183,7 @@ mod attest_wire_tests {
     /// unknown variants.
     #[test]
     fn removed_requests_and_responses_are_unknown_variants() {
-        for variant in [0x02u8, 0x0a, 0x53, 0x55, 0x60] {
+        for variant in [0x02u8, 0x0a, 0x11, 0x21, 0x33, 0x34, 0x53, 0x55, 0x60] {
             for body in [&[][..], &[0], &[0; 23], &[0; 64]] {
                 let mut frame = vec![variant];
                 frame.extend_from_slice(body);
@@ -200,7 +194,7 @@ mod attest_wire_tests {
                 );
             }
         }
-        for variant in [0x02u8, 0x0a, 0x60] {
+        for variant in [0x02u8, 0x0a, 0x11, 0x21, 0x33, 0x34, 0x60] {
             let err = Response::decode(&[variant, 0, 0, 0]).unwrap_err();
             assert_eq!(
                 err.to_string(),
@@ -602,128 +596,6 @@ mod attest_wire_tests {
         payload.extend_from_slice(&[0u8; 50]);
         let err = Response::decode(&payload).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    }
-
-    // ─── Batch-query DoS guards (S1–S3) ─────────────────────────────────
-
-    fn valid_key_bytes(n: u8) -> Vec<u8> {
-        libdpf::Dpf::with_default_key().gen(1, n).0.to_bytes()
-    }
-
-    /// S2: an uncapped keys_per_group used to flow straight into the
-    /// eval layer's fixed 8-slot bit array (OOB write).
-    #[test]
-    fn decode_batch_query_rejects_oversized_keys_per_group() {
-        // [variant][2B round_id][1B num_groups = 1][1B keys_per_group = 200]
-        let payload = vec![REQ_CHUNK_BATCH, 0, 0, 1, 200];
-        let err = Request::decode(&payload).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("keys_per_group"), "got: {}", err);
-    }
-
-    /// S3: an INDEX batch group with fewer than INDEX_CUCKOO_NUM_HASHES
-    /// keys used to panic at key_refs[1] in the handler.
-    #[test]
-    fn decode_index_batch_rejects_fewer_than_two_keys_per_group() {
-        let key = valid_key_bytes(8);
-        let mut payload = vec![REQ_INDEX_BATCH, 0, 0, 1, 1];
-        payload.extend_from_slice(&(key.len() as u16).to_le_bytes());
-        payload.extend_from_slice(&key);
-        let err = Request::decode(&payload).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("below required"), "got: {}", err);
-    }
-
-    /// S1: a garbage key blob (declared domain n = 0) used to reach
-    /// `DpfKey::from_bytes(..).expect(..)` in the handler.
-    #[test]
-    fn decode_batch_query_rejects_garbage_key_blob() {
-        let mut payload = vec![REQ_CHUNK_BATCH, 0, 0, 1, 2];
-        for _ in 0..2 {
-            payload.extend_from_slice(&20u16.to_le_bytes());
-            payload.extend_from_slice(&[0u8; 20]);
-        }
-        let err = Request::decode(&payload).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("bad DPF key"), "got: {}", err);
-    }
-
-    /// A key whose declared domain implies more bytes than supplied
-    /// must be rejected (mirrors from_bytes' length check).
-    #[test]
-    fn decode_batch_query_rejects_truncated_key_for_domain() {
-        // n = 20 needs 1+16+1+18×13+16 = 268 bytes; send only 30.
-        let mut blob = vec![20u8];
-        blob.extend_from_slice(&[0u8; 29]);
-        let mut payload = vec![REQ_CHUNK_BATCH, 0, 0, 1, 1];
-        payload.extend_from_slice(&(blob.len() as u16).to_le_bytes());
-        payload.extend_from_slice(&blob);
-        let err = Request::decode(&payload).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    }
-
-    /// What the real DPF client sends (2 keys per group, n = 20)
-    /// must keep decoding unchanged.
-    #[test]
-    fn decode_batch_query_accepts_legitimate_index_batch() {
-        let g: Vec<Vec<u8>> = vec![valid_key_bytes(20), valid_key_bytes(20)];
-        let q = BatchQuery {
-            level: 0,
-            round_id: 0,
-            db_id: 0,
-            keys: vec![g.clone(); 3],
-        };
-        let encoded = Request::IndexBatch(q).encode();
-        match Request::decode(&encoded[4..]).unwrap() {
-            Request::IndexBatch(d) => {
-                assert_eq!(d.keys.len(), 3);
-                assert_eq!(d.keys[0], g);
-            }
-            other => panic!("wrong variant: {:?}", other),
-        }
-    }
-
-    /// Merkle sibling batches legitimately carry 1 key per group — the
-    /// INDEX-only minimum must not reject them.
-    #[test]
-    fn decode_sibling_batch_accepts_single_key_groups() {
-        let q = BatchQuery {
-            level: 0,
-            round_id: 100,
-            db_id: 0,
-            keys: vec![vec![valid_key_bytes(14)]; 2],
-        };
-        let encoded = Request::BucketMerkleSibBatch(q).encode();
-        assert!(matches!(
-            Request::decode(&encoded[4..]).unwrap(),
-            Request::BucketMerkleSibBatch(_)
-        ));
-    }
-
-    /// An empty batch (0 groups) has nothing to process — stays accepted.
-    #[test]
-    fn decode_index_batch_accepts_empty_batch() {
-        let payload = vec![REQ_INDEX_BATCH, 0, 0, 0, 0];
-        assert!(matches!(
-            Request::decode(&payload).unwrap(),
-            Request::IndexBatch(_)
-        ));
-    }
-
-    #[test]
-    fn validate_dpf_key_bytes_bounds() {
-        assert!(validate_dpf_key_bytes(&valid_key_bytes(MIN_DPF_DOMAIN_N)).is_ok());
-        assert!(validate_dpf_key_bytes(&valid_key_bytes(MAX_DPF_DOMAIN_N)).is_ok());
-        // Too short for any key.
-        assert!(validate_dpf_key_bytes(&[0u8; 17]).is_err());
-        // Domain below the libdpf structural minimum (n − 7 underflow).
-        let mut k = valid_key_bytes(8);
-        k[0] = MIN_DPF_DOMAIN_N - 1;
-        assert!(validate_dpf_key_bytes(&k).is_err());
-        // Domain above the cap.
-        let mut k = valid_key_bytes(MAX_DPF_DOMAIN_N);
-        k[0] = MAX_DPF_DOMAIN_N + 1;
-        assert!(validate_dpf_key_bytes(&k).is_err());
     }
 
     #[test]

@@ -15,12 +15,10 @@ vi.mock('../sdk-bridge.js', () => ({
 import type { WasmAttestVerification } from '../sdk-bridge.js';
 import {
   HYBRID_CHANNEL_REQUIRED,
-  attestPair,
   attestPreferringHybrid,
   deploymentBoundV1,
   openStandaloneSecureChannel,
   summariseAttestation,
-  type AttestingPairClient,
 } from '../verification.js';
 
 const KEM_EK_LEN = 1184;
@@ -73,36 +71,6 @@ describe('summariseAttestation', () => {
   });
 });
 
-/** A two-server client whose servers answer the hybrid attestation with
- * `hybrid[idx]` (a handle, `undefined` for "no hybrid channel", or an error
- * to throw) and the classical one with `classical[idx]`. */
-function pairClient(
-  hybrid: [WasmAttestVerification | undefined | Error, WasmAttestVerification | undefined | Error],
-  classical: [WasmAttestVerification, WasmAttestVerification] = [attestation(0x11), attestation(0x22)],
-) {
-  return {
-    attestV3: vi.fn(async (idx: number) => {
-      const answer = hybrid[idx];
-      if (answer instanceof Error) throw answer;
-      return answer;
-    }),
-    attest: vi.fn(async (idx: number) => classical[idx]),
-    upgradeToSecureChannel: vi.fn(async () => {}),
-    upgradeToSecureChannelV2: vi.fn(async () => {}),
-    announce: vi.fn(),
-  } satisfies AttestingPairClient;
-}
-
-function pairOptions(log: (msg: string, level: 'info' | 'success' | 'error') => void, pins = {}) {
-  return {
-    pins: [undefined, undefined] as [undefined, undefined],
-    operatorPins: [undefined, undefined] as [undefined, undefined],
-    arkFingerprint: null,
-    log,
-    ...pins,
-  };
-}
-
 describe('deploymentBoundV1', () => {
   const pinnedSevSnp = { state: 'verified-vcek', pinStatus: 'match' } as const;
 
@@ -122,149 +90,6 @@ describe('deploymentBoundV1', () => {
     for (const state of ['unverified', 'error', 'not-checked'] as const) {
       expect(deploymentBoundV1({ state }, pinnedSevSnp)).toBe(false);
     }
-  });
-});
-
-describe('attestPair', () => {
-  it('opens the hybrid channel when both servers offer it', async () => {
-    const atts = [attestation(0x11, 0xa1), attestation(0x22, 0xa2)] as const;
-    const client = pairClient([atts[0], atts[1]]);
-    const { lines, log } = logger();
-
-    const checks = await attestPair(client, pairOptions(log));
-
-    expect(client.upgradeToSecureChannelV2).toHaveBeenCalledExactlyOnceWith(
-      atts[0].serverStaticPub,
-      atts[0].serverStaticKemEk,
-      atts[1].serverStaticPub,
-      atts[1].serverStaticKemEk,
-    );
-    expect(client.attest).not.toHaveBeenCalled();
-    expect(client.upgradeToSecureChannel).not.toHaveBeenCalled();
-    expect(checks.secureChannel).toBe(true);
-    expect(checks.keyExchange).toBe('x25519-mlkem768');
-    expect(checks.attestation.map((a) => a.keyExchange)).toEqual(['x25519-mlkem768', 'x25519-mlkem768']);
-    expect(lines).toContain('success: Upgraded to the hybrid encrypted channel (X25519 + ML-KEM-768)');
-    expect(atts[0].free).toHaveBeenCalledOnce();
-    expect(atts[1].free).toHaveBeenCalledOnce();
-  });
-
-  it('takes the classical channel on both servers when one has no hybrid channel', async () => {
-    const hybrid0 = attestation(0x11, 0xa1);
-    const classical = [attestation(0x11), attestation(0x22)] as [WasmAttestVerification, WasmAttestVerification];
-    const client = pairClient([hybrid0, undefined], classical);
-    // The classical attestation of server 0 replaces its hybrid one.
-    client.attest.mockImplementation(async (idx: number) => {
-      expect(hybrid0.free).toHaveBeenCalledOnce();
-      return classical[idx];
-    });
-    const { lines, log } = logger();
-
-    const checks = await attestPair(client, pairOptions(log));
-
-    expect(client.attest.mock.calls).toEqual([[0], [1]]);
-    expect(client.upgradeToSecureChannel).toHaveBeenCalledExactlyOnceWith(
-      classical[0].serverStaticPub,
-      classical[1].serverStaticPub,
-    );
-    expect(client.upgradeToSecureChannelV2).not.toHaveBeenCalled();
-    expect(checks.secureChannel).toBe(true);
-    expect(checks.keyExchange).toBe('x25519');
-    expect(checks.attestation.map((a) => a.keyExchange)).toEqual(['x25519', 'x25519']);
-    expect(lines).toContain('success: Upgraded to the encrypted channel (X25519)');
-  });
-
-  it('falls back when the hybrid attestation fails, and says why', async () => {
-    const client = pairClient([new Error('socket reset'), attestation(0x22, 0xa2)]);
-    const { lines, log } = logger();
-
-    const checks = await attestPair(client, pairOptions(log));
-
-    expect(lines).toContain('error: attestV3(server0) failed: socket reset');
-    expect(client.upgradeToSecureChannel).toHaveBeenCalledOnce();
-    expect(checks.keyExchange).toBe('x25519');
-  });
-
-  it('refuses a pair whose pin requires the hybrid channel when a server offers none', async () => {
-    // Server 1 has no hybrid channel, so the pair cannot be hybrid.
-    const client = pairClient([attestation(0x11, 0xa1), undefined]);
-    const { lines, log } = logger();
-
-    const checks = await attestPair(
-      client,
-      pairOptions(log, {
-        pins: [{ requireHybridChannel: true }, {}],
-        operatorPins: [new Uint8Array(32), new Uint8Array(32)],
-      }),
-    );
-
-    expect(checks.refusal).toBe(HYBRID_CHANNEL_REQUIRED);
-    expect(lines).toContain(`error: Connection refused: ${HYBRID_CHANNEL_REQUIRED}`);
-    // The classical attestations are still reported, with the reason.
-    expect(checks.attestation[0]).toMatchObject({ state: 'mismatch', pinStatus: 'channel-mismatch' });
-    expect(checks.attestation[1]).toMatchObject({ state: 'verified', pinStatus: 'match' });
-    // No classical channel in its place, and nothing further is asked.
-    expect(client.upgradeToSecureChannel).not.toHaveBeenCalled();
-    expect(client.upgradeToSecureChannelV2).not.toHaveBeenCalled();
-    expect(client.announce).not.toHaveBeenCalled();
-    expect(checks.secureChannel).toBe(false);
-    expect(checks.keyExchange).toBeUndefined();
-  });
-
-  it('accepts a hybrid pair whose pins require the hybrid channel', async () => {
-    const client = pairClient([attestation(0x11, 0xa1), attestation(0x22, 0xa2)]);
-
-    const checks = await attestPair(
-      client,
-      pairOptions(logger().log, { pins: [{ requireHybridChannel: true }, { requireHybridChannel: true }] }),
-    );
-
-    expect(checks.refusal).toBeUndefined();
-    expect(checks.keyExchange).toBe('x25519-mlkem768');
-    expect(checks.attestation.map((a) => a.pinStatus)).toEqual(['match', 'match']);
-  });
-
-  it('refuses when the pin requires the hybrid channel and its handshake fails', async () => {
-    const client = pairClient([attestation(0x11, 0xa1), attestation(0x22, 0xa2)]);
-    client.upgradeToSecureChannelV2.mockRejectedValueOnce(new Error('handshake v2 rejected'));
-
-    const checks = await attestPair(
-      client,
-      pairOptions(logger().log, { pins: [undefined, { requireHybridChannel: true }] }),
-    );
-
-    expect(checks.refusal).toBe(HYBRID_CHANNEL_REQUIRED);
-    expect(client.upgradeToSecureChannel).not.toHaveBeenCalled();
-  });
-
-  it('refuses rather than stay in cleartext when the pin requires the hybrid channel', async () => {
-    // Neither attestation of server 0 comes back.
-    const client = pairClient([new Error('v3 down'), attestation(0x22, 0xa2)]);
-    client.attest.mockImplementation(async (idx: number) => {
-      if (idx === 0) throw new Error('v1 down');
-      return attestation(0x22);
-    });
-
-    const checks = await attestPair(
-      client,
-      pairOptions(logger().log, { pins: [{ requireHybridChannel: true }, undefined] }),
-    );
-
-    expect(checks.refusal).toBe(HYBRID_CHANNEL_REQUIRED);
-    expect(checks.attestation[0].state).toBe('mismatch');
-  });
-
-  it('reports a failed hybrid upgrade', async () => {
-    const client = pairClient([attestation(0x11, 0xa1), attestation(0x22, 0xa2)]);
-    client.upgradeToSecureChannelV2.mockRejectedValueOnce(new Error('handshake v2 rejected'));
-    const { lines, log } = logger();
-
-    const checks = await attestPair(client, pairOptions(log));
-
-    expect(checks.secureChannel).toBe(false);
-    expect(checks.keyExchange).toBeUndefined();
-    expect(lines).toContain('error: upgradeToSecureChannelV2 failed: handshake v2 rejected');
-    expect(client.upgradeToSecureChannel).not.toHaveBeenCalled();
   });
 });
 

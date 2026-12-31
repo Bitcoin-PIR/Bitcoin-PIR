@@ -3,9 +3,9 @@
 use crate::protocol::{encode_request, request_catalog, RESP_ERROR};
 use crate::transport::PirTransport;
 use pir_db_attest::{
-    build_kind_label, display_hash_hex, hex32, BuildKind, BuildParamsV3,
+    build_kind_label, display_hash_hex, hex32, BuildKind, BuildParamsV4,
     ChainAnchor as AttestedChainAnchor, OnionQueryLayoutV2, ProofBundle, ProofDirectory,
-    EVIDENCE_VERSION_V3,
+    EVIDENCE_VERSION_V4,
 };
 use pir_sdk::{DatabaseCatalog, DatabaseInfo, DatabaseKind, PirError, PirResult};
 use sha2::{Digest, Sha256};
@@ -67,7 +67,6 @@ pub struct VerifiedDatabaseRoots {
     pub height: u32,
     pub block_hash: [u8; 32],
     pub muhash: [u8; 32],
-    pub bucket_super_root: [u8; 32],
     pub onion_super_root: [u8; 32],
     pub onion_entry_size: u32,
     pub onion_layout_v2: Option<OnionQueryLayoutV2>,
@@ -94,10 +93,6 @@ impl VerifiedDatabaseRoots {
         display_hash_hex(&self.muhash)
     }
 
-    pub fn bucket_super_root_hex(&self) -> String {
-        hex32(&self.bucket_super_root)
-    }
-
     pub fn onion_super_root_hex(&self) -> String {
         hex32(&self.onion_super_root)
     }
@@ -120,7 +115,7 @@ pub async fn fetch_database_catalog(
 
 /// Verify a proof bundle against the catalog entry it is for and `policy`.
 ///
-/// The bundle must carry BuildEvidence version 3; evidence of another
+/// The bundle must carry BuildEvidence version 4; evidence of another
 /// version is rejected.
 pub fn verify_database_proof_v2(
     db_info: &DatabaseInfo,
@@ -191,27 +186,9 @@ fn verify_against_catalog_and_policy(
         db_info.base_height(),
         evidence.from_anchor.height,
     )?;
-    expect_u32(
-        "index_bins_per_table",
-        db_info.index_bins,
-        evidence.index_bins_per_table,
-    )?;
-    expect_u32(
-        "chunk_bins_per_table",
-        db_info.chunk_bins,
-        evidence.chunk_bins_per_table,
-    )?;
-    verify_catalog_anchor(db_info, verified)?;
-    verify_catalog_query_parameters(db_info)?;
-    if let Some(expected) = policy.expected_network_magic {
-        expect_arr("network_magic", &expected, &evidence.network_magic)?;
-    }
-    if let Some(expected) = policy.expected_params_hash {
-        expect_arr("params_hash", &expected, &evidence.params_hash)?;
-    }
-    if evidence.version != EVIDENCE_VERSION_V3 {
+    if evidence.version != EVIDENCE_VERSION_V4 {
         return Err(PirError::VerificationFailed(format!(
-            "unsupported build evidence version {}: only version {EVIDENCE_VERSION_V3} is accepted",
+            "unsupported build evidence version {}: only version {EVIDENCE_VERSION_V4} is accepted",
             evidence.version
         )));
     }
@@ -221,16 +198,30 @@ fn verify_against_catalog_and_policy(
     layout
         .validate()
         .map_err(|e| PirError::VerificationFailed(format!("invalid Onion layout: {e}")))?;
-    let params = BuildParamsV3::current(
-        evidence.index_bins_per_table,
-        evidence.chunk_bins_per_table,
-        layout,
-    );
+    expect_u32(
+        "index_bins_per_table",
+        db_info.index_bins,
+        layout.index_bins_per_table,
+    )?;
+    expect_u32(
+        "chunk_bins_per_table",
+        db_info.chunk_bins,
+        layout.chunk_bins_per_table,
+    )?;
+    verify_catalog_anchor(db_info, verified)?;
+    verify_catalog_query_parameters(db_info)?;
+    if let Some(expected) = policy.expected_network_magic {
+        expect_arr("network_magic", &expected, &evidence.network_magic)?;
+    }
+    if let Some(expected) = policy.expected_params_hash {
+        expect_arr("params_hash", &expected, &evidence.params_hash)?;
+    }
+    let params = BuildParamsV4::current(layout);
     params
         .validate()
-        .map_err(|e| PirError::VerificationFailed(format!("invalid V3 build params: {e}")))?;
+        .map_err(|e| PirError::VerificationFailed(format!("invalid V4 build params: {e}")))?;
     expect_arr(
-        "params_hash_v3",
+        "params_hash_v4",
         &params.params_hash(),
         &evidence.params_hash,
     )?;
@@ -273,7 +264,6 @@ fn verify_against_catalog_and_policy(
         height: evidence.anchor.height,
         block_hash: evidence.anchor.block_hash,
         muhash: evidence.utxo_muhash,
-        bucket_super_root: evidence.bucket_super_root,
         onion_super_root: evidence.onion_super_root,
         onion_entry_size: evidence.onion_entry_size,
         onion_layout_v2: Some(layout),
@@ -408,7 +398,7 @@ fn verify_catalog_anchor(db_info: &DatabaseInfo, verified: &ProofDirectory) -> P
 /// chain anchor already authenticated by the database proof.
 fn verify_catalog_query_parameters(db_info: &DatabaseInfo) -> PirResult<()> {
     use pir_core::cuckoo::HeaderAnchor;
-    use pir_core::params::{compute_dpf_n, K, K_CHUNK};
+    use pir_core::params::{K, K_CHUNK};
     use pir_core::seeds::{DeltaSeeds, SnapshotSeeds};
 
     crate::protocol::validate_db_geometry(db_info).map_err(|err| {
@@ -416,16 +406,6 @@ fn verify_catalog_query_parameters(db_info: &DatabaseInfo) -> PirResult<()> {
     })?;
     expect_usize("index_k", K, db_info.index_k as usize)?;
     expect_usize("chunk_k", K_CHUNK, db_info.chunk_k as usize)?;
-    expect_usize(
-        "dpf_n_index",
-        compute_dpf_n(db_info.index_bins as usize) as usize,
-        db_info.dpf_n_index as usize,
-    )?;
-    expect_usize(
-        "dpf_n_chunk",
-        compute_dpf_n(db_info.chunk_bins as usize) as usize,
-        db_info.dpf_n_chunk as usize,
-    )?;
 
     let (expected_tag_seed, expected_index_seed, expected_chunk_seed) = match db_info.chain_anchor()
     {

@@ -172,31 +172,30 @@ fn nested_directories_are_walked() {
 }
 
 #[test]
-fn cuckoo_table_files_skip_hash_verification() {
+fn every_listed_file_including_cuckoo_is_hash_verified() {
     let dir = tempfile::tempdir().unwrap();
     write_files(
         dir.path(),
         &[
-            ("batch_pir_cuckoo.bin", b"actual data"),
+            ("onion_chunk_cuckoo.bin", b"actual data"),
             ("index.bin", b"small index"),
         ],
     );
-    // Write manifest with a WRONG hash for the cuckoo table.
     let index_line = format!(
         "\"index.bin\" = \"{}\"",
         hex_encode(&sha256(b"small index"))
     );
     let lines = [
-            "[manifest]",
-            "version = 1",
-            "",
-            "[files]",
-            "\"batch_pir_cuckoo.bin\" = \"0000000000000000000000000000000000000000000000000000000000000000\"",
-            &index_line,
-        ];
+        "[manifest]",
+        "version = 1",
+        "",
+        "[files]",
+        "\"onion_chunk_cuckoo.bin\" = \"0000000000000000000000000000000000000000000000000000000000000000\"",
+        &index_line,
+    ];
     fs::write(dir.path().join(MANIFEST_FILENAME), lines.join("\n")).unwrap();
-    // Should succeed — cuckoo table hash is skipped (wrong hash ignored).
-    DbManifest::load_and_verify(dir.path()).unwrap().unwrap();
+    let err = DbManifest::load_and_verify(dir.path()).unwrap_err();
+    assert!(matches!(err, ManifestError::HashMismatch { .. }), "{err:?}");
 }
 
 #[test]

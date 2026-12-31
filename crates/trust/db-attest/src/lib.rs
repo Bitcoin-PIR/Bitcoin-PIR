@@ -5,12 +5,12 @@
 //!
 //! # Evidence version
 //!
-//! Build evidence has one version, [`EVIDENCE_VERSION_V3`]: the evidence of
-//! a DB V3 database (32-byte script keys, Onion bins that end in their
-//! Merkle path). [`BuildEvidence::decode`] and [`BuildEvidence::encode`]
+//! Build evidence has one version, [`EVIDENCE_VERSION_V4`]: the evidence of
+//! a DB V4 database (OnionPIR-only, 32-byte script keys, Onion bins that end
+//! in their Merkle path). [`BuildEvidence::decode`] and [`BuildEvidence::encode`]
 //! read and write it, and [`ProofBundle::verify`], [`evidence_digest`],
 //! [`report_data_for_evidence_bytes`], [`BuildEvidence::report_data`] and
-//! [`BuildParamsV3`] verify it. Bytes that carry any other version are
+//! [`BuildParamsV4`] verify it. Bytes that carry any other version are
 //! refused by all of them, at the version field.
 
 #![forbid(unsafe_code)]
@@ -20,11 +20,11 @@ use std::path::Path;
 
 pub use rootbundle::{BuildKind, ChainAnchor, NamedRoot, RootBundlePayload};
 
-/// The version of build evidence: the evidence of a DB V3 database.
-pub const EVIDENCE_VERSION_V3: u16 = 3;
-pub mod v3;
-pub use v3::BuildParamsV3;
-pub use v3::{EVIDENCE_V3_DOMAIN, PARAMS_HASH_V3_DOMAIN, REPORT_DATA_V3_DOMAIN};
+/// The version of build evidence: the evidence of a DB V4 database.
+pub const EVIDENCE_VERSION_V4: u16 = 4;
+pub mod v4;
+pub use v4::BuildParamsV4;
+pub use v4::{EVIDENCE_V4_DOMAIN, PARAMS_HASH_V4_DOMAIN, REPORT_DATA_V4_DOMAIN};
 pub const MAX_STRING_LEN: usize = 4096;
 pub const MAX_MEASUREMENT_LEN: usize = 4096;
 pub const SEV_SNP_REPORT_DATA_OFFSET: usize = 0x50;
@@ -150,42 +150,6 @@ impl OnionQueryLayoutV2 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn encode_table_params(
-    out: &mut Vec<u8>,
-    k: u16,
-    pbc_num_hashes: u16,
-    bins: u32,
-    slots: u16,
-    cuckoo_hashes: u16,
-    slot_size: u16,
-    has_tag_seed: bool,
-) {
-    put_u16(out, k);
-    put_u16(out, pbc_num_hashes);
-    put_u32(out, bins);
-    put_u16(out, slots);
-    put_u16(out, cuckoo_hashes);
-    put_u16(out, slot_size);
-    out.push(compute_dpf_n(bins));
-    let magic = if k == 75 {
-        0xBA7C_C000_C000_0004u64
-    } else {
-        0xBA7C_C000_C000_0002u64
-    };
-    put_u64(out, magic);
-    put_u16(out, if k == 75 { 40 } else { 32 });
-    out.push(u8::from(has_tag_seed));
-}
-
-fn compute_dpf_n(bins: u32) -> u8 {
-    if bins <= 2 {
-        1
-    } else {
-        (32 - (bins - 1).leading_zeros()) as u8
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildEvidence {
     pub version: u16,
@@ -204,10 +168,7 @@ pub struct BuildEvidence {
     pub dust_threshold_sats: u64,
     pub max_utxos_per_spk: u32,
     pub params_hash: [u8; 32],
-    pub index_bins_per_table: u32,
-    pub chunk_bins_per_table: u32,
     pub onion_entry_size: u32,
-    pub bucket_super_root: [u8; 32],
     pub onion_super_root: [u8; 32],
     pub root_bundle_payload_sha256: [u8; 32],
     pub signed_root_bundle_sha256: Option<[u8; 32]>,
@@ -222,18 +183,18 @@ pub struct BuildEvidence {
     pub onion_layout_v2: Option<OnionQueryLayoutV2>,
 }
 
-/// The error for evidence of a version other than [`EVIDENCE_VERSION_V3`].
+/// The error for evidence of a version other than [`EVIDENCE_VERSION_V4`].
 fn unsupported_version(version: u16) -> DbAttestError {
     DbAttestError::Message(format!(
-        "unsupported evidence version: {version} (only version {EVIDENCE_VERSION_V3}, the evidence of a DB V3 database, is supported)"
+        "unsupported evidence version: {version} (only version {EVIDENCE_VERSION_V4}, the evidence of a DB V4 database, is supported)"
     ))
 }
 
 impl BuildEvidence {
-    /// The bytes of version 3 evidence; evidence that carries any other
+    /// The bytes of version 4 evidence; evidence that carries any other
     /// version does not encode.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        if self.version != EVIDENCE_VERSION_V3 {
+        if self.version != EVIDENCE_VERSION_V4 {
             return Err(unsupported_version(self.version));
         }
         validate_metadata_string("builder_git_commit", &self.builder_git_commit)?;
@@ -263,10 +224,7 @@ impl BuildEvidence {
         put_u64(&mut out, self.dust_threshold_sats);
         put_u32(&mut out, self.max_utxos_per_spk);
         put_arr(&mut out, &self.params_hash);
-        put_u32(&mut out, self.index_bins_per_table);
-        put_u32(&mut out, self.chunk_bins_per_table);
         put_u32(&mut out, self.onion_entry_size);
-        put_arr(&mut out, &self.bucket_super_root);
         put_arr(&mut out, &self.onion_super_root);
         put_arr(&mut out, &self.root_bundle_payload_sha256);
         match self.signed_root_bundle_sha256 {
@@ -315,13 +273,13 @@ impl BuildEvidence {
         Ok(out)
     }
 
-    /// Read version 3 evidence; bytes that carry any other version are an
+    /// Read version 4 evidence; bytes that carry any other version are an
     /// error. Decoding checks the form of the evidence and nothing it
     /// states: [`ProofBundle::verify`] verifies it.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let cur = &mut &bytes[..];
         let version = take_u16(cur, "version")?;
-        if version != EVIDENCE_VERSION_V3 {
+        if version != EVIDENCE_VERSION_V4 {
             return Err(unsupported_version(version));
         }
         let builder_git_commit = take_string(cur, "builder_git_commit")?;
@@ -339,10 +297,7 @@ impl BuildEvidence {
         let dust_threshold_sats = take_u64(cur, "dust_threshold_sats")?;
         let max_utxos_per_spk = take_u32(cur, "max_utxos_per_spk")?;
         let params_hash = take_arr::<32>(cur, "params_hash")?;
-        let index_bins_per_table = take_u32(cur, "index_bins_per_table")?;
-        let chunk_bins_per_table = take_u32(cur, "chunk_bins_per_table")?;
         let onion_entry_size = take_u32(cur, "onion_entry_size")?;
-        let bucket_super_root = take_arr::<32>(cur, "bucket_super_root")?;
         let onion_super_root = take_arr::<32>(cur, "onion_super_root")?;
         let root_bundle_payload_sha256 = take_arr::<32>(cur, "root_bundle_payload_sha256")?;
         let signed_root_bundle_sha256 = match take_u8(cur, "has_signed_root_bundle")? {
@@ -413,10 +368,7 @@ impl BuildEvidence {
             dust_threshold_sats,
             max_utxos_per_spk,
             params_hash,
-            index_bins_per_table,
-            chunk_bins_per_table,
             onion_entry_size,
-            bucket_super_root,
             onion_super_root,
             root_bundle_payload_sha256,
             signed_root_bundle_sha256,
@@ -476,15 +428,9 @@ impl BuildEvidence {
             payload.max_utxos_per_spk,
         )?;
         expect_hash("params_hash", self.params_hash, payload.params_hash)?;
-        let bucket = payload
-            .root("merkle/bucket/super_root")
-            .ok_or(DbAttestError::Malformed(
-                "payload missing bucket super root",
-            ))?;
         let onion = payload
             .root("merkle/onion/super_root")
             .ok_or(DbAttestError::Malformed("payload missing onion super root"))?;
-        expect_hash("bucket_super_root", self.bucket_super_root, *bucket)?;
         expect_hash("onion_super_root", self.onion_super_root, *onion)?;
         Ok(payload)
     }
@@ -513,7 +459,7 @@ pub struct ProofBundle {
 }
 
 impl ProofBundle {
-    /// Verify the bundle of a DB V3 database: version 3 evidence, bound by
+    /// Verify the bundle of a DB V4 database: version 4 evidence, bound by
     /// the SEV-SNP report, and the files the evidence binds. Evidence of
     /// any other version is refused when it is decoded.
     pub fn verify(&self) -> Result<ProofDirectory> {
@@ -564,23 +510,23 @@ impl ProofDirectory {
     }
 }
 
-/// The digest of version 3 evidence. Evidence of another version has none.
+/// The digest of version 4 evidence. Evidence of another version has none.
 pub fn evidence_digest(version: u16, evidence_bytes: &[u8]) -> Result<[u8; 32]> {
-    if version != EVIDENCE_VERSION_V3 {
+    if version != EVIDENCE_VERSION_V4 {
         return Err(unsupported_version(version));
     }
     let mut h = Sha256::new();
-    h.update(EVIDENCE_V3_DOMAIN);
+    h.update(EVIDENCE_V4_DOMAIN);
     h.update(evidence_bytes);
     Ok(h.finalize().into())
 }
 
-/// The SEV-SNP REPORT_DATA of version 3 evidence. Evidence of another
+/// The SEV-SNP REPORT_DATA of version 4 evidence. Evidence of another
 /// version has none.
 pub fn report_data_for_evidence_bytes(version: u16, evidence_bytes: &[u8]) -> Result<[u8; 64]> {
     let evidence_hash = evidence_digest(version, evidence_bytes)?;
     let mut high = Sha256::new();
-    high.update(REPORT_DATA_V3_DOMAIN);
+    high.update(REPORT_DATA_V4_DOMAIN);
     high.update(evidence_hash);
     let high: [u8; 32] = high.finalize().into();
 

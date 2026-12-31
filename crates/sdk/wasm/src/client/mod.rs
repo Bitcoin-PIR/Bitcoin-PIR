@@ -1,15 +1,10 @@
 //! Async PIR clients exposed to JavaScript via `wasm-bindgen`.
 //!
-//! Wraps the native [`DpfClient`] and [`OramClient`] from
-//! `pir-sdk-client` so browser callers get the same query orchestration,
-//! Merkle verification, and padding invariants the native clients provide
-//! — with the only differences being:
+//! Wraps [`OramClient`] from `pir-sdk-client` so browser callers get
+//! the same query orchestration and attestation verification as the native
+//! client, with the browser transport selected automatically on
+//! `wasm32-unknown-unknown` (and `connectIroh(ticket)` for Iroh relays).
 //!
-//! * **Transport**: the wrapped clients auto-select
-//!   [`WasmWebSocketTransport`] at connect time on `wasm32-unknown-unknown`
-//!   (via the `cfg(target_arch = "wasm32")` branch inside
-//!   `pir-sdk-client::DpfClient::connect`), so
-//!   JS callers never touch the transport layer directly.
 //! * **Types on the JS boundary**: `ScriptHash` (`[u8; 32]`) is passed as
 //!   a packed `Uint8Array` whose `length` is a multiple of 32, and
 //!   `QueryResult`/`SyncResult` are returned as plain JS objects
@@ -17,10 +12,6 @@
 //!   than typed classes, because the TypeScript side of the web app
 //!   already deals with the JSON-shape UTXO entries that match the
 //!   native [`QueryResult::to_json`](crate::WasmQueryResult) output.
-//!
-//! 🔒 Padding invariants (K=75 INDEX / K_CHUNK=80 CHUNK / 25-MERKLE) are
-//! enforced inside the native clients — this wrapper is a thin translation
-//! layer and must not bypass them. See `CLAUDE.md` → "Query Padding".
 //!
 //! # Not wrapped: `OnionClient`
 //!
@@ -33,28 +24,16 @@
 
 use js_sys::{Array, Uint8Array};
 use pir_channel::{MLKEM768_EK_LEN, MLKEM768_SEED_LEN};
-use pir_sdk::{PirClient, QueryResult, ScriptHash, SyncResult};
+use pir_sdk::{QueryResult, ScriptHash};
 use pir_sdk_client::attest::{AttestResponse, AttestV3Verification, AttestVerification, SevStatus};
-#[cfg(target_arch = "wasm32")]
-use pir_sdk_client::WasmIrohTransport;
 use pir_sdk_client::{
     verify_database_proof_v2_response as verify_database_proof_v2_response_payload,
-    DatabaseProofPolicy, DpfClient, OramClient, VerifiedDatabaseRoots,
+    DatabaseProofPolicy, OramClient, VerifiedDatabaseRoots,
 };
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::{to_js_object, WasmAtomicMetrics, WasmDatabaseCatalog, WasmQueryResult};
-
-// These symbols are only referenced from wasm32-gated bridges below, so
-// keep their imports gated too — on native we only compile recorder-impl
-// unit tests that use native types directly.
-#[cfg(target_arch = "wasm32")]
-use pir_sdk::{ConnectionState, StateListener, SyncProgress};
-#[cfg(target_arch = "wasm32")]
-use send_wrapper::SendWrapper;
-#[cfg(target_arch = "wasm32")]
-use std::sync::Arc;
+use crate::{to_js_object, WasmAtomicMetrics, WasmDatabaseCatalog};
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -81,8 +60,6 @@ fn unpack_script_hashes(packed: &[u8]) -> Result<Vec<ScriptHash>, String> {
         .map(|chunk| chunk.try_into().expect("chunks_exact yields SH_LEN bytes"))
         .collect())
 }
-
-type AttestSeedSlots = [Option<[u8; 32]>; 2];
 
 /// The client's side of one hybrid attestation, kept from `attestV3` until
 /// `upgradeToSecureChannelV2` consumes it: the two ephemeral secrets, and the
@@ -111,36 +88,6 @@ impl HybridAttestSeeds {
     fn attest_nonce(&self) -> [u8; 32] {
         pir_sdk_client::attest::bound_nonce_v2_for(*self.x25519, *self.kem, self.attest_random)
     }
-}
-
-type HybridAttestSeedSlots = [Option<HybridAttestSeeds>; 2];
-
-/// Invalidate the previous attestation/handshake binding, of either channel
-/// kind, before any fallible part of a new attestation attempt. If the
-/// request fails, no stale seed can be reused by a later secure-channel
-/// upgrade, and the last attestation alone decides which upgrade can run.
-fn begin_attest_attempt(
-    classical: &mut AttestSeedSlots,
-    hybrid: &mut HybridAttestSeedSlots,
-    server_index: usize,
-) {
-    classical[server_index] = None;
-    hybrid[server_index] = None;
-}
-
-/// Consume the binding before the fallible handshake starts. A failed
-/// handshake therefore requires a fresh attestation instead of permitting a
-/// replay with the same ephemeral key.
-fn take_attest_seed(slots: &mut AttestSeedSlots, server_index: usize) -> Option<[u8; 32]> {
-    slots[server_index].take()
-}
-
-/// [`take_attest_seed`] for the hybrid channel.
-fn take_hybrid_attest_seeds(
-    slots: &mut HybridAttestSeedSlots,
-    server_index: usize,
-) -> Option<HybridAttestSeeds> {
-    slots[server_index].take()
 }
 
 /// What `REQ_ATTEST_V3` came back with. `Ok(None)`: the server answered with
@@ -251,14 +198,9 @@ fn database_proof_json(roots: &VerifiedDatabaseRoots) -> serde_json::Value {
         "height": roots.height,
         "blockHashHex": roots.block_hash_hex(),
         "muhashHex": roots.muhash_hex(),
-        "bucketSuperRootHex": roots.bucket_super_root_hex(),
         "onionSuperRootHex": roots.onion_super_root_hex(),
         "onionEntrySize": roots.onion_entry_size,
-        "proofVersion": match onion {
-            Some(layout) if layout.in_bin_merkle_levels != 0 => 3,
-            Some(_) => 2,
-            None => 1,
-        },
+        "proofVersion": 4,
         "onionTotalPackedEntries": onion.map(|layout| layout.total_packed_entries),
         "onionIndexBinsPerTable": onion.map(|layout| layout.index_bins_per_table),
         "onionChunkBinsPerTable": onion.map(|layout| layout.chunk_bins_per_table),
@@ -296,21 +238,6 @@ fn database_proof_payload_from_frame(frame: &[u8]) -> Result<&[u8], String> {
     Ok(&frame[4..])
 }
 
-/// Build the JS-facing JSON shape of a `SyncResult`.
-fn sync_result_to_json(sync: &SyncResult) -> serde_json::Value {
-    let results: Vec<serde_json::Value> = sync
-        .results
-        .iter()
-        .map(query_result_option_to_json)
-        .collect();
-
-    serde_json::json!({
-        "results": results,
-        "syncedHeight": sync.synced_height,
-        "wasFreshSync": sync.was_fresh_sync,
-    })
-}
-
 fn query_result_option_to_json(result: &Option<QueryResult>) -> serde_json::Value {
     match result {
         None => serde_json::Value::Null,
@@ -340,180 +267,13 @@ fn query_results_to_json(results: &[Option<QueryResult>]) -> Vec<serde_json::Val
     results.iter().map(query_result_option_to_json).collect()
 }
 
-// ─── JS callback bridges (wasm32-only) ─────────────────────────────────────
-//
-// These wrap a `js_sys::Function` so it can be handed to the native
-// `DpfClient` through the `StateListener` / `SyncProgress` traits.
-//
-// `js_sys::Function` is `!Send + !Sync` — it's a handle into the browser's
-// single-threaded event loop — but both traits require `Send + Sync`.
-// `send_wrapper::SendWrapper<T>` lies about the bound (`unsafe impl Send +
-// Sync`) and panics on cross-thread access. This is sound on wasm32 since
-// `wasm-bindgen-futures` runs everything on the single JS event loop; on
-// native the wrapper doesn't exist and these bridges aren't compiled.
-
-/// `StateListener` adapter that forwards each transition to a JS
-/// function as a single `string` argument matching
-/// [`ConnectionState::as_str`].
-#[cfg(target_arch = "wasm32")]
-struct JsStateListener {
-    cb: SendWrapper<js_sys::Function>,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl StateListener for JsStateListener {
-    fn on_state_change(&self, state: ConnectionState) {
-        // Best-effort — a throwing JS callback shouldn't take the client
-        // down, so we drop the Result.
-        let _ = (*self.cb).call1(&JsValue::NULL, &JsValue::from_str(state.as_str()));
-    }
-}
-
-/// `SyncProgress` adapter that serialises each event as a plain JSON
-/// object and invokes the JS function with one argument.
-///
-/// Event shapes (`type` discriminates):
-/// * `{ type: "step_start", stepIndex, totalSteps, description }`
-/// * `{ type: "step_progress", stepIndex, progress }`
-/// * `{ type: "step_complete", stepIndex }`
-/// * `{ type: "complete", syncedHeight }`
-/// * `{ type: "error", message }`
-#[cfg(target_arch = "wasm32")]
-struct JsSyncProgress {
-    cb: SendWrapper<js_sys::Function>,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl JsSyncProgress {
-    fn emit(&self, event: serde_json::Value) {
-        let val = to_js_object(&event);
-        let _ = (*self.cb).call1(&JsValue::NULL, &val);
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl SyncProgress for JsSyncProgress {
-    fn on_step_start(&self, step_index: usize, total_steps: usize, description: &str) {
-        self.emit(serde_json::json!({
-            "type": "step_start",
-            "stepIndex": step_index,
-            "totalSteps": total_steps,
-            "description": description,
-        }));
-    }
-
-    fn on_step_progress(&self, step_index: usize, progress: f32) {
-        self.emit(serde_json::json!({
-            "type": "step_progress",
-            "stepIndex": step_index,
-            "progress": progress,
-        }));
-    }
-
-    fn on_step_complete(&self, step_index: usize) {
-        self.emit(serde_json::json!({
-            "type": "step_complete",
-            "stepIndex": step_index,
-        }));
-    }
-
-    fn on_complete(&self, synced_height: u32) {
-        self.emit(serde_json::json!({
-            "type": "complete",
-            "syncedHeight": synced_height,
-        }));
-    }
-
-    fn on_error(&self, error: &pir_sdk::PirError) {
-        self.emit(serde_json::json!({
-            "type": "error",
-            "message": error.to_string(),
-        }));
-    }
-}
-
-// ─── WasmSyncResult ─────────────────────────────────────────────────────────
-
-/// WASM wrapper for [`SyncResult`].
-///
-/// Exposes the merged per-script-hash results plus sync metadata
-/// (`syncedHeight`, `wasFreshSync`). Entries are surfaced both as
-/// individual [`WasmQueryResult`] objects (so callers that already use
-/// the typed class get the same API) and as a JSON blob (so callers that
-/// just want to splat the result into a UI get a plain object).
-#[wasm_bindgen]
-pub struct WasmSyncResult {
-    inner: SyncResult,
-}
-
-#[wasm_bindgen]
-impl WasmSyncResult {
-    /// Number of per-script-hash result slots (= length of the input
-    /// `scriptHashes` array passed to `sync`).
-    #[wasm_bindgen(getter, js_name = resultCount)]
-    pub fn result_count(&self) -> usize {
-        self.inner.results.len()
-    }
-
-    /// Synced height — the tip height the final merged result reflects.
-    #[wasm_bindgen(getter, js_name = syncedHeight)]
-    pub fn synced_height(&self) -> u32 {
-        self.inner.synced_height
-    }
-
-    /// Whether the sync started from a fresh snapshot (vs an incremental
-    /// delta chain from a previous height).
-    #[wasm_bindgen(getter, js_name = wasFreshSync)]
-    pub fn was_fresh_sync(&self) -> bool {
-        self.inner.was_fresh_sync
-    }
-
-    /// Get the per-script-hash [`WasmQueryResult`] at `index`, or `null`
-    /// if the script hash was not found (and Merkle-verified absent when
-    /// the DB publishes commitments).
-    ///
-    /// Mirrors the `results: Vec<Option<QueryResult>>` shape of the
-    /// underlying sync: `None` = not found, `Some(qr)` with
-    /// `merkleVerified = false` = unverified or failed result.
-    #[wasm_bindgen(js_name = getResult)]
-    pub fn get_result(&self, index: usize) -> Option<WasmQueryResult> {
-        self.inner
-            .results
-            .get(index)
-            .and_then(|r| r.as_ref())
-            .cloned()
-            .map(WasmQueryResult::from_native)
-    }
-
-    /// Convert the full sync result to a plain JSON object.
-    ///
-    /// Shape:
-    /// ```json
-    /// {
-    ///   "results": [
-    ///     null,
-    ///     { "entries": [...], "isWhale": false,
-    ///       "totalBalance": 0, "merkleVerified": true }
-    ///   ],
-    ///   "syncedHeight": 900000,
-    ///   "wasFreshSync": true
-    /// }
-    /// ```
-    #[wasm_bindgen(js_name = toJson)]
-    pub fn to_json(&self) -> JsValue {
-        to_js_object(&sync_result_to_json(&self.inner))
-    }
-}
-
 mod attest;
-mod dpf;
 mod oram;
 
 pub use attest::{
     verify_announce_response, verify_database_proof_v2_response, verify_raw_snp_report,
     WasmAnnounceVerification, WasmAttestVerification, WasmDatabaseProof, WasmPolicyRequirements,
 };
-pub use dpf::WasmDpfClient;
 pub use oram::WasmOramClient;
 
 #[cfg(test)]

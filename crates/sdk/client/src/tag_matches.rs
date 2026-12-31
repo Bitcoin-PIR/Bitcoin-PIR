@@ -10,7 +10,7 @@
 //! (`tools/db-builder/src/tag_check.rs`), so an honest database has no such
 //! script.
 
-use pir_sdk::{DatabaseInfo, QueryResult, ScriptHash};
+use pir_sdk::QueryResult;
 
 /// Tracks, over the INDEX bins probed for one script, whether two slots
 /// carry its tag with different payloads.
@@ -43,31 +43,6 @@ impl TagMatches {
 
     pub(crate) fn is_ambiguous(&self) -> bool {
         self.ambiguous
-    }
-}
-
-/// After a DPF batch: return unverified the result of every
-/// script whose probed INDEX bins (`bins_of(query)`) are ambiguous.
-pub(crate) fn mark_ambiguous_results<'a, B>(
-    results: &mut [Option<QueryResult>],
-    script_hashes: &[ScriptHash],
-    db_info: &DatabaseInfo,
-    bins_of: impl Fn(usize) -> B,
-) where
-    B: Iterator<Item = &'a [u8]>,
-{
-    for (query, script_hash) in script_hashes.iter().enumerate().take(results.len()) {
-        let tag = pir_core::hash::compute_tag_v3(db_info.tag_seed, script_hash);
-        let mut matches = TagMatches::default();
-        for bin in bins_of(query) {
-            matches.scan(bin, &tag, db_info.index_slot_size());
-        }
-        if matches.is_ambiguous() {
-            log::warn!(
-                "[PIR-AUDIT] INDEX entry of query #{query} is ambiguous: result kept with merkle_verified = false"
-            );
-            mark_unverified(&mut results[query]);
-        }
     }
 }
 

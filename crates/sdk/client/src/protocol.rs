@@ -1,6 +1,6 @@
 //! Shared wire-protocol helpers for PIR clients.
 //!
-//! Both native clients (`DpfClient`, `OnionClient`) speak
+//! Both native clients (`OramClient`, `OnionClient`) speak
 //! to the same `unified_server` binary and share a handful of primitives:
 //!
 //! * the `[4B len LE][1B variant][payload]` request frame,
@@ -138,13 +138,13 @@ pub(crate) async fn request_catalog(
 ///
 /// Wire format matches `runtime::protocol::encode_db_catalog`:
 /// `[1B num_dbs][entry...]*` where each entry is
-/// `[1B db_id][1B db_type][1B name_len][name][29B fixed]`, followed by two
+/// `[1B db_id][1B db_type][1B name_len][name][26B fixed]`, followed by two
 /// extension blocks with one record per entry:
 /// `[1B 0x01]` then `[8B index_master_seed][8B chunk_master_seed][1B
 /// anchor_kind][anchor]`, and `[1B 0x02]` then `[1B schema_version][1B
 /// script_hash_len][1B tag_size]`.
 ///
-/// Every entry must carry the schema record `(3, 32, 8)`: the SDK computes
+/// Every entry must carry the schema record `(4, 32, 8)`: the SDK computes
 /// its queries for that layout only. A catalog without the schema block, or
 /// with another record, is a decode error.
 pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
@@ -171,10 +171,9 @@ pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
         let name = String::from_utf8_lossy(&data[pos..pos + name_len]).into_owned();
         pos += name_len;
 
-        // 29 fixed bytes: base_height(4) + height(4) + index_bins(4)
-        // + chunk_bins(4) + index_k(1) + chunk_k(1) + tag_seed(8)
-        // + dpf_n_index(1) + dpf_n_chunk(1) + has_bucket_merkle(1).
-        if pos + 29 > data.len() {
+        // 26 fixed bytes: base_height(4) + height(4) + index_bins(4)
+        // + chunk_bins(4) + index_k(1) + chunk_k(1) + tag_seed(8).
+        if pos + 26 > data.len() {
             return Err(PirError::Decode("truncated catalog fields".into()));
         }
         let base_height = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
@@ -191,12 +190,6 @@ pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
         pos += 1;
         let tag_seed = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
         pos += 8;
-        let dpf_n_index = data[pos];
-        pos += 1;
-        let dpf_n_chunk = data[pos];
-        pos += 1;
-        let has_bucket_merkle = data[pos] != 0;
-        pos += 1;
 
         let kind = if db_type == 1 {
             DatabaseKind::Delta { base_height }
@@ -214,9 +207,6 @@ pub(crate) fn decode_catalog(data: &[u8]) -> PirResult<DatabaseCatalog> {
             index_k,
             chunk_k,
             tag_seed,
-            dpf_n_index,
-            dpf_n_chunk,
-            has_bucket_merkle,
             // Filled from the seed extension block below.
             index_master_seed: 0,
             chunk_master_seed: 0,
@@ -333,36 +323,6 @@ pub(crate) fn validate_db_geometry(db: &DatabaseInfo) -> PirResult<()> {
         )));
     }
     Ok(())
-}
-
-/// A catalog answer of full snapshots `(db_id, height)` as a wire frame (with
-/// its length prefix), for the tests of the clients. The seeds are zero and
-/// the entries carry no anchor.
-#[cfg(test)]
-pub(crate) fn test_catalog_frame(databases: &[(u8, u32)]) -> Vec<u8> {
-    let mut frame = vec![0, 0, 0, 0, RESP_DB_CATALOG_V2, databases.len() as u8];
-    for &(db_id, height) in databases {
-        frame.extend_from_slice(&[db_id, 0, 4]);
-        frame.extend_from_slice(b"main");
-        frame.extend_from_slice(&0u32.to_le_bytes()); // base_height
-        frame.extend_from_slice(&height.to_le_bytes());
-        frame.extend_from_slice(&32u32.to_le_bytes()); // index_bins
-        frame.extend_from_slice(&32u32.to_le_bytes()); // chunk_bins
-        frame.extend_from_slice(&[4, 4]); // index_k, chunk_k
-        frame.extend_from_slice(&0x1234u64.to_le_bytes()); // tag_seed
-        frame.extend_from_slice(&[10, 10, 1]); // dpf_n_index, dpf_n_chunk, has_bucket_merkle
-    }
-    frame.push(0x01); // seed extension block
-    for _ in databases {
-        frame.extend_from_slice(&[0u8; 17]); // seeds, anchor kind 0
-    }
-    frame.push(0x02); // schema extension block
-    for _ in databases {
-        frame.extend_from_slice(&[DB_SCHEMA_RECORD.0, DB_SCHEMA_RECORD.1, DB_SCHEMA_RECORD.2]);
-    }
-    let payload_len = (frame.len() - 4) as u32;
-    frame[..4].copy_from_slice(&payload_len.to_le_bytes());
-    frame
 }
 
 #[cfg(test)]

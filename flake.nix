@@ -119,8 +119,8 @@
           # harmonypir re-captured for 9728865: the entry was still the
           # hash of 60635d8, the rev pinned before the 2026-07 bump. Both
           # were computed outside Nix, by NAR-serialising the checkout
-          # (the same computation reproduces the fastprp and libdpf
-          # entries), and have not been through a `nix build`.
+          # (the same computation reproduces the fastprp entry),
+          # and have not been through a `nix build`.
           # 2026-12-01 re-pin: onionpir 06f87df → 91df4d1 (builds for
           # MinGW; nothing changes off Windows). Hash computed the same
           # way, with `nix hash path` on the exported tree.
@@ -137,7 +137,6 @@
           # 0.2.0 → 0.3.0 (`CONFIG_N4096_K1_COMP`, seeded wire format, 4-term
           # cost-minimizing shape policy, and boundary hardening).
           outputHashes = {
-            "libdpf-0.1.0"     = "sha256-Hu4yEsxiNugk0dZe02Fz70DzOGKf9v52fhRgXtV8Vnw=";
             "onionpir-0.3.0"   = "sha256-thOhLrdIKRtAsB6FEZ9n5XKLTlL01AnaTtikmTW7PqU=";
           };
         };

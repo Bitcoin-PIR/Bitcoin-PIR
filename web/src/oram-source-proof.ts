@@ -5,16 +5,16 @@ import { verifyDatabaseProofAgainstPin } from './db-proof.js';
 import { bytesToHex, hexToBytes, sha256 } from './hash.js';
 import { fetchProofArtifactBytesV1 } from './proof-artifact-fetch.js';
 
-/** The BuildEvidence version of a DB V3 database, the only one accepted. */
-const BUILD_EVIDENCE_VERSION = 3;
+/** The BuildEvidence version of a DB V4 database, the only one accepted. */
+const BUILD_EVIDENCE_VERSION = 4;
 
-const DB_EVIDENCE_V3_DOMAIN = new TextEncoder().encode(
-  'BitcoinPIR/attested-builder/build-evidence/v3\0',
+const DB_EVIDENCE_V4_DOMAIN = new TextEncoder().encode(
+  'BitcoinPIR/attested-builder/build-evidence/v4\0',
 );
-const DB_REPORT_DATA_V3_DOMAIN = new TextEncoder().encode(
-  'BitcoinPIR/attested-builder/build-evidence/report-data/v3\0',
+const DB_REPORT_DATA_V4_DOMAIN = new TextEncoder().encode(
+  'BitcoinPIR/attested-builder/build-evidence/report-data/v4\0',
 );
-const DB_PARAMS_V3_DOMAIN = new TextEncoder().encode('BPIR_BUILD_PARAMS_V3\0');
+const DB_PARAMS_V4_DOMAIN = new TextEncoder().encode('BPIR_BUILD_PARAMS_V4\0');
 
 export const DEFAULT_ORAM_SOURCE_PROOF_MANIFEST_PATH =
   '/proofs/oram-source/current.json';
@@ -105,7 +105,7 @@ export interface AttestedChainAnchor {
 }
 
 export interface AttestedBuildEvidence {
-  version: 3;
+  version: 4;
   builderGitCommit: string;
   builderBinarySha256Hex: string;
   teePlatform: string;
@@ -121,10 +121,7 @@ export interface AttestedBuildEvidence {
   dustThresholdSatsDecimal: string;
   maxUtxosPerSpk: number;
   paramsHashHex: string;
-  indexBinsPerTable: number;
-  chunkBinsPerTable: number;
   onionEntrySize: number;
-  bucketSuperRootHex: string;
   onionSuperRootHex: string;
   rootBundlePayloadSha256Hex: string;
   signedRootBundleSha256Hex?: string;
@@ -242,14 +239,14 @@ function decodeOptionalHash(cursor: StrictByteCursor, field: string): string | u
   throw new Error(`bad ${field} option tag ${tag}`);
 }
 
-/** Strict mirror of `pir_db_attest::BuildEvidence::decode` for version 3,
- * the evidence of a DB V3 database. Any other version is rejected. */
+/** Strict mirror of `pir_db_attest::BuildEvidence::decode` for version 4,
+ * the evidence of a DB V4 database. Any other version is rejected. */
 export function parseAttestedBuildEvidence(bytes: Uint8Array): AttestedBuildEvidence {
   const cursor = new StrictByteCursor(bytes);
   const rawVersion = cursor.u16('BuildEvidence version');
   if (rawVersion !== BUILD_EVIDENCE_VERSION) {
     throw new Error(
-      `unsupported BuildEvidence version ${rawVersion}: only version ${BUILD_EVIDENCE_VERSION} (DB V3) is accepted`,
+      `unsupported BuildEvidence version ${rawVersion}: only version ${BUILD_EVIDENCE_VERSION} (DB V4) is accepted`,
     );
   }
   const version = BUILD_EVIDENCE_VERSION;
@@ -270,10 +267,7 @@ export function parseAttestedBuildEvidence(bytes: Uint8Array): AttestedBuildEvid
   const dustThresholdSatsDecimal = cursor.u64Decimal('dust_threshold_sats');
   const maxUtxosPerSpk = cursor.u32('max_utxos_per_spk');
   const paramsHashHex = cursor.hex(32, 'params_hash');
-  const indexBinsPerTable = cursor.u32('index_bins_per_table');
-  const chunkBinsPerTable = cursor.u32('chunk_bins_per_table');
   const onionEntrySize = cursor.u32('onion_entry_size');
-  const bucketSuperRootHex = cursor.hex(32, 'bucket_super_root');
   const onionSuperRootHex = cursor.hex(32, 'onion_super_root');
   const rootBundlePayloadSha256Hex = cursor.hex(32, 'root_bundle_payload_sha256');
   const signedRootBundleSha256Hex = decodeOptionalHash(cursor, 'signed_root_bundle_sha256');
@@ -327,10 +321,7 @@ export function parseAttestedBuildEvidence(bytes: Uint8Array): AttestedBuildEvid
     dustThresholdSatsDecimal,
     maxUtxosPerSpk,
     paramsHashHex,
-    indexBinsPerTable,
-    chunkBinsPerTable,
     onionEntrySize,
-    bucketSuperRootHex,
     onionSuperRootHex,
     rootBundlePayloadSha256Hex,
     signedRootBundleSha256Hex,
@@ -357,67 +348,21 @@ function appendU32Le(out: number[], value: number): void {
   );
 }
 
-function appendU64Le(out: number[], value: bigint): void {
-  for (let shift = 0n; shift < 64n; shift += 8n) {
-    out.push(Number((value >> shift) & 0xffn));
-  }
-}
-
-function directDpfBits(bins: number): number {
-  if (bins <= 2) return 1;
-  let remaining = bins - 1;
-  let bits = 0;
-  while (remaining > 0) {
-    remaining = Math.floor(remaining / 2);
-    bits += 1;
-  }
-  return bits;
-}
-
-function appendBuildTableParams(
-  out: number[],
-  k: number,
-  bins: number,
-  slots: number,
-  slotSize: number,
-  magic: bigint,
-  headerSize: number,
-  hasTagSeed: boolean,
-): void {
-  appendU16Le(out, k);
-  appendU16Le(out, 3);
-  appendU32Le(out, bins);
-  appendU16Le(out, slots);
-  appendU16Le(out, 2);
-  appendU16Le(out, slotSize);
-  out.push(directDpfBits(bins));
-  appendU64Le(out, magic);
-  appendU16Le(out, headerSize);
-  out.push(hasTagSeed ? 1 : 0);
-}
-
-/** Strict mirror of `pir_db_attest::BuildParamsV3::params_hash`. */
-export function paramsHashV3ForAttestedBuildEvidence(
+/** Strict mirror of `pir_db_attest::BuildParamsV4::params_hash`. */
+export function paramsHashV4ForAttestedBuildEvidence(
   evidence: AttestedBuildEvidence,
 ): string {
   const out: number[] = [];
-  appendU16Le(out, 3);
+  appendU16Le(out, 4);
   for (const value of [80, 32, 32, 37, 40, 1, 8, 39]) appendU16Le(out, value);
-  appendBuildTableParams(
-    out, 75, evidence.indexBinsPerTable, 4, 13, 0xba7cc000c0000004n, 40, true,
-  );
-  appendBuildTableParams(
-    out, 80, evidence.chunkBinsPerTable, 3, 44, 0xba7cc000c0000002n, 32, false,
-  );
   appendU32Le(out, evidence.onionEntrySize);
   for (const value of [
-    39,
+    75,
+    80,
     15,
     // An Onion bin ends in 8 levels of binary Merkle siblings (256 bytes);
     // the slots fill what is left.
     Math.floor(Math.max(evidence.onionEntrySize - 256, 0) / 15),
-    80,
-    8, // bucket Merkle arity
     32,
     8, // Onion Merkle sibling levels stored in each bin
     2, // Onion Merkle arity
@@ -427,7 +372,7 @@ export function paramsHashV3ForAttestedBuildEvidence(
   appendU32Le(out, evidence.onionLayout.totalPackedEntries);
   appendU32Le(out, evidence.onionLayout.indexBinsPerTable);
   appendU32Le(out, evidence.onionLayout.chunkBinsPerTable);
-  return bytesToHex(sha256(concatBytes(DB_PARAMS_V3_DOMAIN, Uint8Array.from(out))));
+  return bytesToHex(sha256(concatBytes(DB_PARAMS_V4_DOMAIN, Uint8Array.from(out))));
 }
 
 /** Strict mirror of `rootbundle::RootBundlePayload::decode`. */
@@ -631,7 +576,6 @@ function databaseProofFromAttestedBuildEvidence(
     height: evidence.anchor.height,
     blockHashHex: evidence.anchor.blockHashHex,
     muhashHex: evidence.utxoMuhashHex,
-    bucketSuperRootHex: evidence.bucketSuperRootHex,
     onionSuperRootHex: evidence.onionSuperRootHex,
     paramsHashHex: evidence.paramsHashHex,
     networkMagicHex: evidence.networkMagicHex,
@@ -711,10 +655,10 @@ function compareLiveRuntimeBinding(
  * binding to the actual `build-evidence.bin` artifact.
  */
 export function reportDataForBuildEvidence(evidenceBytes: Uint8Array): Uint8Array {
-  // The domains are those of version 3; evidence of any other version throws.
+  // The domains are those of version 4; evidence of any other version throws.
   parseAttestedBuildEvidence(evidenceBytes);
-  const evidenceHash = sha256(concatBytes(DB_EVIDENCE_V3_DOMAIN, evidenceBytes));
-  const high = sha256(concatBytes(DB_REPORT_DATA_V3_DOMAIN, evidenceHash));
+  const evidenceHash = sha256(concatBytes(DB_EVIDENCE_V4_DOMAIN, evidenceBytes));
+  const high = sha256(concatBytes(DB_REPORT_DATA_V4_DOMAIN, evidenceHash));
   return concatBytes(evidenceHash, high);
 }
 
@@ -792,9 +736,9 @@ function compareAttestedDbEvidence(
     mismatches.push('production ORAM source proof must not use reattestation predecessor hashes');
   }
   compareHex(
-    'attested v3 build-params hash recomputation',
+    'attested v4 build-params hash recomputation',
     attested.paramsHashHex,
-    paramsHashV3ForAttestedBuildEvidence(attested),
+    paramsHashV4ForAttestedBuildEvidence(attested),
     mismatches,
   );
   if (attested.teeImageMeasurementHex) {
@@ -923,12 +867,6 @@ function compareAttestedRootBundle(
   );
   compareNumber('root bundle max UTXOs per script', payload.maxUtxosPerSpk, attested.maxUtxosPerSpk, mismatches);
   compareHex('root bundle params hash', payload.paramsHashHex, attested.paramsHashHex, mismatches);
-  compareHex(
-    'root bundle bucket super-root',
-    payload.roots.get('merkle/bucket/super_root') ?? '',
-    attested.bucketSuperRootHex,
-    mismatches,
-  );
   compareHex(
     'root bundle Onion super-root',
     payload.roots.get('merkle/onion/super_root') ?? '',

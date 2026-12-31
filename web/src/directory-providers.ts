@@ -3,9 +3,8 @@
  * (docs/DIRECTORY_PROTOCOL.md "Browser client"; C3 in issue #429).
  *
  * `directoryProviderChoicesV1` turns a verified catalog into the connection
- * parameters a backend needs, per server slot: DPF-PIR takes a
- * primary (server 0, hint) and a secondary (server 1, query) provider,
- * OnionPIR and Direct ORAM one provider of any role. A candidate that is one
+ * parameters a backend needs, per server slot: OnionPIR and Direct ORAM
+ * each take one provider of any role. A candidate that is one
  * of the client's own pinned providers (same operator key and `server_id`)
  * connects with that pin: binary hash or MEASUREMENT and operator key fixed
  * at build time, the endpoint taken from the directory. Any other candidate
@@ -46,7 +45,6 @@ export type DirectorySlotV1 = 'primary' | 'secondary' | 'any';
 /** Slots per backend, in connection order. */
 export const DIRECTORY_SLOTS_V1: Readonly<Record<AccessBackend, readonly DirectorySlotV1[]>> =
   Object.freeze({
-    dpf: Object.freeze(['primary', 'secondary'] as const),
     onion: Object.freeze(['any'] as const),
     oram: Object.freeze(['any'] as const),
   });

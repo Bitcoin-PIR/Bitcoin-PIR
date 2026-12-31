@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use std::sync::Arc;
 
 // ─── WasmOramClient ─────────────────────────────────────────────────────────
 
@@ -36,6 +38,13 @@ impl WasmOramClient {
         self.inner.connect().await.map_err(err_to_js)
     }
 
+    /// Open a browser Iroh connection to a single server endpoint ticket.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = connectIroh)]
+    pub async fn connect_iroh(&mut self, ticket: String) -> Result<(), JsError> {
+        self.inner.connect_iroh(&ticket).await.map_err(err_to_js)
+    }
+
     /// Close the WebSocket connection and clear cached catalog state.
     #[wasm_bindgen(js_name = disconnect)]
     pub async fn disconnect(&mut self) -> Result<(), JsError> {
@@ -56,9 +65,6 @@ impl WasmOramClient {
     }
 
     /// Fetch and verify the attested-builder proof bundle for `dbId`.
-    ///
-    /// Uses the same production policy pins and catalog cross-check as
-    /// `WasmDpfClient.verifyDatabaseProof`.
     #[wasm_bindgen(js_name = verifyDatabaseProof)]
     pub async fn verify_database_proof(
         &mut self,
@@ -94,8 +100,7 @@ impl WasmOramClient {
     /// Low-level ORAM batch query against one database.
     ///
     /// Returns a JSON array of length `N`, each element either `null`
-    /// (not found) or the same `QueryResult` JSON object returned by the
-    /// DPF wrapper.
+    /// (not found) or a `QueryResult` JSON object.
     #[wasm_bindgen(js_name = queryBatch)]
     pub async fn query_batch(
         &mut self,
@@ -138,8 +143,7 @@ impl WasmOramClient {
     /// Send REQ_ATTEST and return the parsed verification result.
     ///
     /// The nonce is bound to the X25519 ephemeral public key that
-    /// `upgradeToSecureChannel` will use next, matching the DPF
-    /// bound-attestation flow.
+    /// `upgradeToSecureChannel` will use next.
     #[wasm_bindgen(js_name = attest)]
     pub async fn attest(&mut self) -> Result<WasmAttestVerification, JsError> {
         // The last attestation alone decides which upgrade can run.
@@ -158,8 +162,7 @@ impl WasmOramClient {
     }
 
     /// Hybrid counterpart of [`Self::attest`] (`REQ_ATTEST_V3`); `undefined`
-    /// when the server has no hybrid channel. See
-    /// [`WasmDpfClient::attest_v3`].
+    /// when the server has no hybrid channel.
     #[wasm_bindgen(js_name = attestV3)]
     pub async fn attest_v3(&mut self) -> Result<Option<WasmAttestVerification>, JsError> {
         self.attest_eph_seed = None;
@@ -183,7 +186,7 @@ impl WasmOramClient {
     }
 
     /// Pay the server's metered frames from `provider` when it requires
-    /// credits; see [`WasmDpfClient::enable_credits`].
+    /// credits.
     #[cfg(target_arch = "wasm32")]
     #[wasm_bindgen(js_name = enableCredits)]
     pub async fn enable_credits(&mut self, provider: js_sys::Function) -> Result<String, JsError> {
@@ -197,7 +200,7 @@ impl WasmOramClient {
     }
 
     /// Present credits (docs/CREDITS.md) on the connection; resolves to
-    /// `{ gasAdded, gasBalance }`. See [`WasmDpfClient::present_credits`].
+    /// `{ gasAdded, gasBalance }`.
     #[wasm_bindgen(js_name = presentCredits)]
     pub async fn present_credits(&mut self, kind: u8, payload: &[u8]) -> Result<JsValue, JsError> {
         let receipt = self
@@ -208,8 +211,7 @@ impl WasmOramClient {
         Ok(crate::credit::credit_receipt_to_js(receipt))
     }
 
-    /// Present an operator-issued API key on the connection. See
-    /// [`WasmDpfClient::present_api_key`].
+    /// Present an operator-issued API key on the connection.
     #[wasm_bindgen(js_name = presentApiKey)]
     pub async fn present_api_key(&mut self, key: String) -> Result<(), JsError> {
         self.inner.present_api_key(&key).await.map_err(err_to_js)
@@ -246,8 +248,7 @@ impl WasmOramClient {
 
     /// Wrap the connection with the hybrid X25519 + ML-KEM-768 encrypted
     /// channel. `attestV3()` must have returned a result first; pass its
-    /// `serverStaticPub` and `serverStaticKemEk`. See
-    /// [`WasmDpfClient::upgrade_to_secure_channel_v2`].
+    /// `serverStaticPub` and `serverStaticKemEk`.
     #[wasm_bindgen(js_name = upgradeToSecureChannelV2)]
     pub async fn upgrade_to_secure_channel_v2(
         &mut self,

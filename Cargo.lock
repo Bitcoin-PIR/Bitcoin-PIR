@@ -705,7 +705,6 @@ dependencies = [
  "bitcoin",
  "brk_reader",
  "brk_rpc",
- "libdpf",
  "memmap2",
  "onionpir",
  "pir-core",
@@ -3386,19 +3385,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libdpf"
-version = "0.1.0"
-source = "git+https://github.com/weikengchen/libdpf.git?rev=8ceb5903ae38c6f16a5ee92c0706dd50f5a42110#8ceb5903ae38c6f16a5ee92c0706dd50f5a42110"
-dependencies = [
- "aes",
- "cipher",
- "rand 0.8.6",
- "rayon",
- "serde",
- "zeroize",
-]
-
-[[package]]
 name = "libloading"
 version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4651,7 +4637,6 @@ dependencies = [
  "fs4",
  "futures-util",
  "hex",
- "pir-core",
  "pir-runtime-core",
  "pir-sdk-client",
  "reqwest",
@@ -4674,8 +4659,6 @@ dependencies = [
  "getrandom 0.2.17",
  "hex",
  "libc",
- "libdpf",
- "memmap2",
  "pir-channel",
  "pir-core",
  "pir-identity",
@@ -4717,7 +4700,6 @@ dependencies = [
  "iroh",
  "iroh-tickets",
  "js-sys",
- "libdpf",
  "log",
  "onionpir",
  "pir-channel",
@@ -4782,7 +4764,6 @@ dependencies = [
  "futures-util",
  "hex",
  "libc",
- "libdpf",
  "pir-channel",
  "pir-core",
  "pir-credit",
@@ -5407,7 +5388,6 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "hex",
- "libdpf",
  "memmap2",
  "onionpir",
  "pir-core",

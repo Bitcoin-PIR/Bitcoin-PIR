@@ -1,6 +1,6 @@
 use super::*;
 
-fn make_info(db_id: u8, has_bucket_merkle: bool) -> DatabaseInfo {
+fn make_info(db_id: u8) -> DatabaseInfo {
     DatabaseInfo {
         db_id,
         kind: DatabaseKind::Full,
@@ -11,11 +11,6 @@ fn make_info(db_id: u8, has_bucket_merkle: bool) -> DatabaseInfo {
         index_k: 75,
         chunk_k: 80,
         tag_seed: 0xdead_beef,
-        dpf_n_index: 13,
-        dpf_n_chunk: 14,
-        has_bucket_merkle,
-        // Chain-anchored fields added to DatabaseInfo after this helper
-        // was written; default to legacy (no seeds / no anchor).
         index_master_seed: 0,
         chunk_master_seed: 0,
         anchor_kind: 0,
@@ -183,73 +178,57 @@ fn parse_query_result_json_round_trips_raw_chunk_data() {
 // ─── database_info_to_json + catalog accessors ──────────────────────
 
 #[test]
-fn database_info_to_json_includes_has_bucket_merkle() {
-    let db = make_info(3, true);
-    let json = database_info_to_json(&db);
-    assert_eq!(json["dbId"], 3);
-    assert_eq!(json["hasBucketMerkle"], true);
-    assert_eq!(json["indexBins"], 8192);
-    assert_eq!(json["chunkBins"], 16_384);
-}
-
-#[test]
-fn database_info_to_json_has_bucket_merkle_false() {
-    let db = make_info(5, false);
-    let json = database_info_to_json(&db);
-    assert_eq!(json["hasBucketMerkle"], false);
-}
-
-#[test]
 fn database_info_to_json_preserves_catalog_anchor_bytes() {
-    let mut db = make_info(1, true);
+    let mut db = make_info(1);
     db.anchor_kind = 2;
     db.anchor_bytes = vec![0xabu8; 72];
     let json = database_info_to_json(&db);
+    assert_eq!(json["dbId"], 1);
+    assert_eq!(json["indexBins"], 8192);
+    assert_eq!(json["chunkBins"], 16_384);
     assert_eq!(json["anchorKind"], 2);
     assert_eq!(json["anchorHex"], hex_encode(&db.anchor_bytes));
+    assert!(json.get("hasBucketMerkle").is_none());
 }
 
 #[test]
-fn catalog_json_schema_must_be_exactly_3() {
+fn catalog_json_schema_must_be_exactly_4() {
     use serde_json::json;
-    check_db_schema(&json!({ "schemaVersion": 3 })).unwrap();
-    check_db_schema(&json!({ "schema_version": 3 })).unwrap();
+    check_db_schema(&json!({ "schemaVersion": 4 })).unwrap();
+    check_db_schema(&json!({ "schema_version": 4 })).unwrap();
     check_db_schema(&json!({
-        "schemaVersion": 3, "scriptHashLength": 32, "tagSize": 8, "indexSlotSize": 13
+        "schemaVersion": 4, "scriptHashLength": 32, "tagSize": 8
     }))
     .unwrap();
 
     // Absent: an entry is never given a schema it does not state.
     assert!(check_db_schema(&json!({})).is_err());
     assert!(check_db_schema(&json!({ "scriptHashLength": 32 })).is_err());
-    // Present but not the number 3.
+    // Present but not the number 4.
     for invalid in [
         json!(2),
-        json!("3"),
+        json!(3),
+        json!("4"),
         json!(null),
-        json!(3.5),
-        json!(4),
+        json!(4.5),
+        json!(5),
         json!(true),
     ] {
         assert!(check_db_schema(&json!({ "schemaVersion": invalid })).is_err());
     }
     // A width the schema does not have.
-    for (field, width) in [
-        ("scriptHashLength", 20),
-        ("tagSize", 16),
-        ("indexSlotSize", 21),
-    ] {
-        assert!(check_db_schema(&json!({ "schemaVersion": 3, field: width })).is_err());
+    for (field, width) in [("scriptHashLength", 20), ("tagSize", 16)] {
+        assert!(check_db_schema(&json!({ "schemaVersion": 4, field: width })).is_err());
     }
 }
 
 /// The catalog JSON states the schema fields the web client checks.
 #[test]
 fn database_info_to_json_states_the_schema_fields() {
-    let json = database_info_to_json(&make_info(0, true));
-    assert_eq!(json["schemaVersion"], 3);
+    let json = database_info_to_json(&make_info(0));
+    assert_eq!(json["schemaVersion"], 4);
     assert_eq!(json["scriptHashLength"], 32);
     assert_eq!(json["tagSize"], 8);
-    assert_eq!(json["indexSlotSize"], 13);
+    assert!(json.get("indexSlotSize").is_none());
     check_db_schema(&json).unwrap();
 }

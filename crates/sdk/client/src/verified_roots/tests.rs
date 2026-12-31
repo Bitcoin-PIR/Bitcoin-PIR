@@ -13,9 +13,6 @@ fn db(height: u32) -> DatabaseInfo {
         index_k: 1,
         chunk_k: 1,
         tag_seed: 0,
-        dpf_n_index: 1,
-        dpf_n_chunk: 1,
-        has_bucket_merkle: true,
         index_master_seed: 0,
         chunk_master_seed: 0,
         anchor_kind: 0,
@@ -33,7 +30,6 @@ fn roots(height: u32) -> VerifiedDatabaseRoots {
         height,
         block_hash: [0; 32],
         muhash: [0; 32],
-        bucket_super_root: [1; 32],
         onion_super_root: [2; 32],
         onion_entry_size: 3328,
         onion_layout_v2: None,
@@ -72,15 +68,11 @@ fn query_parameter_rotation_invalidates_roots() {
             ..baseline.clone()
         },
         DatabaseInfo {
-            dpf_n_index: 2,
+            index_bins: 2,
             ..baseline.clone()
         },
         DatabaseInfo {
-            dpf_n_chunk: 2,
-            ..baseline.clone()
-        },
-        DatabaseInfo {
-            has_bucket_merkle: false,
+            chunk_bins: 2,
             ..baseline.clone()
         },
     ];

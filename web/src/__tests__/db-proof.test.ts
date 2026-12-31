@@ -1,12 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { PRODUCTION_ONION_DB_PROOF_V2_PINS } from '../attest-pin.js';
 import {
   databaseProofAnchorPoints,
   mempoolSpaceBlockUrl,
   type DatabaseProofPin,
 } from '../db-proof.js';
 
-const SNAPSHOT_PIN = PRODUCTION_ONION_DB_PROOF_V2_PINS[0];
+const SNAPSHOT_PIN: DatabaseProofPin = {
+  dbId: 0,
+  buildKind: 'snapshot',
+  fromHeight: 0,
+  height: 976083,
+  fromBlockHashHex: '00'.repeat(32),
+  blockHashHex: '000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161',
+  muhashHex: '0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f',
+  onionSuperRootHex: '33'.repeat(32),
+  paramsHashHex: '44'.repeat(32),
+  networkMagicHex: 'f9beb4d9',
+  builderBinarySha256Hex: '55'.repeat(32),
+  builderGitCommit: '0'.repeat(40),
+  proofVersion: 4,
+};
 
 describe('database proof Bitcoin anchors', () => {
   it('returns the tip as the only endpoint of a snapshot', () => {

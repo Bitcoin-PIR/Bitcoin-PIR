@@ -119,7 +119,7 @@ describe('roundProfilesEqual / leakageProfilesEqual', () => {
 
   it('different backend tag makes profiles unequal', () => {
     const a: LeakageProfile = { backend: 'onion', rounds: [] };
-    const b: LeakageProfile = { backend: 'dpf', rounds: [] };
+    const b: LeakageProfile = { backend: 'oram', rounds: [] };
     expect(leakageProfilesEqual(a, b)).toBe(false);
   });
 });

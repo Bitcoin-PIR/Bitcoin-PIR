@@ -581,54 +581,6 @@ fn assert_attested_and_bound(
 }
 
 #[tokio::test]
-async fn dpf_client_attests_and_upgrades_both_servers_to_the_hybrid_channel() {
-    let (server0, log0) = HybridServer::new(0x11);
-    let (server1, log1) = HybridServer::new(0x22);
-    let mut client = crate::DpfClient::new("mock://0", "mock://1");
-    client.connect_with_transport(Box::new(server0), Box::new(server1));
-
-    let (seeds0, seeds1) = (HybridSeeds::new(1), HybridSeeds::new(2));
-    let att0 = client.attest_v3(0, seeds0.attest_nonce()).await.unwrap();
-    let att1 = client.attest_v3(1, seeds1.attest_nonce()).await.unwrap();
-    // Each attestation came from its own server.
-    assert_ne!(
-        att0.response.server_static_pub,
-        att1.response.server_static_pub
-    );
-    assert_ne!(
-        att0.response.server_static_kem_ek,
-        att1.response.server_static_kem_ek
-    );
-    assert!(client.attest_v3(2, [0u8; 32]).await.is_err());
-
-    client
-        .upgrade_to_secure_channel_v2_with_seeds(
-            att0.response.server_static_pub,
-            &att0.response.server_static_kem_ek,
-            seeds0.x25519,
-            seeds0.kem,
-            [0x71u8; MLKEM768_ENCAP_RAND_LEN],
-            [0x72u8; 32],
-            att1.response.server_static_pub,
-            &att1.response.server_static_kem_ek,
-            seeds1.x25519,
-            seeds1.kem,
-            [0x73u8; MLKEM768_ENCAP_RAND_LEN],
-            [0x74u8; 32],
-        )
-        .await
-        .unwrap();
-    assert_attested_and_bound(&att0, &seeds0, &log0);
-    assert_attested_and_bound(&att1, &seeds1, &log1);
-
-    // Traffic after the upgrade is sealed, and each server opens its own.
-    client.present_api_key(0, "key-zero").await.unwrap();
-    client.present_api_key(1, "key-one").await.unwrap();
-    assert_eq!(log0.lock().unwrap().api_keys, [b"key-zero".to_vec()]);
-    assert_eq!(log1.lock().unwrap().api_keys, [b"key-one".to_vec()]);
-}
-
-#[tokio::test]
 async fn single_server_clients_attest_and_upgrade_to_the_hybrid_channel() {
     // Direct ORAM.
     let (server, log) = HybridServer::new(0x41);

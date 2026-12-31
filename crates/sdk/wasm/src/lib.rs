@@ -32,20 +32,6 @@ use pir_sdk::{
 };
 use wasm_bindgen::prelude::*;
 
-/// Per-bucket bin Merkle verifier — pure SHA-256 walk exposed to JS.
-///
-/// The tree-top parser, leaf/parent hash primitives, and the item-level walk
-/// from leaf → cached root, for callers that run the padded sibling fetch
-/// themselves.
-///
-/// See `merkle_verify.rs` for the JS usage pattern.
-pub mod merkle_verify;
-pub use merkle_verify::{
-    bucket_merkle_leaf_hash, bucket_merkle_parent_n, bucket_merkle_sha256,
-    verify_bucket_merkle_item, xor_buffers, WasmBucketMerkleTreeTops, BUCKET_MERKLE_ARITY,
-    BUCKET_MERKLE_SIB_ROW_SIZE,
-};
-
 /// Nostr service-directory verification (`docs/DIRECTORY_PROTOCOL.md`):
 /// JavaScript fetches the relay events, Rust verifies them, compares relay
 /// views and advances the rollback floors.
@@ -57,16 +43,9 @@ pub use directory::{directory_catalog_requests_v1, verify_directory_catalog_v1};
 pub mod standalone_channel;
 pub use standalone_channel::{WasmStandaloneSecureChannelV1, WasmStandaloneSecureChannelV2};
 
-/// Async PIR clients (`WasmDpfClient` / `WasmOramClient`) wrapping the
-/// native `pir-sdk-client` structs. On wasm32 they use
-/// `WasmWebSocketTransport` under the hood; on native (for unit tests)
-/// they use the tokio-tungstenite transport from `pir-sdk-client`.
-///
-/// `WasmOnionClient` is not implemented — the upstream `onionpir` crate
-/// depends on C++/SEAL which does not compile to wasm32. Browsers that
-/// want OnionPIR must keep the TypeScript client for now.
+/// Async PIR client (`WasmOramClient`) wrapping `pir-sdk-client::OramClient`.
 pub mod client;
-pub use client::{WasmDatabaseProof, WasmDpfClient, WasmOramClient, WasmSyncResult};
+pub use client::{WasmDatabaseProof, WasmOramClient};
 
 /// Phase 2+ observability bridge — exposes `pir_sdk::AtomicMetrics` to
 /// JavaScript so a browser tools panel / dashboard can poll live PIR
@@ -274,7 +253,7 @@ pub struct WasmDatabaseCatalog {
 
 impl WasmDatabaseCatalog {
     /// Wrap a natively-built [`DatabaseCatalog`] (e.g. from
-    /// `DpfClient::fetch_catalog`) without re-serialising through JSON.
+    /// `OramClient::fetch_catalog`) without re-serialising through JSON.
     /// Visible within the crate only — the public JS constructors are
     /// `new()` and `fromJson()`.
     pub(crate) fn from_native(catalog: DatabaseCatalog) -> Self {
@@ -307,13 +286,13 @@ impl WasmDatabaseCatalog {
     ///       "indexK": 75,
     ///       "chunkK": 80,
     ///       "tagSeed": "0x123456789abcdef0",
-    ///       "schemaVersion": 3
+    ///       "schemaVersion": 4
     ///     }
     ///   ]
     /// }
     /// ```
     ///
-    /// Every entry must state `schemaVersion: 3` (32-byte script hashes,
+    /// Every entry must state `schemaVersion: 4` (32-byte script hashes,
     /// 8-byte tags); an entry without it, or with another schema, is an
     /// error.
     #[wasm_bindgen(js_name = fromJson)]
@@ -366,18 +345,6 @@ impl WasmDatabaseCatalog {
                 index_k: db_val.get("indexK").and_then(|v| v.as_u64()).unwrap_or(75) as u8,
                 chunk_k: db_val.get("chunkK").and_then(|v| v.as_u64()).unwrap_or(80) as u8,
                 tag_seed: parse_tag_seed(db_val.get("tagSeed")),
-                dpf_n_index: db_val
-                    .get("dpfNIndex")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(17) as u8,
-                dpf_n_chunk: db_val
-                    .get("dpfNChunk")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(18) as u8,
-                has_bucket_merkle: db_val
-                    .get("hasBucketMerkle")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
                 // Chain-anchored cuckoo seeds + anchor (from the binary
                 // catalog ext section, surfaced via JSON by the TS layer).
                 // Default to legacy (0 seeds, no anchor) when absent.
@@ -428,13 +395,9 @@ fn database_info_to_json(db: &DatabaseInfo) -> serde_json::Value {
         "indexK": db.index_k,
         "chunkK": db.chunk_k,
         "tagSeed": format!("0x{:016x}", db.tag_seed),
-        "dpfNIndex": db.dpf_n_index,
-        "dpfNChunk": db.dpf_n_chunk,
-        "hasBucketMerkle": db.has_bucket_merkle,
         "schemaVersion": DB_SCHEMA_FIELDS[0].1,
         "scriptHashLength": DB_SCHEMA_FIELDS[1].1,
         "tagSize": DB_SCHEMA_FIELDS[2].1,
-        "indexSlotSize": DB_SCHEMA_FIELDS[3].1,
         "indexMasterSeed": format!("0x{:016x}", db.index_master_seed),
         "chunkMasterSeed": format!("0x{:016x}", db.chunk_master_seed),
         // Chain anchor surfaced for the UI: the block hash + height the
@@ -449,19 +412,18 @@ fn database_info_to_json(db: &DatabaseInfo) -> serde_json::Value {
 }
 
 /// The schema fields of a catalog JSON entry and the one value each has:
-/// 32-byte script hashes, 8-byte INDEX tags, 13-byte INDEX slots.
-const DB_SCHEMA_FIELDS: [(&str, u64); 4] = [
+/// DB V4 (32-byte script hashes, 8-byte INDEX tags).
+const DB_SCHEMA_FIELDS: [(&str, u64); 3] = [
     ("schemaVersion", pir_sdk::DB_SCHEMA_VERSION as u64),
     (
         "scriptHashLength",
         pir_core::params::SCRIPT_HASH_V3_SIZE as u64,
     ),
     ("tagSize", pir_core::params::TAG_V3_SIZE as u64),
-    ("indexSlotSize", pir_core::params::INDEX_SLOT_V3_SIZE as u64),
 ];
 
 /// Check the schema fields of one catalog JSON entry. `schemaVersion` (or
-/// `schema_version`) must be present and be the number 3; a width, when
+/// `schema_version`) must be present and be the number 4; a width, when
 /// present, must be that schema's. An entry that does not say which schema
 /// it has is not given one.
 fn check_db_schema(db: &serde_json::Value) -> Result<(), String> {
@@ -597,14 +559,6 @@ pub fn compute_sync_plan(
 #[wasm_bindgen]
 pub struct WasmQueryResult {
     inner: QueryResult,
-}
-
-impl WasmQueryResult {
-    /// Wrap a natively-built [`QueryResult`] without re-serialising
-    /// through JSON.
-    pub(crate) fn from_native(result: QueryResult) -> Self {
-        Self { inner: result }
-    }
 }
 
 #[wasm_bindgen]

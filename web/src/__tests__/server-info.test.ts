@@ -13,12 +13,10 @@ describe('parseServerInfoJson', () => {
     index_k: 75,
     chunk_k: 80,
     tag_seed: '0x71a2ef38b4c90d15',
-    index_dpf_n: 20,
-    chunk_dpf_n: 21,
-    index_slots_per_bin: 4,
-    index_slot_size: 13,
-    chunk_slots_per_bin: 3,
-    chunk_slot_size: 44,
+    index_slots_per_bin: 494,
+    index_slot_size: 15,
+    chunk_slots_per_bin: 1,
+    chunk_slot_size: 7680,
     role: 'primary',
   });
 
@@ -29,12 +27,10 @@ describe('parseServerInfoJson', () => {
     expect(info.index_k).toBe(75);
     expect(info.chunk_k).toBe(80);
     expect(info.tag_seed).toBe(0x71a2ef38b4c90d15n);
-    expect(info.index_dpf_n).toBe(20);
-    expect(info.chunk_dpf_n).toBe(21);
-    expect(info.index_slots_per_bin).toBe(4);
-    expect(info.index_slot_size).toBe(13);
-    expect(info.chunk_slots_per_bin).toBe(3);
-    expect(info.chunk_slot_size).toBe(44);
+    expect(info.index_slots_per_bin).toBe(494);
+    expect(info.index_slot_size).toBe(15);
+    expect(info.chunk_slots_per_bin).toBe(1);
+    expect(info.chunk_slot_size).toBe(7680);
     expect(info.role).toBe('primary');
     expect(info.onionpir).toBeUndefined();
   });
@@ -52,12 +48,10 @@ describe('parseServerInfoJson', () => {
       index_k: 75,
       chunk_k: 80,
       tag_seed: '0x71a2ef38b4c90d15',
-      index_dpf_n: 20,
-      chunk_dpf_n: 21,
-      index_slots_per_bin: 4,
-      index_slot_size: 13,
-      chunk_slots_per_bin: 3,
-      chunk_slot_size: 44,
+      index_slots_per_bin: 494,
+      index_slot_size: 15,
+      chunk_slots_per_bin: 1,
+      chunk_slot_size: 7680,
       role: 'primary',
       onionpir: {
         total_packed_entries: 262144,
@@ -104,17 +98,16 @@ describe('parseServerInfoJson', () => {
 // ─── decodeDatabaseCatalog ──────────────────────────────────────────────────
 
 describe('decodeDatabaseCatalog', () => {
-  /** Helper: build a catalog binary buffer. */
+  /** Helper: build a catalog binary buffer (DB V4, 26 fixed bytes). */
   function buildCatalogEntry(opts: {
     dbId: number; dbType: number; name: string;
     baseHeight: number; height: number;
     indexBins: number; chunkBins: number;
     indexK: number; chunkK: number;
-    tagSeed: bigint; dpfNIndex: number; dpfNChunk: number;
-    hasBucketMerkle?: boolean;
+    tagSeed: bigint;
   }): Uint8Array {
     const nameBytes = new TextEncoder().encode(opts.name);
-    const buf = new Uint8Array(3 + nameBytes.length + 4 + 4 + 4 + 4 + 1 + 1 + 8 + 1 + 1 + 1);
+    const buf = new Uint8Array(3 + nameBytes.length + 4 + 4 + 4 + 4 + 1 + 1 + 8);
     const dv = new DataView(buf.buffer);
     let pos = 0;
     buf[pos++] = opts.dbId;
@@ -128,9 +121,6 @@ describe('decodeDatabaseCatalog', () => {
     buf[pos++] = opts.indexK;
     buf[pos++] = opts.chunkK;
     dv.setBigUint64(pos, opts.tagSeed, true); pos += 8;
-    buf[pos++] = opts.dpfNIndex;
-    buf[pos++] = opts.dpfNChunk;
-    buf[pos++] = opts.hasBucketMerkle ? 1 : 0;
     return buf;
   }
 
@@ -143,13 +133,13 @@ describe('decodeDatabaseCatalog', () => {
     return buf;
   }
 
-  const DB_V3 = [3, 32, 8];
+  const DB_V4 = [4, 32, 8];
 
   /** A catalog response: the entries, then the seed section (0x01) and the
    * schema section (0x02) when `schemas` is given. */
   function buildCatalog(
     entries: Uint8Array[],
-    schemas: number[][] | null = entries.map(() => DB_V3),
+    schemas: number[][] | null = entries.map(() => DB_V4),
     seeds: Uint8Array[] = entries.map(() => seedExtension()),
   ): Uint8Array {
     const bytes: number[] = [entries.length];
@@ -169,7 +159,6 @@ describe('decodeDatabaseCatalog', () => {
     indexBins: 1048576, chunkBins: 2097152,
     indexK: 75, chunkK: 80,
     tagSeed: 0x71a2ef38b4c90d15n,
-    dpfNIndex: 20, dpfNChunk: 21,
   });
   const entry1 = buildCatalogEntry({
     dbId: 1, dbType: 1, name: 'delta_940611_944000',
@@ -177,13 +166,12 @@ describe('decodeDatabaseCatalog', () => {
     indexBins: 4096, chunkBins: 8192,
     indexK: 75, chunkK: 80,
     tagSeed: 0xaabbccdd11223344n,
-    dpfNIndex: 12, dpfNChunk: 13,
   });
 
   it('decodes catalog with 1 full + 1 delta database', () => {
     const catalog = decodeDatabaseCatalog(buildCatalog(
       [entry0, entry1],
-      [DB_V3, DB_V3],
+      [DB_V4, DB_V4],
       [seedExtension(0x0102030405060708n, 0x1112131415161718n), seedExtension()],
     ));
 
@@ -198,12 +186,9 @@ describe('decodeDatabaseCatalog', () => {
     expect(db0.indexBinsPerTable).toBe(1048576);
     expect(db0.chunkBinsPerTable).toBe(2097152);
     expect(db0.tagSeed).toBe(0x71a2ef38b4c90d15n);
-    expect(db0.dpfNIndex).toBe(20);
-    expect(db0.dpfNChunk).toBe(21);
-    expect(db0.hasBucketMerkle).toBe(false);
     expect(db0.indexMasterSeed).toBe(0x0102030405060708n);
     expect(db0.chunkMasterSeed).toBe(0x1112131415161718n);
-    expect(db0.schemaVersion).toBe(3);
+    expect(db0.schemaVersion).toBe(4);
 
     const db1 = catalog.databases[1];
     expect(db1.dbId).toBe(1);
@@ -214,28 +199,25 @@ describe('decodeDatabaseCatalog', () => {
     expect(db1.indexBinsPerTable).toBe(4096);
     expect(db1.chunkBinsPerTable).toBe(8192);
     expect(db1.tagSeed).toBe(0xaabbccdd11223344n);
-    expect(db1.dpfNIndex).toBe(12);
-    expect(db1.dpfNChunk).toBe(13);
-    expect(db1.hasBucketMerkle).toBe(false);
-    expect(db1.schemaVersion).toBe(3);
+    expect(db1.schemaVersion).toBe(4);
   });
 
   it('rejects a catalog that lists a database of another schema', () => {
-    // A DB V2 database beside a DB V3 one, in either position.
-    expect(() => decodeDatabaseCatalog(buildCatalog([entry0, entry1], [[2, 20, 8], DB_V3])))
-      .toThrow('db_id 0 is not a DB V3 database (schema tuple 2,20,8)');
-    expect(() => decodeDatabaseCatalog(buildCatalog([entry0, entry1], [DB_V3, [2, 20, 8]])))
-      .toThrow('db_id 1 is not a DB V3 database (schema tuple 2,20,8)');
-    // Malformed tuples: a DB V3 version with another key or tag width, and
+    // A DB V3 database beside a DB V4 one, in either position.
+    expect(() => decodeDatabaseCatalog(buildCatalog([entry0, entry1], [[3, 32, 8], DB_V4])))
+      .toThrow('db_id 0 is not a DB V4 database (schema tuple 3,32,8)');
+    expect(() => decodeDatabaseCatalog(buildCatalog([entry0, entry1], [DB_V4, [3, 32, 8]])))
+      .toThrow('db_id 1 is not a DB V4 database (schema tuple 3,32,8)');
+    // Malformed tuples: a DB V4 version with another key or tag width, and
     // an unknown version.
-    for (const tuple of [[3, 20, 8], [3, 32, 16], [4, 32, 8], [0, 0, 0]]) {
+    for (const tuple of [[4, 20, 8], [4, 32, 16], [2, 20, 8], [5, 32, 8], [0, 0, 0]]) {
       expect(() => decodeDatabaseCatalog(buildCatalog([entry0], [tuple])))
-        .toThrow('db_id 0 is not a DB V3 database');
+        .toThrow('db_id 0 is not a DB V4 database');
     }
   });
 
   it('rejects a catalog without the schema section', () => {
-    // What a server holding no DB V3 database answers: entries and seeds only.
+    // What a server holding no DB V4 database answers: entries and seeds only.
     expect(() => decodeDatabaseCatalog(buildCatalog([entry0], null)))
       .toThrow('Database catalog has no schema section');
     // Entries alone.
@@ -254,21 +236,6 @@ describe('decodeDatabaseCatalog', () => {
     const seedsOnly = buildCatalog([entry0, entry1], null);
     expect(() => decodeDatabaseCatalog(seedsOnly.slice(0, seedsOnly.length - 1)))
       .toThrow('Truncated catalog seed extension');
-  });
-
-  it('decodes catalog with hasBucketMerkle flag', () => {
-    const merkleEntry = buildCatalogEntry({
-      dbId: 0, dbType: 0, name: 'main',
-      baseHeight: 0, height: 940611,
-      indexBins: 1048576, chunkBins: 2097152,
-      indexK: 75, chunkK: 80,
-      tagSeed: 0x71a2ef38b4c90d15n,
-      dpfNIndex: 20, dpfNChunk: 21,
-      hasBucketMerkle: true,
-    });
-
-    const catalog = decodeDatabaseCatalog(buildCatalog([merkleEntry]));
-    expect(catalog.databases[0].hasBucketMerkle).toBe(true);
   });
 
   it('decodes empty catalog', () => {
@@ -311,7 +278,7 @@ describe('fetchDatabaseCatalog', () => {
     const { ws, opcodes } = scripted(ERROR, [0x02, EMPTY]);
     const rounds: number[][] = [];
     await expect(fetchDatabaseCatalog(ws, (req, resp) => rounds.push([req, resp])))
-      .rejects.toThrow('does not serve DB V3 databases');
+      .rejects.toThrow('does not serve DB V4 databases');
     expect(opcodes).toEqual([0x16]);
     expect(rounds).toHaveLength(1);
   });
@@ -324,11 +291,10 @@ describe('fetchDatabaseCatalog', () => {
 });
 
 describe('databaseCatalogFromWasmJson', () => {
-  const DB_V3_JSON = { schemaVersion: 3, scriptHashLength: 32, tagSize: 8, indexSlotSize: 13 };
+  const DB_V4_JSON = { schemaVersion: 4, scriptHashLength: 32, tagSize: 8 };
   const entry = {
     dbId: 0, dbType: 0, name: 'main', baseHeight: 0, height: 976083,
     indexBins: 4096, chunkBins: 8192, indexK: 75, chunkK: 80, tagSeed: '0x1',
-    dpfNIndex: 12, dpfNChunk: 13,
   };
 
   it('preserves the post-channel native catalog fields used by sync planning', () => {
@@ -344,14 +310,11 @@ describe('databaseCatalogFromWasmJson', () => {
         indexK: 75,
         chunkK: 80,
         tagSeed: '0xaabbccdd11223344',
-        dpfNIndex: 12,
-        dpfNChunk: 13,
-        hasBucketMerkle: true,
         indexMasterSeed: '0x0102030405060708',
         chunkMasterSeed: '0x1112131415161718',
         anchorKind: 2,
         anchorHex: 'ab'.repeat(72),
-        ...DB_V3_JSON,
+        ...DB_V4_JSON,
       }],
     });
 
@@ -364,33 +327,32 @@ describe('databaseCatalogFromWasmJson', () => {
       tagSeed: 0xaabbccdd11223344n,
       indexMasterSeed: 0x0102030405060708n,
       chunkMasterSeed: 0x1112131415161718n,
-      hasBucketMerkle: true,
       anchorKind: 2,
       anchorHex: 'ab'.repeat(72),
-      schemaVersion: 3,
+      schemaVersion: 4,
     })]);
   });
 
-  it('accepts DB V3 entries only', () => {
-    expect(databaseCatalogFromWasmJson({ databases: [{ ...entry, ...DB_V3_JSON }] }).databases)
-      .toEqual([expect.objectContaining({ dbId: 0, schemaVersion: 3 })]);
-    // No schema fields is what a DB V2 entry looks like.
+  it('accepts DB V4 entries only', () => {
+    expect(databaseCatalogFromWasmJson({ databases: [{ ...entry, ...DB_V4_JSON }] }).databases)
+      .toEqual([expect.objectContaining({ dbId: 0, schemaVersion: 4 })]);
+    // No schema fields is what an older entry looks like.
     expect(() => databaseCatalogFromWasmJson({ databases: [entry] }))
-      .toThrow('db_id 0) is not a DB V3 database: schemaVersion is absent');
+      .toThrow('db_id 0) is not a DB V4 database: schemaVersion is absent');
     for (const [field, value] of [
-      ['schemaVersion', 2], ['scriptHashLength', 20], ['tagSize', 16], ['indexSlotSize', 21],
+      ['schemaVersion', 3], ['scriptHashLength', 20], ['tagSize', 16],
     ] as const) {
       expect(() => databaseCatalogFromWasmJson({
-        databases: [{ ...entry, ...DB_V3_JSON, [field]: value }],
-      })).toThrow(`is not a DB V3 database: ${field} is ${value}`);
+        databases: [{ ...entry, ...DB_V4_JSON, [field]: value }],
+      })).toThrow(`is not a DB V4 database: ${field} is ${value}`);
     }
     // One other-schema entry rejects the whole catalog.
     expect(() => databaseCatalogFromWasmJson({
       databases: [
-        { ...entry, ...DB_V3_JSON },
-        { ...entry, dbId: 1, schemaVersion: 2, scriptHashLength: 20, tagSize: 8, indexSlotSize: 13 },
+        { ...entry, ...DB_V4_JSON },
+        { ...entry, dbId: 1, schemaVersion: 3, scriptHashLength: 32, tagSize: 8 },
       ],
-    })).toThrow('db_id 1) is not a DB V3 database');
+    })).toThrow('db_id 1) is not a DB V4 database');
   });
 
   it('rejects a malformed catalog instead of silently planning against defaults', () => {

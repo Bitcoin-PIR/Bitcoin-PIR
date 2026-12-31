@@ -1,5 +1,4 @@
 use super::*;
-use crate::gas::TableKind;
 
 const BE2: Access = Access::BestEffort {
     free_concurrency: 2,
@@ -39,53 +38,34 @@ fn modes_parse_and_print_round_trip() {
 }
 
 #[test]
-fn every_op_has_a_backend_and_tree_tops_follow_dpf() {
-    assert_eq!(MeteredOp::DpfIndexRound.backend(), Backend::Dpf);
-    assert_eq!(
-        MeteredOp::DpfSiblingPass {
-            table: TableKind::Chunk,
-            level: 1
-        }
-        .backend(),
-        Backend::Dpf
-    );
+fn every_op_has_a_backend() {
+    assert_eq!(MeteredOp::OnionRegisterKeys.backend(), Backend::Onion);
     assert_eq!(MeteredOp::OnionTreeTops.backend(), Backend::Onion);
     assert_eq!(MeteredOp::OramLookup.backend(), Backend::Oram);
 
     let mut policy = AccessPolicy::uniform(Access::Paid);
     assert_eq!(
-        policy.for_op(MeteredOp::TreeTops),
-        (Backend::Dpf, Access::Paid)
-    );
-    policy.set(Backend::Dpf, BE2);
-    assert_eq!(policy.for_op(MeteredOp::TreeTops), (Backend::Dpf, BE2));
-    policy.set(Backend::Dpf, Access::Free);
-    assert_eq!(
-        policy.for_op(MeteredOp::TreeTops),
-        (Backend::Dpf, Access::Free)
-    );
-    // Onion tree tops stay with Onion.
-    assert_eq!(
         policy.for_op(MeteredOp::OnionTreeTops),
         (Backend::Onion, Access::Paid)
+    );
+    policy.set(Backend::Onion, BE2);
+    assert_eq!(
+        policy.for_op(MeteredOp::OnionTreeTops),
+        (Backend::Onion, BE2)
     );
 }
 
 #[test]
 fn production_policy_publishes_and_resolves() {
     let mut policy = AccessPolicy::uniform(Access::Paid);
-    policy.set(Backend::Dpf, BE2);
     policy.set(Backend::Oram, BE2);
     assert!(policy.any_paid());
     assert!(!policy.all_free());
-    assert_eq!(
-        policy.to_string(),
-        "dpf=best-effort:2 onion=paid oram=best-effort:2"
-    );
+    assert_eq!(policy.to_string(), "onion=paid oram=best-effort:2");
     let json = serde_json::to_string(&policy.published()).unwrap();
     assert_eq!(
         json,
-        r#"{"dpf":{"mode":"best-effort","free_concurrency":2},"onion":{"mode":"paid"},"oram":{"mode":"best-effort","free_concurrency":2}}"#
+        r#"{"onion":{"mode":"paid"},"oram":{"mode":"best-effort","free_concurrency":2}}"#
     );
     let parsed: PublishedAccess = serde_json::from_str(&json).unwrap();
     assert_eq!(PublishedAccess::resolve(Some(&parsed), true), policy);
@@ -106,7 +86,7 @@ fn a_server_without_the_field_falls_back_to_the_legacy_flag() {
     )
     .unwrap();
     let resolved = PublishedAccess::resolve(Some(&partial), true);
-    assert_eq!(resolved.get(Backend::Dpf), Access::Paid);
+    assert_eq!(resolved.get(Backend::Onion), Access::Paid);
     assert_eq!(
         resolved.get(Backend::Oram),
         Access::BestEffort {
@@ -121,7 +101,7 @@ fn a_server_without_the_field_falls_back_to_the_legacy_flag() {
 #[test]
 fn busy_refusals_are_recognised_by_prefix() {
     assert!(is_free_lane_busy(
-        "free capacity busy: dpf serves 2 free frame(s) at a time"
+        "free capacity busy: onion serves 2 free frame(s) at a time"
     ));
     assert!(!is_free_lane_busy("insufficient gas: this frame needs 25"));
 }

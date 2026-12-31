@@ -43,13 +43,11 @@ pub struct DirectoryHealthV1 {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
 pub enum DirectoryBackendV1 {
-    Dpf = 1,
     Onion = 3,
     Oram = 4,
 }
 
-/// DPF slot of the server (`role` in `GET_INFO_JSON`): the primary serves
-/// DPF server 0, the secondary serves DPF server 1.
+/// Server role (`role` in `GET_INFO_JSON`).
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -557,8 +555,7 @@ pub(crate) fn catalog_hint_to_wire(hint: &DirectoryCatalogHintV1) -> DirectoryCa
 }
 
 /// Hints are strictly sorted by `(backend, access)`, unique per backend, and
-/// carry one role and one attestation claim for the whole entry: a server has
-/// exactly one DPF slot and one attestation tier.
+/// carry one role and one attestation claim for the whole entry.
 pub(crate) fn validate_catalog_hints(
     hints: &[DirectoryCatalogHintV1],
 ) -> Result<(), DirectoryErrorV1> {
@@ -593,11 +590,10 @@ fn catalog_hint_key(hint: &DirectoryCatalogHintV1) -> (u8, u8) {
 }
 
 impl DirectoryBackendV1 {
-    pub const ALL: [Self; 3] = [Self::Dpf, Self::Onion, Self::Oram];
+    pub const ALL: [Self; 2] = [Self::Onion, Self::Oram];
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Dpf => "dpf",
             Self::Onion => "onion",
             Self::Oram => "oram",
         }

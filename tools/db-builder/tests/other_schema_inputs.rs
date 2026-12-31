@@ -1,4 +1,4 @@
-//! Every stage builds DB V3 only: an input that is not marked DB V3, a
+//! Every stage builds DB V4 only: an input that is not marked DB V4, a
 //! header of another schema, a build without a chain anchor and the
 //! `--schema-v3` option are refused before anything is written.
 
@@ -9,7 +9,6 @@ fn run(bin: &str, args: &[&str]) -> Output {
     Command::new(bin).args(args).output().unwrap()
 }
 
-/// The stage failed with `why` on stderr and left none of `outputs` behind.
 fn refused(output: Output, why: &str, dir: &Path, outputs: &[&str]) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "the stage ran: {stderr}");
@@ -21,9 +20,6 @@ fn refused(output: Output, why: &str, dir: &Path, outputs: &[&str]) {
 
 const ANCHOR: [u8; 36] = [0x3c; 36];
 
-/// A flat UTXO set of DB V2: 68-byte records with 20-byte HASH160 keys and
-/// no schema marker. 340 records are 23,120 bytes, which is also 289 records
-/// of 80 bytes.
 #[test]
 fn an_unmarked_utxo_set_is_refused() {
     let root = tempfile::tempdir().unwrap();
@@ -36,20 +32,18 @@ fn an_unmarked_utxo_set_is_refused() {
             env!("CARGO_BIN_EXE_gen_1_build_utxo_chunks"),
             &["--data-dir", d],
         ),
-        "not marked DB V3",
+        "not marked DB V4",
         dir,
         &["utxo_chunks_nodust.bin", "utxo_chunks_index_nodust.bin"],
     );
     refused(
         run(env!("CARGO_BIN_EXE_gen_1_onion"), &["--data-dir", d]),
-        "not marked DB V3",
+        "not marked DB V4",
         dir,
         &["onion_packed_entries.bin", "onion_index.bin"],
     );
 }
 
-/// OnionPIR index records without the marker, and marked records without the
-/// chain anchor the seeds are derived from.
 #[test]
 fn the_onion_cuckoo_stages_need_marked_records_and_an_anchor() {
     let root = tempfile::tempdir().unwrap();
@@ -70,26 +64,24 @@ fn the_onion_cuckoo_stages_need_marked_records_and_an_anchor() {
     for (bin, output) in stages {
         refused(
             run(bin, &["--data-dir", d]),
-            "not marked DB V3",
+            "not marked DB V4",
             dir,
             &[output],
         );
     }
 }
 
-/// `onion_index_meta.bin` under the DB V2 snapshot magic: the Merkle stage
-/// leaves the bins alone.
 #[test]
-fn the_onion_merkle_stage_refuses_a_db_v2_header() {
+fn the_onion_merkle_stage_refuses_a_db_v3_header() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     let entry_size = onionpir::params_info(0).entry_size as usize;
     let bins = vec![5u8; 2 * entry_size];
     std::fs::write(dir.join("onion_index_bins.bin"), &bins).unwrap();
     std::fs::write(dir.join("onion_packed_entries.bin"), &bins).unwrap();
-    // K = 2, 2 cuckoo hashes, slots per bin, 1 bin per group, two seeds,
-    // 15-byte slots, the anchor.
-    let mut meta = 0xBA7C_0011_0000_0002u64.to_le_bytes().to_vec();
+    let mut meta = (0xBA7C_0010_0000_0002u64 ^ 0x0000_0003_0000_0000)
+        .to_le_bytes()
+        .to_vec();
     for word in [2u32, 2, 512, 1] {
         meta.extend_from_slice(&word.to_le_bytes());
     }
@@ -103,7 +95,7 @@ fn the_onion_merkle_stage_refuses_a_db_v2_header() {
             env!("CARGO_BIN_EXE_gen_4_build_merkle_onion"),
             &["--data-dir", dir.to_str().unwrap()],
         ),
-        "is not a DB V3 Onion INDEX header",
+        "is not a DB V4 Onion INDEX header",
         dir,
         &["merkle_onion_tree_tops.bin", "merkle_onion_root.bin"],
     );
@@ -117,8 +109,6 @@ fn the_onion_merkle_stage_refuses_a_db_v2_header() {
     );
 }
 
-/// The schema is not an option: a caller that passes the switch is told so
-/// instead of having it read as a path or dropped.
 #[test]
 fn the_schema_switch_is_not_an_option() {
     let root = tempfile::tempdir().unwrap();
@@ -148,10 +138,6 @@ fn the_schema_switch_is_not_an_option() {
         (
             env!("CARGO_BIN_EXE_gen_4_build_merkle_onion"),
             &["--data-dir", d, "--schema-v3"],
-        ),
-        (
-            env!("CARGO_BIN_EXE_build_cuckoo_generic"),
-            &["chunk", "chunks.bin", "index.bin", "out.bin", "--schema-v3"],
         ),
         (
             env!("CARGO_BIN_EXE_delta_gen_0"),

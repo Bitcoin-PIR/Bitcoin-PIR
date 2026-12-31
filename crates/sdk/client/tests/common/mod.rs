@@ -1,23 +1,9 @@
 //! Live-server session helpers shared by the integration tests.
-//!
-//! The public PIR deployment (`wss://weikeng1.bitcoinpir.org` /
-//! `wss://bitcoin-pir-weikeng-laptop.chenweikeng.com`) serves PIR over an X25519 encrypted
-//! channel: a client attests, upgrades to the secure channel, installs the
-//! verified database proof, and queries. There is no policy fetch, no
-//! proof-of-work, and no authorization round — free queries are open.
-//!
-//! The helpers in this module run that session sequence so the live
-//! integration tests keep exercising the real backend paths against the
-//! production deployment (the same servers the web client uses).
-//!
-//! If a provider's attestation or database proof does not verify, the
-//! helper returns an error and the test fails rather than silently skipping
-//! the backend path.
 
 #![allow(dead_code)]
 
 use pir_sdk::{PirError, PirResult};
-use pir_sdk_client::{DatabaseProofPolicy, DpfClient, OnionClient};
+use pir_sdk_client::{DatabaseProofPolicy, OnionClient};
 
 fn fresh_32() -> PirResult<[u8; 32]> {
     let mut bytes = [0u8; 32];
@@ -28,8 +14,6 @@ fn fresh_32() -> PirResult<[u8; 32]> {
 }
 
 /// Operator-issued API key from `PIR_API_KEY` (docs/CREDITS.md "API keys").
-/// When set, every leg presents it once its secure channel is open, so
-/// backends that production charges for serve the suite unmetered.
 pub fn api_key() -> Option<String> {
     std::env::var("PIR_API_KEY")
         .ok()
@@ -37,52 +21,7 @@ pub fn api_key() -> Option<String> {
         .filter(|key| !key.is_empty())
 }
 
-/// A server's attested channel key; an all-zero key means no channel.
-fn channel_key(key: [u8; 32], label: &str) -> PirResult<[u8; 32]> {
-    if key.iter().all(|b| *b == 0) {
-        return Err(PirError::VerificationFailed(format!(
-            "{label} attestation returned all-zero server static pubkey"
-        )));
-    }
-    Ok(key)
-}
-
-/// Complete the live session sequence for a DPF two-server query: install
-/// the database proof, attest both servers and open the secure channel
-/// (server0 = Hetzner, server1 = pir2).
-pub async fn admit_dpf_live(
-    client: &mut DpfClient,
-    db_id: u8,
-    proof_policy: &DatabaseProofPolicy,
-) -> PirResult<()> {
-    let roots = client.verify_database_proof(db_id, proof_policy).await?;
-    client.install_verified_database_roots(roots)?;
-    let key0 = channel_key(
-        client
-            .attest(0, fresh_32()?)
-            .await?
-            .response
-            .server_static_pub,
-        "server0",
-    )?;
-    let key1 = channel_key(
-        client
-            .attest(1, fresh_32()?)
-            .await?
-            .response
-            .server_static_pub,
-        "server1",
-    )?;
-    client.upgrade_to_secure_channel(key0, key1).await?;
-    if let Some(key) = api_key() {
-        client.present_api_key(0, &key).await?;
-        client.present_api_key(1, &key).await?;
-    }
-    Ok(())
-}
-
-/// The database the live tests query: the best full snapshot of the
-/// catalog.
+/// The database the live tests query: the best full snapshot of the catalog.
 #[allow(dead_code)]
 pub fn main_db(catalog: &pir_sdk::DatabaseCatalog) -> PirResult<&pir_sdk::DatabaseInfo> {
     catalog

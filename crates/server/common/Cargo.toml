@@ -39,4 +39,3 @@ serde_json = "1"
 [dev-dependencies]
 tempfile = "3"
 pir-sdk-client = { path = "../../sdk/client" }
-libdpf = { git = "https://github.com/weikengchen/libdpf.git", rev = "8ceb5903ae38c6f16a5ee92c0706dd50f5a42110" }

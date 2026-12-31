@@ -39,7 +39,7 @@ fn entry_args(assertion: PathBuf, directory_signing_key: PathBuf, out: PathBuf) 
         created_at: NOW,
         role: RoleArg::Primary,
         attestation: AttestationArg::None,
-        backends: vec!["onion=paid".into(), "dpf=best-effort".into()],
+        backends: vec!["oram=free".into(), "onion=paid".into()],
         health_class: HealthClassArg::Available,
         health_observed_bucket: NOW,
         now_unix: NOW,
@@ -94,9 +94,9 @@ fn assertion_entry_and_all_sixteen_checkpoints_roundtrip_offline() {
         verify_directory_entry_event_v1(&entry_json, publisher.public_key(), NOW).unwrap();
     let hints = verified.discovery_entry().catalog_hints();
     assert_eq!(hints.len(), 2);
-    assert_eq!(hints[0].backend, DirectoryBackendV1::Dpf);
-    assert_eq!(hints[0].access, DirectoryAccessClassV1::BestEffort);
-    assert_eq!(hints[1].backend, DirectoryBackendV1::Onion);
+    assert_eq!(hints[0].backend, DirectoryBackendV1::Onion);
+    assert_eq!(hints[0].access, DirectoryAccessClassV1::Paid);
+    assert_eq!(hints[1].backend, DirectoryBackendV1::Oram);
     assert!(hints
         .iter()
         .all(|hint| hint.role == DirectoryServerRoleV1::Primary
@@ -140,12 +140,12 @@ fn backend_hints_are_parsed_sorted_and_unique_per_backend() {
     let role = DirectoryServerRoleV1::Secondary;
     let attestation = DirectoryAttestationV1::SevSnp;
     let hints = parse_backend_hints(
-        &["oram=free".into(), "dpf=best-effort".into()],
+        &["oram=free".into(), "onion=best-effort".into()],
         role,
         attestation,
     )
     .unwrap();
-    assert_eq!(hints[0].backend, DirectoryBackendV1::Dpf);
+    assert_eq!(hints[0].backend, DirectoryBackendV1::Onion);
     assert_eq!(hints[1].backend, DirectoryBackendV1::Oram);
     assert_eq!(hints[1].access, DirectoryAccessClassV1::Free);
     assert!(hints
@@ -153,8 +153,9 @@ fn backend_hints_are_parsed_sorted_and_unique_per_backend() {
         .all(|hint| hint.role == role && hint.attestation == attestation));
     for bad in [
         vec![],
-        vec!["dpf".to_owned()],
-        vec!["dpf=free".to_owned(), "dpf=paid".to_owned()],
+        vec!["dpf=free".to_owned()],
+        vec!["onion".to_owned()],
+        vec!["onion=free".to_owned(), "onion=paid".to_owned()],
         vec!["tee-oram-v1=free".to_owned()],
         vec!["onion=cheap".to_owned()],
     ] {

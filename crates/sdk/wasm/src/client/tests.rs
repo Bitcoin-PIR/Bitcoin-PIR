@@ -9,29 +9,13 @@ fn hybrid_seeds(tag: u8) -> HybridAttestSeeds {
 }
 
 #[test]
-fn failed_reattest_clears_the_previous_handshake_seed() {
-    let mut slots: AttestSeedSlots = [Some([0x11; 32]), Some([0x22; 32])];
-    let mut hybrid: HybridAttestSeedSlots = [Some(hybrid_seeds(1)), Some(hybrid_seeds(2))];
-
-    // `begin_attest_attempt` runs before randomness or network I/O. A
-    // failure after this point leaves no older binding available, of either
-    // channel kind: the last attestation alone decides which upgrade can run.
-    begin_attest_attempt(&mut slots, &mut hybrid, 0);
-
-    assert_eq!(slots[0], None);
-    assert!(hybrid[0].is_none());
-    assert_eq!(slots[1], Some([0x22; 32]));
-    assert!(hybrid[1].is_some());
-}
-
-#[test]
 fn hybrid_attestation_seeds_are_consumed_once() {
-    let mut hybrid: HybridAttestSeedSlots = [Some(hybrid_seeds(1)), Some(hybrid_seeds(2))];
-
-    let taken = take_hybrid_attest_seeds(&mut hybrid, 1).expect("bound by attestV3");
-    assert_eq!(*taken.x25519, [2u8; 32]);
-    assert!(take_hybrid_attest_seeds(&mut hybrid, 1).is_none());
-    assert!(hybrid[0].is_some());
+    let seeds = hybrid_seeds(1);
+    assert_eq!(*seeds.x25519, [1u8; 32]);
+    let mut slot = Some(seeds);
+    let taken = slot.take().expect("bound by attestV3");
+    assert_eq!(*taken.x25519, [1u8; 32]);
+    assert!(slot.is_none());
 }
 
 #[test]
@@ -97,18 +81,6 @@ fn hybrid_server_keys_must_have_their_exact_lengths() {
 }
 
 #[test]
-fn failed_handshake_cannot_reuse_a_consumed_attestation_seed() {
-    let mut slots: AttestSeedSlots = [Some([0x31; 32]), Some([0x32; 32])];
-
-    // The real handshake starts only after this one-shot take. Simulate a
-    // later transport failure by deliberately not putting it back.
-    assert_eq!(take_attest_seed(&mut slots, 1), Some([0x32; 32]));
-
-    assert_eq!(take_attest_seed(&mut slots, 1), None);
-    assert_eq!(slots[0], Some([0x31; 32]));
-}
-
-#[test]
 fn database_proof_frame_requires_exact_length_prefix() {
     let frame = [2, 0, 0, 0, 0x0a, 0x01];
     assert_eq!(
@@ -142,7 +114,6 @@ fn database_proof_exposes_onion_entry_size() {
         height: 940_611,
         block_hash: [1; 32],
         muhash: [2; 32],
-        bucket_super_root: [3; 32],
         onion_super_root: [4; 32],
         onion_entry_size: 3328,
         onion_layout_v2: None,
@@ -155,51 +126,16 @@ fn database_proof_exposes_onion_entry_size() {
     let json = database_proof_json(&roots);
     assert_eq!(json["manifestRootHex"], "09".repeat(32));
     assert_eq!(json["onionEntrySize"], 3328);
+    assert_eq!(json["proofVersion"], 4);
+    assert!(json.get("bucketSuperRootHex").is_none());
     let proof = WasmDatabaseProof { inner: roots };
     assert_eq!(proof.manifest_root_hex(), "09".repeat(32));
     assert_eq!(proof.onion_entry_size(), 3328);
+    assert_eq!(proof.proof_version(), 4);
 }
 
 #[test]
-fn database_proof_v2_exposes_typed_onion_layout() {
-    // A layout without sibling levels in the bins: all slots, one sibling
-    // row per bin.
-    let layout = pir_db_attest::OnionQueryLayoutV2 {
-        index_slots_per_bin: 221,
-        merkle_arity: 104,
-        in_bin_merkle_levels: 0,
-        ..pir_db_attest::OnionQueryLayoutV2::v3(948_640, 10_273, 37_954, 3_328)
-    };
-    let roots = VerifiedDatabaseRoots {
-        db_id: 0,
-        manifest_root: [9; 32],
-        build_kind: pir_db_attest::BuildKind::Snapshot,
-        from_height: 0,
-        from_block_hash: [0; 32],
-        height: 948_454,
-        block_hash: [1; 32],
-        muhash: [2; 32],
-        bucket_super_root: [3; 32],
-        onion_super_root: [4; 32],
-        onion_entry_size: 3328,
-        onion_layout_v2: Some(layout),
-        params_hash: [5; 32],
-        network_magic: [0xf9, 0xbe, 0xb4, 0xd9],
-        builder_binary_sha256: [6; 32],
-        builder_git_commit: "test-v2".into(),
-    };
-
-    let json = database_proof_json(&roots);
-    assert_eq!(json["proofVersion"], 2);
-    assert_eq!(json["onionTotalPackedEntries"], 948_640);
-    let proof = WasmDatabaseProof { inner: roots };
-    assert_eq!(proof.proof_version(), 2);
-    assert_eq!(proof.onion_index_bins_per_table(), Some(10_273));
-    assert_eq!(proof.onion_chunk_bins_per_table(), Some(37_954));
-}
-
-#[test]
-fn database_proof_v3_exposes_schema_and_onion_layout() {
+fn database_proof_v4_exposes_schema_and_onion_layout() {
     let layout = pir_db_attest::OnionQueryLayoutV2::v3(948_640, 10_273, 37_954, 7_680);
     let roots = VerifiedDatabaseRoots {
         db_id: 0,
@@ -210,21 +146,22 @@ fn database_proof_v3_exposes_schema_and_onion_layout() {
         height: 948_454,
         block_hash: [1; 32],
         muhash: [2; 32],
-        bucket_super_root: [3; 32],
         onion_super_root: [4; 32],
         onion_entry_size: 7680,
         onion_layout_v2: Some(layout),
         params_hash: [5; 32],
         network_magic: [0xf9, 0xbe, 0xb4, 0xd9],
         builder_binary_sha256: [6; 32],
-        builder_git_commit: "test-v3".into(),
+        builder_git_commit: "test-v4".into(),
     };
-    assert_eq!(database_proof_json(&roots)["proofVersion"], 3);
+    assert_eq!(database_proof_json(&roots)["proofVersion"], 4);
     let proof = WasmDatabaseProof { inner: roots };
-    assert_eq!(proof.proof_version(), 3);
+    assert_eq!(proof.proof_version(), 4);
     assert_eq!(proof.onion_index_slot_size(), Some(15));
     // 7,424 payload bytes of 15-byte slots; the last 256 bytes are the path.
     assert_eq!(proof.onion_index_slots_per_bin(), Some(494));
+    assert_eq!(proof.onion_index_bins_per_table(), Some(10_273));
+    assert_eq!(proof.onion_chunk_bins_per_table(), Some(37_954));
 }
 
 #[test]
@@ -256,8 +193,8 @@ fn unpack_script_hashes_non_multiple_errors() {
 }
 
 #[test]
-fn sync_result_to_json_shape() {
-    use pir_sdk::{QueryResult, SyncResult, UtxoEntry};
+fn query_results_to_json_shape() {
+    use pir_sdk::{QueryResult, UtxoEntry};
 
     let mut txid = [0u8; 32];
     txid[31] = 0xab;
@@ -268,16 +205,8 @@ fn sync_result_to_json_shape() {
         amount_sats: 12345,
     }]);
     raw.merkle_verified = true;
-    let sync = SyncResult {
-        results: vec![None, Some(raw)],
-        synced_height: 900_000,
-        was_fresh_sync: true,
-    };
 
-    let json = sync_result_to_json(&sync);
-    assert_eq!(json["syncedHeight"], 900_000);
-    assert_eq!(json["wasFreshSync"], true);
-    let results = json["results"].as_array().unwrap();
+    let results = query_results_to_json(&[None, Some(raw)]);
     assert_eq!(results.len(), 2);
     assert!(results[0].is_null());
     let entries = results[1]["entries"].as_array().unwrap();
@@ -288,16 +217,10 @@ fn sync_result_to_json_shape() {
 }
 
 #[test]
-fn sync_result_to_json_merkle_failed_propagates() {
-    use pir_sdk::{QueryResult, SyncResult};
+fn query_results_to_json_merkle_failed_propagates() {
+    use pir_sdk::QueryResult;
 
-    let sync = SyncResult {
-        results: vec![Some(QueryResult::merkle_failed())],
-        synced_height: 0,
-        was_fresh_sync: false,
-    };
-
-    let json = sync_result_to_json(&sync);
-    assert_eq!(json["results"][0]["merkleVerified"], false);
-    assert_eq!(json["results"][0]["entries"].as_array().unwrap().len(), 0);
+    let results = query_results_to_json(&[Some(QueryResult::merkle_failed())]);
+    assert_eq!(results[0]["merkleVerified"], false);
+    assert_eq!(results[0]["entries"].as_array().unwrap().len(), 0);
 }

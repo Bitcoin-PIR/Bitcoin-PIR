@@ -3,18 +3,11 @@ use pir_runtime_core::onionpir::{
     REQ_ONIONPIR_MERKLE_INDEX_TREE_TOP, REQ_REGISTER_KEYS,
 };
 use pir_runtime_core::opcodes::{RETIRED_CREDIT_PRESENT_KINDS, RETIRED_OPCODES};
-use pir_runtime_core::protocol::{
-    REQ_BUCKET_MERKLE_SIB_BATCH, REQ_BUCKET_MERKLE_TREE_TOPS, REQ_CHUNK_BATCH, REQ_INDEX_BATCH,
-    REQ_ORAM_LOOKUP_V2,
-};
+use pir_runtime_core::protocol::REQ_ORAM_LOOKUP_V2;
 use pir_server_common::credit_issuer::validate_presentation;
 use pir_server_common::serve::is_query_bearing_variant;
 
 const QUERY_VARIANTS: &[u8] = &[
-    REQ_INDEX_BATCH,
-    REQ_CHUNK_BATCH,
-    REQ_BUCKET_MERKLE_SIB_BATCH,
-    REQ_BUCKET_MERKLE_TREE_TOPS,
     REQ_ORAM_LOOKUP_V2,
     REQ_REGISTER_KEYS,
     REQ_ONIONPIR_INDEX_QUERY,

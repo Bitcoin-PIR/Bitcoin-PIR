@@ -13,15 +13,18 @@ fn hint(backend: DirectoryBackendV1, access: DirectoryAccessClassV1) -> Director
 #[test]
 fn live_info_must_serve_every_hint_with_its_role_and_access() {
     let hints = [
-        hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
-        hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
+        hint(
+            DirectoryBackendV1::Onion,
+            DirectoryAccessClassV1::BestEffort,
+        ),
+        hint(DirectoryBackendV1::Oram, DirectoryAccessClassV1::Paid),
     ];
     let served = br#"{"role":"primary","credits":{"enabled":true,"required":true,
-        "access":{"dpf":{"mode":"best-effort","free_concurrency":2}}}}"#;
+        "access":{"onion":{"mode":"best-effort","free_concurrency":2}}}}"#;
     assert_eq!(check_live_info(&hints, served), Ok(()));
 
     let secondary = br#"{"role":"secondary","credits":{"enabled":true,"required":true,
-        "access":{"dpf":{"mode":"best-effort","free_concurrency":2}}}}"#;
+        "access":{"onion":{"mode":"best-effort","free_concurrency":2}}}}"#;
     assert!(check_live_info(&hints, secondary)
         .unwrap_err()
         .contains("live role is secondary"));
@@ -30,7 +33,7 @@ fn live_info_must_serve_every_hint_with_its_role_and_access() {
     let free = br#"{"role":"primary"}"#;
     assert!(check_live_info(&hints, free)
         .unwrap_err()
-        .contains("live dpf access is free"));
+        .contains("live onion access is free"));
 }
 
 #[test]

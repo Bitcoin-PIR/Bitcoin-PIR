@@ -1,230 +1,67 @@
-//! Cuckoo table loading for PIR servers: `MappedSubTable` /
-//! `MappedDatabase`, one per configured database.
+//! Database metadata loading for OnionPIR and Direct ORAM servers.
 
 use crate::manifest::{hex_encode, DbManifest};
 use crate::protocol::DatabaseProofBundle;
-use memmap2::Mmap;
+use pir_core::cuckoo::{HeaderAnchor, ANCHOR_MAGIC_V4_DELTA_XOR, ANCHOR_MAGIC_V4_SNAPSHOT_XOR};
 use pir_core::merkle::Hash256;
-use pir_core::params::TableParams;
-use std::fs::File;
+use pir_core::params::{K, K_CHUNK};
+use pir_core::seeds::{
+    ChainAnchor, DeltaAnchor, DeltaSeeds, SnapshotSeeds, CHAIN_ANCHOR_BYTES, DELTA_ANCHOR_BYTES,
+};
+use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 
-/// A single memory-mapped cuckoo sub-table with its parameters.
-pub struct MappedSubTable {
-    /// Memory-mapped file contents.
-    pub mmap: Arc<Mmap>,
-    /// Parameters that describe this table's layout.
-    pub params: TableParams,
-    /// Number of cuckoo bins per PBC group (read from header).
-    pub bins_per_table: usize,
-    /// Byte size of one group's sub-table (bins × slots_per_bin × slot_size).
-    pub table_byte_size: usize,
-    /// Byte offset where the per-group tables begin: the fixed header
-    /// section plus the chain anchor (36 bytes snapshot, 72 delta) of an
-    /// INDEX or CHUNK table. `group_bytes` uses this, not
-    /// `params.header_size`, which would read every group's bins
-    /// `anchor_len` bytes too early.
-    pub data_offset: usize,
-    /// Tag seed from header (0 if the table has no tag seed).
-    pub tag_seed: u64,
-    /// Master cuckoo seed as read from the file header (`params.master_seed`
-    /// is only a sentinel).
-    pub master_seed: u64,
-    /// Chain anchor of an INDEX or CHUNK table, reported to clients, which
-    /// derive the seeds from it. `None` for a bucket-Merkle sibling table,
-    /// whose header carries none.
-    pub anchor: Option<pir_core::cuckoo::HeaderAnchor>,
-}
+pub const ONION_CHUNK_CUCKOO_FILE: &str = "onion_chunk_cuckoo.bin";
+pub const ONION_INDEX_META_FILE: &str = "onion_index_meta.bin";
 
-impl MappedSubTable {
-    /// A table that carries a database's geometry and seeds but holds no
-    /// bins. An ORAM-only server learns these values from the attested build
-    /// evidence and never reads table data: `try_group_bytes` finds nothing,
-    /// and the server refuses every request that would read bins.
-    pub fn metadata_only(
-        params: TableParams,
-        bins_per_table: usize,
-        master_seed: u64,
-        tag_seed: u64,
-        anchor: pir_core::cuckoo::HeaderAnchor,
-    ) -> Self {
-        let mmap = memmap2::MmapOptions::new()
-            .len(1)
-            .map_anon()
-            .and_then(|mmap| mmap.make_read_only())
-            .expect("anonymous one-byte mapping");
-        let table_byte_size = params.table_byte_size(bins_per_table);
-        MappedSubTable {
-            mmap: Arc::new(mmap),
-            params,
-            bins_per_table,
-            table_byte_size,
-            data_offset: 0,
-            tag_seed,
-            master_seed,
-            anchor: Some(anchor),
-        }
-    }
+pub const ONION_CHUNK_MAGIC: u64 = 0xBA7C_0010_0000_0001;
+pub const ONION_INDEX_META_MAGIC: u64 = 0xBA7C_0010_0000_0002;
+pub const ONION_CHUNK_HEADER_BYTES: usize = 36;
+pub const ONION_INDEX_META_HEADER_BYTES: usize = 44;
 
-    /// Load and memory-map the INDEX or CHUNK cuckoo table file of a DB V3
-    /// database: `[header][chain anchor][k × table_byte_size]`. A table of
-    /// any other schema, or of another size than its header gives, is an
-    /// error.
-    pub fn try_load(path: &Path, params: TableParams) -> Result<Self, String> {
-        println!("  Loading sub-table: {}", path.display());
-        let mmap = map_file(path)?;
-
-        let parsed = pir_core::cuckoo::read_cuckoo_header_with_anchor(&mmap, &params)
-            .map_err(|e| format!("cuckoo header parse {}: {}", path.display(), e))?;
-        let table_byte_size = params.table_byte_size(parsed.bins_per_table);
-        // The chain anchor sits between the fixed header section and the
-        // tables, so the per-group table data starts here.
-        let data_offset = parsed.header_size;
-
-        // A table whose size disagrees with its header would be served as
-        // misaligned bins.
-        let expected = data_offset + params.k * table_byte_size;
-        if mmap.len() != expected {
-            return Err(format!(
-                "cuckoo table {} size {} != expected {} (data_offset {} + k {} × table_byte_size {}) \
-                 — anchor-aware offset mismatch, refusing to serve",
-                path.display(),
-                mmap.len(),
-                expected,
-                data_offset,
-                params.k,
-                table_byte_size,
-            ));
-        }
-
-        Ok(Self::mapped(
-            mmap,
-            params,
-            parsed.bins_per_table,
-            data_offset,
-            parsed.tag_seed,
-            parsed.master_seed,
-            parsed.anchor,
+/// Bytes of the chain anchor carried by an Onion file with `magic`, for base
+/// magic `base`. Rejects any magic that is not DB V4.
+pub fn onion_anchor_len(
+    magic: u64,
+    base: u64,
+    db_label: &str,
+    file_label: &str,
+) -> Result<(bool, usize), String> {
+    if magic == base ^ ANCHOR_MAGIC_V4_SNAPSHOT_XOR {
+        Ok((true, CHAIN_ANCHOR_BYTES))
+    } else if magic == base ^ ANCHOR_MAGIC_V4_DELTA_XOR {
+        Ok((false, DELTA_ANCHOR_BYTES))
+    } else {
+        Err(format!(
+            "[OnionPIR:{db_label}] Bad {file_label} magic: not a DB V4 table; got 0x{magic:016x} (base 0x{base:016x})"
         ))
-    }
-
-    /// Load and memory-map a bucket-Merkle sibling table:
-    /// `[magic u64][k u32][slots_per_bin u32][rows u32][num_hashes u32]`
-    /// `[seed u64]`, then `k` tables of `rows` rows. Its header has no
-    /// chain anchor and its magic is exactly `params.magic`.
-    fn try_load_sibling(path: &Path, params: TableParams) -> Result<Self, String> {
-        println!("  Loading sub-table: {}", path.display());
-        let mmap = map_file(path)?;
-        if mmap.len() < params.header_size {
-            return Err(format!(
-                "sibling table header parse {}: truncated — expected {} bytes, got {}",
-                path.display(),
-                params.header_size,
-                mmap.len()
-            ));
-        }
-        let magic = u64::from_le_bytes(mmap[0..8].try_into().unwrap());
-        if magic != params.magic {
-            return Err(format!(
-                "sibling table header parse {}: bad magic — expected 0x{:016x}, got 0x{:016x}",
-                path.display(),
-                params.magic,
-                magic
-            ));
-        }
-        let bins_per_table = u32::from_le_bytes(mmap[16..20].try_into().unwrap()) as usize;
-        let master_seed = u64::from_le_bytes(mmap[24..32].try_into().unwrap());
-        let data_offset = params.header_size;
-        Ok(Self::mapped(
-            mmap,
-            params,
-            bins_per_table,
-            data_offset,
-            0,
-            master_seed,
-            None,
-        ))
-    }
-
-    fn mapped(
-        mmap: Mmap,
-        params: TableParams,
-        bins_per_table: usize,
-        data_offset: usize,
-        tag_seed: u64,
-        master_seed: u64,
-        anchor: Option<pir_core::cuckoo::HeaderAnchor>,
-    ) -> Self {
-        let table_byte_size = params.table_byte_size(bins_per_table);
-        println!(
-            "    bins_per_table={}, slot={}B, table={:.1}MB, file={:.2}GB",
-            bins_per_table,
-            params.slot_size,
-            table_byte_size as f64 / (1024.0 * 1024.0),
-            mmap.len() as f64 / (1024.0 * 1024.0 * 1024.0),
-        );
-        if params.has_tag_seed {
-            println!("    tag_seed=0x{:016x}", tag_seed);
-        }
-
-        #[cfg(unix)]
-        {
-            use libc::{madvise, MADV_SEQUENTIAL};
-            unsafe {
-                madvise(
-                    mmap.as_ptr() as *mut libc::c_void,
-                    mmap.len(),
-                    MADV_SEQUENTIAL,
-                );
-            }
-        }
-
-        MappedSubTable {
-            mmap: Arc::new(mmap),
-            params,
-            bins_per_table,
-            table_byte_size,
-            data_offset,
-            tag_seed,
-            master_seed,
-            anchor,
-        }
-    }
-
-    /// Get the byte slice for a specific group's sub-table.
-    ///
-    /// Panics if `group_id` maps past the mmap — callers must iterate
-    /// within `0..params.k` (the batch paths do). For ids that arrive
-    /// off the wire, use [`Self::try_group_bytes`] instead.
-    pub fn group_bytes(&self, group_id: usize) -> &[u8] {
-        let offset = self.data_offset + group_id * self.table_byte_size;
-        &self.mmap[offset..offset + self.table_byte_size]
-    }
-
-    /// Bounds-checked variant of [`Self::group_bytes`] for group ids
-    /// that arrive off the wire (S4). Returns
-    /// `None` when `group_id >= params.k` or when the computed range
-    /// would overrun the mmap (possible for a bucket-Merkle sibling table,
-    /// whose on-disk size is not asserted at load, and for a table that
-    /// holds no bins) — a panic here would abort the whole server under
-    /// the release profile's `panic = 'abort'`.
-    pub fn try_group_bytes(&self, group_id: usize) -> Option<&[u8]> {
-        if group_id >= self.params.k {
-            return None;
-        }
-        let offset = self
-            .data_offset
-            .checked_add(group_id.checked_mul(self.table_byte_size)?)?;
-        let end = offset.checked_add(self.table_byte_size)?;
-        if end > self.mmap.len() {
-            return None;
-        }
-        Some(&self.mmap[offset..end])
     }
 }
 
-/// Describes a complete PIR database (INDEX + CHUNK + optional Merkle sub-tables).
+fn parse_header_anchor(
+    bytes: &[u8],
+    offset: usize,
+    is_snapshot: bool,
+    anchor_len: usize,
+    label: &str,
+) -> Result<HeaderAnchor, String> {
+    let end = offset
+        .checked_add(anchor_len)
+        .ok_or_else(|| format!("{label}: anchor offset overflow"))?;
+    let slice = bytes
+        .get(offset..end)
+        .ok_or_else(|| format!("{label}: truncated chain anchor (need {end} bytes)"))?;
+    if is_snapshot {
+        ChainAnchor::from_bytes(slice)
+            .map(HeaderAnchor::Snapshot)
+            .map_err(|e| format!("{label}: invalid snapshot anchor: {e}"))
+    } else {
+        DeltaAnchor::from_bytes(slice)
+            .map(HeaderAnchor::Delta)
+            .map_err(|e| format!("{label}: invalid delta anchor: {e}"))
+    }
+}
+
 /// Whether a database is a full UTXO snapshot or a delta between two heights.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum DatabaseType {
@@ -235,7 +72,7 @@ pub enum DatabaseType {
 }
 
 pub struct DatabaseDescriptor {
-    /// Human-readable name (e.g. "main", "delta_940611_944000").
+    /// Human-readable name (e.g. "main", "delta_976083_977000").
     pub name: String,
     /// Full or delta.
     pub db_type: DatabaseType,
@@ -243,132 +80,79 @@ pub struct DatabaseDescriptor {
     pub base_height: u32,
     /// Snapshot height (full) or end height (delta).
     pub height: u32,
-    /// Parameters for the INDEX-level sub-table.
-    pub index_params: TableParams,
-    /// Parameters for the CHUNK-level sub-table.
-    pub chunk_params: TableParams,
 }
 
-/// A fully loaded database with all sub-tables memory-mapped.
+/// Metadata for a loaded DB V4 database.
 pub struct MappedDatabase {
-    /// Descriptor for this database.
     pub descriptor: DatabaseDescriptor,
-    /// INDEX-level cuckoo table.
-    pub index: MappedSubTable,
-    /// CHUNK-level cuckoo table.
-    pub chunk: MappedSubTable,
-
-    // ── Per-bucket bin Merkle ────────────────────────────────────────────
-    /// Flat sibling tables for INDEX-level per-bucket Merkle (L0, L1, ...).
-    pub bucket_merkle_index_siblings: Vec<MappedSubTable>,
-    /// Flat sibling tables for CHUNK-level per-bucket Merkle (L0, L1, ...).
-    pub bucket_merkle_chunk_siblings: Vec<MappedSubTable>,
-    /// Tree-top caches for all 155 per-bucket trees.
-    pub bucket_merkle_tree_tops: Option<Vec<u8>>,
-    /// Per-group roots: 155 × 32B (75 index + 80 chunk).
-    pub bucket_merkle_roots: Option<Vec<u8>>,
-    /// Super-root: SHA256 of all 155 roots concatenated.
-    pub bucket_merkle_root: Option<Vec<u8>>,
-
-    /// SHA-256 of the verified `MANIFEST.toml`. `None` only for a database
-    /// built in memory by tests; every loaded database has one.
-    /// Folded into REPORT_DATA when the server signs an attestation report.
+    pub index_bins_per_table: usize,
+    pub chunk_bins_per_table: usize,
+    pub total_packed_entries: usize,
+    pub index_k: usize,
+    pub chunk_k: usize,
+    pub tag_seed: u64,
+    pub index_master_seed: u64,
+    pub chunk_master_seed: u64,
+    pub anchor: Option<HeaderAnchor>,
+    /// SHA-256 of the verified `MANIFEST.toml`. `None` only for in-memory tests.
     pub manifest_root: Option<Hash256>,
-    /// The parsed manifest (kept around so `/attest` can return per-file
-    /// hashes to the client without re-reading the file). `None` iff
-    /// `manifest_root` is `None`.
     pub manifest: Option<DbManifest>,
-    /// Optional attested-builder proof sidecar served via
-    /// `REQ_GET_DB_PROOF_V2`. The runtime only transports this bundle;
-    /// clients/admin tooling verify it.
+    /// Optional attested-builder proof sidecar served via `REQ_GET_DB_PROOF_V2`.
     pub db_proof_v2: Option<DatabaseProofBundle>,
 }
 
 impl MappedDatabase {
-    /// A database served only through Direct ORAM (`oram_server`). The host holds none of the PIR table files: the
-    /// geometry and anchor come from the attested build evidence, the seeds
-    /// are derived from that anchor exactly as clients derive them, and the
-    /// manifest is the exact `server-db` manifest the evidence binds. The
-    /// manifest must carry a `[direct_oram]` section, which the Direct ORAM
-    /// image is bound to before the server listens.
+    /// A database served only through Direct ORAM (`oram_server`).
     pub fn direct_oram_only(
         descriptor: DatabaseDescriptor,
         manifest: DbManifest,
         manifest_root: Hash256,
         index_bins_per_table: usize,
         chunk_bins_per_table: usize,
-        anchor: pir_core::cuckoo::HeaderAnchor,
+        total_packed_entries: usize,
+        anchor: HeaderAnchor,
     ) -> Result<Self, String> {
-        use pir_core::cuckoo::HeaderAnchor;
-        use pir_core::seeds::{DeltaSeeds, SnapshotSeeds};
-
         if manifest.direct_oram.is_none() {
             return Err(format!(
                 "[DB:{}] an ORAM-only database needs a [direct_oram] manifest section",
                 descriptor.name
             ));
         }
-        let (index_master, index_tag, chunk_master) = match anchor {
-            HeaderAnchor::Snapshot(a) => {
-                let seeds = SnapshotSeeds::derive_v3(&a);
-                (seeds.index_master, seeds.index_tag, seeds.chunk_master)
-            }
-            HeaderAnchor::Delta(a) => {
-                let seeds = DeltaSeeds::derive_v3(&a);
-                (seeds.index_master, seeds.index_tag, seeds.chunk_master)
-            }
-        };
-        let index = MappedSubTable::metadata_only(
-            descriptor.index_params.clone(),
-            index_bins_per_table,
-            index_master,
-            index_tag,
-            anchor,
-        );
-        let chunk = MappedSubTable::metadata_only(
-            descriptor.chunk_params.clone(),
-            chunk_bins_per_table,
-            chunk_master,
-            0,
-            anchor,
-        );
+        let (index_master_seed, tag_seed, chunk_master_seed) = derive_seeds(&anchor);
         println!(
-            "[DB:{}] ORAM-only: INDEX bins={}, CHUNK bins={}, manifest root=sha256({}...) from the build evidence",
+            "[DB:{}] ORAM-only: Onion INDEX bins={}, CHUNK bins={}, packed={}, manifest root=sha256({}...)",
             descriptor.name,
             index_bins_per_table,
             chunk_bins_per_table,
+            total_packed_entries,
             &hex_encode(&manifest_root)[..16]
         );
         Ok(MappedDatabase {
             descriptor,
-            index,
-            chunk,
-            bucket_merkle_index_siblings: Vec::new(),
-            bucket_merkle_chunk_siblings: Vec::new(),
-            bucket_merkle_tree_tops: None,
-            bucket_merkle_roots: None,
-            bucket_merkle_root: None,
+            index_bins_per_table,
+            chunk_bins_per_table,
+            total_packed_entries,
+            index_k: K,
+            chunk_k: K_CHUNK,
+            tag_seed,
+            index_master_seed,
+            chunk_master_seed,
+            anchor: Some(anchor),
             manifest_root: Some(manifest_root),
             manifest: Some(manifest),
             db_proof_v2: None,
         })
     }
 
-    /// Load a DB V3 database from a directory containing cuckoo table files
-    /// and a `MANIFEST.toml` that verifies against them. A directory without
-    /// a manifest, with a manifest that does not verify, or whose tables are
-    /// missing or of another schema is an error that names the database.
-    ///
-    /// Automatically detects and loads Merkle sub-tables if present.
+    /// Load a DB V4 database directory: verifies `MANIFEST.toml`, then parses
+    /// `onion_index_meta.bin` and `onion_chunk_cuckoo.bin` headers and checks
+    /// that their chain anchors agree and match the derived seeds.
     pub fn try_load(base_dir: &Path, descriptor: DatabaseDescriptor) -> Result<Self, String> {
         println!(
             "[DB:{}] Loading from {}",
             descriptor.name,
             base_dir.display()
         );
-
-        // Verify MANIFEST.toml before opening any table: the attested
-        // manifest_root must describe the files this server serves.
         let (manifest, manifest_root) = match DbManifest::load_and_verify(base_dir) {
             Ok(Some((m, root))) => {
                 println!(
@@ -396,181 +180,140 @@ impl MappedDatabase {
 
         let refuse =
             |error: String| format!("[DB:{}] {}. Refusing to load.", descriptor.name, error);
-        let index = MappedSubTable::try_load(
-            &base_dir.join("batch_pir_cuckoo.bin"),
-            descriptor.index_params.clone(),
+        let meta_path = base_dir.join(ONION_INDEX_META_FILE);
+        let meta_bytes = fs::read(&meta_path)
+            .map_err(|e| refuse(format!("read {}: {e}", meta_path.display())))?;
+        if meta_bytes.len() < ONION_INDEX_META_HEADER_BYTES {
+            return Err(refuse(format!(
+                "onion index meta is {} bytes, too short for its header",
+                meta_bytes.len()
+            )));
+        }
+        let im_magic = u64::from_le_bytes(meta_bytes[0..8].try_into().unwrap());
+        let (im_snap, im_anchor_len) = onion_anchor_len(
+            im_magic,
+            ONION_INDEX_META_MAGIC,
+            &descriptor.name,
+            "onion index meta",
         )
         .map_err(refuse)?;
-        let chunk = MappedSubTable::try_load(
-            &base_dir.join("chunk_pir_cuckoo.bin"),
-            descriptor.chunk_params.clone(),
+        let index_k = u32::from_le_bytes(meta_bytes[8..12].try_into().unwrap()) as usize;
+        let index_bins_per_table =
+            u32::from_le_bytes(meta_bytes[20..24].try_into().unwrap()) as usize;
+        let index_master_seed = u64::from_le_bytes(meta_bytes[24..32].try_into().unwrap());
+        let tag_seed = u64::from_le_bytes(meta_bytes[32..40].try_into().unwrap());
+        let slot_size = u32::from_le_bytes(meta_bytes[40..44].try_into().unwrap()) as usize;
+        if slot_size != pir_core::params::ONION_INDEX_SLOT_V3_SIZE {
+            return Err(refuse(format!(
+                "unexpected Onion INDEX slot size {slot_size}, expected {}",
+                pir_core::params::ONION_INDEX_SLOT_V3_SIZE
+            )));
+        }
+        let im_anchor = parse_header_anchor(
+            &meta_bytes,
+            ONION_INDEX_META_HEADER_BYTES,
+            im_snap,
+            im_anchor_len,
+            "onion index meta",
         )
         .map_err(refuse)?;
 
-        // ── Load per-bucket bin Merkle files ──────────────────────────────
-        let mut bucket_merkle_index_siblings = Vec::new();
-        let mut bucket_merkle_chunk_siblings = Vec::new();
-
-        // INDEX sibling tables: merkle_bucket_index_sib_L0.bin, L1.bin, ...
-        for level in 0.. {
-            let path = base_dir.join(format!("merkle_bucket_index_sib_L{}.bin", level));
-            if !path.exists() {
-                break;
-            }
-            let magic = 0xBA7C_B000_0000_0000u64 | ((level as u64) << 16);
-            let params = pir_core::params::TableParams {
-                k: descriptor.index_params.k,
-                num_hashes: 0,
-                master_seed: 0,
-                slots_per_bin: 1,
-                cuckoo_num_hashes: 0,
-                slot_size: 8 * 32, // 256B per row (arity=8 × 32B hashes)
-                dpf_n: 0,
-                magic,
-                header_size: 32,
-                has_tag_seed: false,
-            };
-            println!(
-                "  Loading bucket Merkle INDEX sib L{} (slot=256B)...",
-                level
-            );
-            bucket_merkle_index_siblings
-                .push(MappedSubTable::try_load_sibling(&path, params).map_err(refuse)?);
+        let chunk_path = base_dir.join(ONION_CHUNK_CUCKOO_FILE);
+        let chunk_bytes = fs::read(&chunk_path)
+            .map_err(|e| refuse(format!("read {}: {e}", chunk_path.display())))?;
+        if chunk_bytes.len() < ONION_CHUNK_HEADER_BYTES {
+            return Err(refuse(format!(
+                "onion chunk cuckoo is {} bytes, too short for its header",
+                chunk_bytes.len()
+            )));
         }
+        let ch_magic = u64::from_le_bytes(chunk_bytes[0..8].try_into().unwrap());
+        let (ch_snap, ch_anchor_len) = onion_anchor_len(
+            ch_magic,
+            ONION_CHUNK_MAGIC,
+            &descriptor.name,
+            "onion chunk cuckoo",
+        )
+        .map_err(refuse)?;
+        let chunk_k = u32::from_le_bytes(chunk_bytes[8..12].try_into().unwrap()) as usize;
+        let chunk_bins_per_table =
+            u32::from_le_bytes(chunk_bytes[16..20].try_into().unwrap()) as usize;
+        let chunk_master_seed = u64::from_le_bytes(chunk_bytes[20..28].try_into().unwrap());
+        let total_packed_entries =
+            u32::from_le_bytes(chunk_bytes[28..32].try_into().unwrap()) as usize;
+        let ch_anchor = parse_header_anchor(
+            &chunk_bytes,
+            ONION_CHUNK_HEADER_BYTES,
+            ch_snap,
+            ch_anchor_len,
+            "onion chunk cuckoo",
+        )
+        .map_err(refuse)?;
 
-        // CHUNK sibling tables: merkle_bucket_chunk_sib_L0.bin, L1.bin, ...
-        for level in 0.. {
-            let path = base_dir.join(format!("merkle_bucket_chunk_sib_L{}.bin", level));
-            if !path.exists() {
-                break;
-            }
-            let magic = 0xBA7C_B000_0000_0000u64 | (1u64 << 40) | ((level as u64) << 16);
-            let params = pir_core::params::TableParams {
-                k: descriptor.chunk_params.k,
-                num_hashes: 0,
-                master_seed: 0,
-                slots_per_bin: 1,
-                cuckoo_num_hashes: 0,
-                slot_size: 8 * 32,
-                dpf_n: 0,
-                magic,
-                header_size: 32,
-                has_tag_seed: false,
-            };
-            println!(
-                "  Loading bucket Merkle CHUNK sib L{} (slot=256B)...",
-                level
-            );
-            bucket_merkle_chunk_siblings
-                .push(MappedSubTable::try_load_sibling(&path, params).map_err(refuse)?);
+        if im_anchor != ch_anchor {
+            return Err(refuse(
+                "onion index meta and chunk cuckoo chain anchors differ".into(),
+            ));
+        }
+        let (exp_idx, exp_tag, exp_chunk) = derive_seeds(&im_anchor);
+        if index_master_seed != exp_idx || tag_seed != exp_tag || chunk_master_seed != exp_chunk {
+            return Err(refuse(
+                "onion header seeds do not match the chain anchor".into(),
+            ));
         }
 
-        // A missing or unreadable file means no bucket Merkle. Clients check
-        // what is served against the attested roots.
-        let read = |name: &str| std::fs::read(base_dir.join(name)).ok();
-        let bucket_merkle_tree_tops = read("merkle_bucket_tree_tops.bin");
-        let bucket_merkle_roots = read("merkle_bucket_roots.bin");
-        let bucket_merkle_root = read("merkle_bucket_root.bin");
-        // Requests slice one 32-byte root per group out of this list.
-        if let Some(roots) = &bucket_merkle_roots {
-            let expected = (descriptor.index_params.k + descriptor.chunk_params.k) * 32;
-            if roots.len() != expected {
-                return Err(format!(
-                    "[DB:{}] merkle_bucket_roots.bin has {} bytes, expected {}. Refusing to load.",
-                    descriptor.name,
-                    roots.len(),
-                    expected
-                ));
-            }
-        }
-        if bucket_merkle_tree_tops.is_some() {
-            println!(
-                "  Bucket Merkle: {} INDEX sib levels, {} CHUNK sib levels, roots={}, super-root={}",
-                bucket_merkle_index_siblings.len(),
-                bucket_merkle_chunk_siblings.len(),
-                if bucket_merkle_roots.is_some() { "yes" } else { "no" },
-                if bucket_merkle_root.is_some() { "yes" } else { "no" },
-            );
-        }
+        println!(
+            "  Onion DB V4: INDEX K={} bins={}, CHUNK K={} bins={}, packed={}",
+            index_k, index_bins_per_table, chunk_k, chunk_bins_per_table, total_packed_entries
+        );
 
         Ok(MappedDatabase {
             descriptor,
-            index,
-            chunk,
-            bucket_merkle_index_siblings,
-            bucket_merkle_chunk_siblings,
-            bucket_merkle_tree_tops,
-            bucket_merkle_roots,
-            bucket_merkle_root,
+            index_bins_per_table,
+            chunk_bins_per_table,
+            total_packed_entries,
+            index_k,
+            chunk_k,
+            tag_seed,
+            index_master_seed,
+            chunk_master_seed,
+            anchor: Some(im_anchor),
             manifest: Some(manifest),
             manifest_root: Some(manifest_root),
             db_proof_v2: None,
         })
     }
+}
 
-    /// Whether this database has per-bucket bin Merkle verification data.
-    pub fn has_bucket_merkle(&self) -> bool {
-        self.bucket_merkle_tree_tops.is_some()
-            && self.bucket_merkle_roots.is_some()
-            && self.bucket_merkle_root.is_some()
+fn derive_seeds(anchor: &HeaderAnchor) -> (u64, u64, u64) {
+    match anchor {
+        HeaderAnchor::Snapshot(a) => {
+            let s = SnapshotSeeds::derive_v3(a);
+            (s.index_master, s.index_tag, s.chunk_master)
+        }
+        HeaderAnchor::Delta(a) => {
+            let s = DeltaSeeds::derive_v3(a);
+            (s.index_master, s.index_tag, s.chunk_master)
+        }
     }
 }
 
 /// Server state holding multiple databases plus the long-lived
 /// channel-encryption pubkey.
 pub struct ServerState {
-    /// All loaded databases. Index 0 is typically the main UTXO database.
     pub databases: Vec<MappedDatabase>,
-    /// X25519 public key the server generates inside the SEV-SNP guest
-    /// at startup. Bound into REPORT_DATA via
-    /// `pir_core::attest::build_report_data` (V2 layout). Echoed back
-    /// to clients in `AttestResult::server_static_pub` so they can
-    /// verify the chip-attested key matches what they'll handshake
-    /// against. All-zero on servers that don't yet have a channel key
-    /// (transitional — unified_server should always set one).
     pub server_static_pub: [u8; 32],
-    /// Boot-fresh ML-KEM-768 encapsulation key (FIPS 203, 1184 bytes) paired
-    /// with `server_static_pub` in V3 SEV-SNP attestation (`BPIR-ATTEST-V3`).
-    /// Empty when unconfigured in test states.
     pub server_static_kem_ek: Vec<u8>,
-    /// PEM-encoded AMD ARK / ASK / VCEK certificates. The operator
-    /// fetches the cert chain once from `https://kdsintf.amd.com/vcek/`
-    /// (chain endpoint for the chip's family + per-chip VCEK URL) and
-    /// places the PEMs in `--vcek-dir`; unified_server reads them at
-    /// startup and ships them out in every AttestResult so the
-    /// browser-side `pir-attest-verify` can chain-validate the SNP
-    /// report's ECDSA-P384 signature back to AMD's known root —
-    /// without having to fetch from AMD KDS itself (CORS-blocked
-    /// from the browser context).
-    ///
-    /// Empty on servers that haven't loaded the chain (development,
-    /// non-SEV hosts, transitional). The verifier falls back to V2-
-    /// binding-only mode in that case.
     pub ark_pem: Vec<u8>,
     pub ask_pem: Vec<u8>,
     pub vcek_pem: Vec<u8>,
-    /// Pre-encoded `pir_identity::AnnouncementBundle` bytes that
-    /// REQ_ANNOUNCE returns verbatim. Populated at startup by
-    /// `crate::identity::build_announcement_bundle` if both the
-    /// `--identity-key-path` and `--identity-cert-path` files are
-    /// present and consistent; left `None` (and a warning is logged)
-    /// when either file is missing or the cert / key disagree. With
-    /// `None`, REQ_ANNOUNCE returns a `Response::Error` and the rest
-    /// of the protocol is unaffected.
     pub announcement_bundle: Option<Vec<u8>>,
 }
 
 impl ServerState {
-    /// Get a database by index. Returns None if db_id is out of range.
     pub fn get_db(&self, db_id: u8) -> Option<&MappedDatabase> {
         self.databases.get(db_id as usize)
     }
-}
-
-/// Open and memory-map a table file.
-fn map_file(path: &Path) -> Result<Mmap, String> {
-    let file = File::open(path).map_err(|e| format!("open {}: {}", path.display(), e))?;
-    unsafe { Mmap::map(&file) }.map_err(|e| format!("mmap {}: {}", path.display(), e))
 }
 
 #[cfg(test)]

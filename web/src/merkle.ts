@@ -4,11 +4,9 @@
  * Uses SHA-256 from hash.js (same as the rest of the web client).
  * Implements the same N-ary Merkle tree logic as crates/protocol/core/src/merkle.rs.
  *
- * Only the hashing helpers live here. The actual proof walks are
- * backend-specific: DPF verifies in Rust via the WASM
- * `verifyBucketMerkleItem`; the standalone OnionPIR TS client walks a bin's
- * path to its tree-top in `onion-merkle-v3.ts::verifyPath`. Both bind the
- * verified child into its parent at the child's position.
+ * Only the hashing helpers live here. The standalone OnionPIR TS client walks
+ * a bin's path to its tree-top in `onion-merkle-v3.ts::verifyPath`, binding
+ * the verified child into its parent at the child's position.
  */
 
 import { sha256 } from './hash.js';

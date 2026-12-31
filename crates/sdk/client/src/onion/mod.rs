@@ -19,7 +19,7 @@
 //! ```
 //!
 //! Without the feature, `OnionClient` compiles but every query logs a
-//! warning and returns `None` — so the rest of the SDK (DPF)
+//! warning and returns `None` — so the rest of the SDK
 //! stays usable on systems without a C++ toolchain.
 //!
 //! ## Protocol flow
@@ -44,9 +44,8 @@
 //! ## Privacy-critical padding
 //!
 //! Every INDEX round sends **exactly K queries** (padded with random-bin
-//! dummies), every CHUNK round sends **exactly K_CHUNK queries**. This is
-//! mandatory per `CLAUDE.md` and is implemented identically to the DPF
-//! client — never "optimize" it away.
+//! dummies), every CHUNK round sends **exactly K_CHUNK queries**. Never
+//! "optimize" it away.
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::connection::WsConnection;
@@ -462,7 +461,7 @@ pub struct OnionClient {
     /// Per-DB OnionPIR per-bin Merkle info, populated during `fetch_server_info`
     /// when the server exposes an `onionpir_merkle` section. Absent entries
     /// mean the server has no Merkle commitment for that DB and queries run
-    /// unverified (matching DpfClient's `has_bucket_merkle=false` path).
+    /// unverified.
     #[cfg(feature = "onion")]
     onion_merkle: std::collections::HashMap<u8, OnionMerkleInfo>,
     /// Anchor-checked OnionPIR Merkle tree-tops fetched on this connection.
@@ -803,8 +802,7 @@ impl OnionClient {
     /// `PirClient::is_connected` returns `true` after this call.
     ///
     /// Note: with the `onion` feature, real queries also require FHE state
-    /// Send REQ_ATTEST and verify the REPORT_DATA binding. See
-    /// [`super::DpfClient::attest`] for the full semantics.
+    /// Send REQ_ATTEST and verify the REPORT_DATA binding.
     pub async fn attest(
         &mut self,
         nonce: [u8; 32],
@@ -816,8 +814,7 @@ impl OnionClient {
         crate::attest::attest(conn.as_mut(), nonce).await
     }
 
-    /// Hybrid counterpart of [`Self::attest`] (`REQ_ATTEST_V3`). See
-    /// [`super::DpfClient::attest_v3`].
+    /// Hybrid counterpart of [`Self::attest`] (`REQ_ATTEST_V3`).
     pub async fn attest_v3(
         &mut self,
         nonce: [u8; 32],
@@ -830,7 +827,6 @@ impl OnionClient {
     }
 
     /// Send REQ_ANNOUNCE and parse the operator-signed identity bundle.
-    /// See [`super::DpfClient::announce`] for full semantics.
     pub async fn announce(&mut self) -> PirResult<crate::announce::AnnounceVerification> {
         let conn = self
             .conn
@@ -840,7 +836,7 @@ impl OnionClient {
     }
 
     /// Pay the server's metered frames from `provider` when it requires
-    /// credits; see [`crate::DpfClient::enable_credits`].
+    /// credits.
     pub async fn enable_credits(
         &mut self,
         provider: std::sync::Arc<dyn crate::credit_transport::CreditProvider>,
@@ -871,8 +867,7 @@ impl OnionClient {
         crate::credits::present_credits(conn.as_mut(), kind, payload).await
     }
 
-    /// Present an operator-issued API key; see
-    /// [`crate::DpfClient::present_api_key`].
+    /// Present an operator-issued API key.
     pub async fn present_api_key(&mut self, key: &str) -> PirResult<()> {
         let conn = self
             .conn
@@ -882,8 +877,7 @@ impl OnionClient {
     }
 
     /// Replace the server connection with a secure-channel-wrapped
-    /// version. See [`super::DpfClient::upgrade_to_secure_channel`]
-    /// for the full semantics.
+    /// version.
     pub async fn upgrade_to_secure_channel(
         &mut self,
         server_static_pub: [u8; 32],
@@ -1045,15 +1039,15 @@ impl OnionClient {
 
         // The standard catalog supplies heights, names, seeds and anchors;
         // proof verification uses it unmodified.
-        let dpf_catalog = self.try_fetch_dpf_catalog().await?;
-        let catalog = build_catalog(&json, &self.onion_params, &dpf_catalog);
-        self.proof_catalog = Some(dpf_catalog);
+        let proof_catalog = self.try_fetch_catalog().await?;
+        let catalog = build_catalog(&json, &self.onion_params, &proof_catalog);
+        self.proof_catalog = Some(proof_catalog);
         self.catalog = Some(catalog);
         self.info_json = Some(json);
         Ok(())
     }
 
-    async fn try_fetch_dpf_catalog(&mut self) -> PirResult<DatabaseCatalog> {
+    async fn try_fetch_catalog(&mut self) -> PirResult<DatabaseCatalog> {
         let conn = self.conn.as_mut().ok_or(PirError::NotConnected)?;
         let mut rounds = Vec::new();
         let catalog = request_catalog(conn.as_mut(), &mut rounds).await;
@@ -1212,10 +1206,9 @@ impl OnionClient {
             results.push(qr);
         }
 
-        // Per-bin Merkle verification, same semantics as DpfClient. Only runs
-        // if the server exposed an `onionpir_merkle` section for this DB;
-        // otherwise results stay `merkle_verified = false`, matching
-        // `has_bucket_merkle=false` for DPF.
+        // Per-bin Merkle verification. Only runs if the server exposed an
+        // `onionpir_merkle` section for this DB; otherwise results stay
+        // `merkle_verified = false`.
         if self.onion_merkle.contains_key(&db_info.db_id) {
             self.run_merkle_verification(
                 &mut results,

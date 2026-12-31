@@ -114,7 +114,7 @@ export function applySevSnpPlatformFloor(
  *
  * This file is the pin catalog. `docs/history/PHASE3_ROADMAP.md` is
  * frozen rationale, not an identity source. Update these fields when
- * a reviewed pir2 UKI republish is accepted (every binary change).
+ * a reviewed ORAM UKI republish is accepted (every binary change).
  */
 export interface ServerAttestPin {
   measurementHex?: string;
@@ -134,9 +134,6 @@ export interface ServerAttestPin {
    * mismatch. Without the flag it takes the classical channel from a server
    * that offers no hybrid one, which is also what an intermediary hiding the
    * hybrid channel looks like.
-   *
-   * DPF upgrades both of its servers together: set the flag
-   * on both pins, once both servers run such a build.
    */
   requireHybridChannel?: boolean;
   /** Human-readable description shown in the badge tooltip. */
@@ -163,7 +160,7 @@ export function pinAcceptsBinary(
  * Milan ARK and must meet AMD_MILAN_SEV_SNP_FLOOR. The snapshot-only Tier 3
  * runtime uses kernel 7.0.0-44, with no server identity: a fresh channel key
  * every boot, bound by the report. It runs `oram_server` (Direct ORAM only:
- * the binary links no DPF or OnionPIR engine; the attested root
+ * the binary links no OnionPIR engine; the attested root
  * is the tagged ORAM-only root), which builds Direct ORAM from hash-checked
  * in-memory inputs at boot (`oram_server build-direct`) and serves it free
  * on a best-effort lane. It answers the hybrid X25519 + ML-KEM-768 channel
@@ -173,36 +170,14 @@ export const PIR2_TIER3_PIN: ServerAttestPin = {
   // MEASUREMENT is the offline sev-snp-measure prediction for this UKI +
   // pinned OVMF on 4 Milan vCPUs. The runtime binary is `oram_server` of r20,
   // built on pir1 from main a015a84e (`--locked --release`, strip
-  // --strip-debug, rustc 1.94.1); the measured startup reconstructs db0 from
-  // the DB V3 inputs of the native 976083 build (32-byte script keys).
+  // --strip-debug, rustc 1.94.1); re-pin after the DB V4 SEV-SNP rebuild.
   // UKI tier3-20261213T171708Z-e5b8a7d77f96.efi.
   measurementHex:
     '9911f8fe30c2858e7518c3ade54bc03982ca6018fbc794c5f47bdc42e09ca55bb57b385f7cdfb980221c2d4ad39fba88',
   binarySha256Hex:
     '0ff15e442214e6e5a637f3772ab04b3557e62de5d2aa6fb8803ec5115cd01eb7',
   requireHybridChannel: true,
-  description: 'weikeng2.bitcoinpir.org (VPSBG server 26939, AMD Milan SEV-SNP, base 976083 DB V3: Direct ORAM only, best-effort free)',
-};
-
-/**
- * bitcoin-pir-weikeng-laptop.chenweikeng.com — the pir2 replacement after VPSBG pir2
- * (PIR2_TIER3_PIN above) was retired on 2026-10-02: a MacBook (macOS arm64),
- * NO TEE. It serves DPF server 1 (Direct ORAM
- * runs on the VPSBG host). As with PIR1_PIN there is no MEASUREMENT; the binary pin is not
- * hardware-backed but detects drift from the operator-published build. The
- * operator-signed identity (server id pir2-macbook-v1, pir2 operator key)
- * is checked too.
- */
-export const PIR2_MACBOOK_PIN: ServerAttestPin = {
-  // No measurementHex — no SEV on this host.
-  // unified_server of r20, built on the MacBook from main a015a84e (DB V3
-  // only) in a clean clone, `--locked --release`, macOS arm64, rustc 1.94.1,
-  // without strip. Switched on 2026-12-15; public attest matches this build.
-  // Access policy --require-credits --access dpf=best-effort:2 (unchanged).
-  binarySha256Hex:
-    'c2b8426ac1c56323e7e1c578b44666712b27f1ba10dfd94c67eee874a097a029',
-  requireHybridChannel: true,
-  description: 'bitcoin-pir-weikeng-laptop.chenweikeng.com (MacBook, no TEE: DPF server 1, DPF best-effort free; operator API keys)',
+  description: 'weikeng2.bitcoinpir.org (VPSBG server 26939, AMD Milan SEV-SNP, base 976083: Direct ORAM only, best-effort free)',
 };
 
 /**
@@ -217,56 +192,24 @@ export const PIR1_PIN: ServerAttestPin = {
   // No measurementHex — Hetzner has no SEV.
   // unified_server of r20 from the pir1 Flow D build of a015a84e (OnionPIR D2
   // N=4096 7680-byte bins, Intel HEXL 1.2.6 statically linked, host-derived NTT
-  // tables, DB V3 only, PIR1_2026_12 gas calibration),
+  // tables, PIR1_2026_12 gas calibration),
   // `--locked --release` + strip --strip-debug, rustc 1.94.1. Switched on
-  // 2026-12-13.
+  // 2026-12-13; re-pin after the DB V4 rebuild.
   binarySha256Hex:
     '371f9e1b1bcd94d6544a93ed7a855e8b1238814b82efb7a2ec0a1e7e51679c9c',
   requireHybridChannel: true,
-  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server a015a84e + Intel HEXL 1.2.6: DPF best-effort free, OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
+  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server a015a84e + Intel HEXL 1.2.6: OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
 };
 
 /**
  * Production database proof pins.
  *
- * These are not server-binary pins. They are the public chain/database anchor
- * the browser expects the attested-builder proof to reproduce. The live proof
- * must first verify in WASM, then match these exact values before the frontend
- * marks the DB/MuHash binding as verified.
+ * Populate these after the SEV-SNP DB V4 rebuild and rotation. Empty arrays
+ * ensure stale DB V3 proofs are never accepted or matched as DB V4.
  */
 
-/** The production database of every host: the DB V3 snapshot of mainnet 976,083
- * (`mainnet_976083_v3_8611f3f_20261212`), db 0. 32-byte SHA-256 script keys, OnionPIR
- * Merkle paths in the bins. */
-const MAINNET_976083_V3_DB_PROOF_PIN: DatabaseProofPin = {
-  dbId: 0,
-  buildKind: 'snapshot',
-  fromHeight: 0,
-  height: 976083,
-  fromBlockHashHex: '0000000000000000000000000000000000000000000000000000000000000000',
-  blockHashHex: '000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161',
-  muhashHex: '0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f',
-  bucketSuperRootHex: '9235b798d694763f5808a0047089744b314f9f32600123849884e3210eba19de',
-  onionSuperRootHex: 'd2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102',
-  paramsHashHex: '4cd1d27c99946ce2a1fea3e686188b141dde52fd53dc9a47b7f481e1ceeb8723',
-  networkMagicHex: 'f9beb4d9',
-  builderBinarySha256Hex: 'b1ee513e68a57d5d7c756c4438a4326f3eafccf688c02969a6a361e8f6fa270e',
-  builderGitCommit: '8611f3fd774429b6fbe87073b46e365aea1d9152',
-  onionEntrySize: 7_680,
-  proofVersion: 3,
-  onionTotalPackedEntries: 421_405,
-  onionIndexBinsPerTable: 4_676,
-  onionChunkBinsPerTable: 16_909,
-  onionIndexSlotsPerBin: 494,
-  onionIndexSlotSize: 15,
-  description: 'mainnet_976083 native full-build DB V3 snapshot (7680-byte OnionPIR bins, in-bin Merkle paths)',
-};
-
-/** The database DPF queries: both servers of the pair hold it. */
-export const PRODUCTION_ONION_DB_PROOF_V2_PINS: DatabaseProofPin[] = [MAINNET_976083_V3_DB_PROOF_PIN];
-
 /** The database of pir1 that OnionPIR queries. */
-export const PRODUCTION_ONIONPIR_DB_PROOF_PINS: DatabaseProofPin[] = [MAINNET_976083_V3_DB_PROOF_PIN];
+export const PRODUCTION_ONIONPIR_DB_PROOF_PINS: DatabaseProofPin[] = [];
 
-/** The Direct ORAM host's one database: the DB V3 snapshot, whose inputs its measured startup rebuilds from. */
-export const PRODUCTION_ORAM_DB_PROOF_V2_PINS: DatabaseProofPin[] = [MAINNET_976083_V3_DB_PROOF_PIN];
+/** The Direct ORAM host's database, whose inputs its measured startup rebuilds from. */
+export const PRODUCTION_ORAM_DB_PROOF_V2_PINS: DatabaseProofPin[] = [];
