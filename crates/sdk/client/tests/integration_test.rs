@@ -8,7 +8,6 @@
 //! Override via environment variables for local runs against
 //! `unified_server`:
 //!   - `PIR_DPF_SERVER0_URL` / `PIR_DPF_SERVER1_URL` (default: public pir1/pir2)
-//!   - `PIR_HARMONY_HINT_URL` / `PIR_HARMONY_QUERY_URL` (default: public pir1/pir2)
 //!   - `PIR_ONION_URL` (default: public pir1)
 //!
 //! Run with:
@@ -29,7 +28,7 @@ mod common;
 
 use pir_sdk::{compute_sync_plan, ScriptHash};
 use pir_sdk_client::{
-    DatabaseProofPolicy, DpfClient, HarmonyClient, PirClient, PirError, SyncResult, WsConnection,
+    DatabaseProofPolicy, DpfClient, PirClient, PirError, SyncResult, WsConnection,
 };
 
 /// Default to the public deployment so CI — and contributors who haven't
@@ -38,16 +37,6 @@ use pir_sdk_client::{
 /// https://app.bitcoinpir.org uses.
 const DEFAULT_DPF_SERVER0: &str = "wss://weikeng1.bitcoinpir.org";
 const DEFAULT_DPF_SERVER1: &str = "wss://bitcoin-pir-weikeng-laptop.chenweikeng.com";
-// Production topology (memory: project_pir1_hint_pir2_query_split.md):
-//   pir1 = Hetzner, no-SEV   → HINT server  (--serve-hints + --pool-size)
-//   pir2 = MacBook node, no TEE (since 2026-10-01) → QUERY server (--serve-queries)
-// Defaults were reversed pre-2026-05-13 and silently worked because
-// pir2 also had --pool-size enabled. After the mode-flag landing
-// (commit fb8b8a64) pir2 rejects hint requests with a clear
-// wire-level error ("server not configured to serve hints — start
-// with --serve-hints"), which surfaced the reversal in CI.
-const DEFAULT_HARMONY_HINT: &str = "wss://weikeng1.bitcoinpir.org";
-const DEFAULT_HARMONY_QUERY: &str = "wss://bitcoin-pir-weikeng-laptop.chenweikeng.com";
 #[cfg(feature = "onion")]
 const DEFAULT_ONION_URL: &str = "wss://weikeng1.bitcoinpir.org";
 
@@ -57,14 +46,6 @@ fn dpf_server0_url() -> String {
 
 fn dpf_server1_url() -> String {
     std::env::var("PIR_DPF_SERVER1_URL").unwrap_or_else(|_| DEFAULT_DPF_SERVER1.into())
-}
-
-fn harmony_hint_url() -> String {
-    std::env::var("PIR_HARMONY_HINT_URL").unwrap_or_else(|_| DEFAULT_HARMONY_HINT.into())
-}
-
-fn harmony_query_url() -> String {
-    std::env::var("PIR_HARMONY_QUERY_URL").unwrap_or_else(|_| DEFAULT_HARMONY_QUERY.into())
 }
 
 #[cfg(feature = "onion")]
@@ -298,45 +279,6 @@ async fn test_dpf_client_compute_sync_plan() {
             compute_sync_plan(&catalog, Some(latest - 1000)).expect("compute_sync_plan failed");
         println!("Delta plan: {:?}", plan);
     }
-
-    client.disconnect().await.unwrap();
-}
-
-// ─── HarmonyPIR Integration Tests (require running servers) ─────────────────
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn test_harmony_client_connect() {
-    let mut client = HarmonyClient::new(&harmony_hint_url(), &harmony_query_url());
-
-    let result = client.connect().await;
-    assert!(result.is_ok(), "Failed to connect: {:?}", result.err());
-    assert!(client.is_connected());
-
-    client.disconnect().await.unwrap();
-    assert!(!client.is_connected());
-}
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn test_harmony_client_fetch_catalog() {
-    let mut client = HarmonyClient::new(&harmony_hint_url(), &harmony_query_url());
-    client.connect().await.expect("connect failed");
-
-    let catalog = client.fetch_catalog().await.expect("fetch_catalog failed");
-
-    assert!(
-        !catalog.databases.is_empty(),
-        "catalog should have at least one database"
-    );
-    let main_db = &catalog.databases[0];
-    assert_eq!(main_db.db_id, 0);
-    assert!(main_db.index_bins > 0);
-    assert!(main_db.chunk_bins > 0);
-    assert!(main_db.index_k > 0);
-    assert!(main_db.chunk_k > 0);
-
-    println!("Catalog: {:#?}", catalog);
 
     client.disconnect().await.unwrap();
 }

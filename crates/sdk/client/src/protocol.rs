@@ -1,6 +1,6 @@
 //! Shared wire-protocol helpers for PIR clients.
 //!
-//! All three native clients (`DpfClient`, `HarmonyClient`, `OnionClient`) speak
+//! Both native clients (`DpfClient`, `OnionClient`) speak
 //! to the same `unified_server` binary and share a handful of primitives:
 //!
 //! * the `[4B len LE][1B variant][payload]` request frame,

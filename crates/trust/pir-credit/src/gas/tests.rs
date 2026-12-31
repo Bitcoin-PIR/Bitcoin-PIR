@@ -95,59 +95,6 @@ fn onion_queries_reproduce_the_2026_12_d2_measurements() {
 }
 
 #[test]
-fn harmony_hints_and_queries_follow_the_cell_and_read_models() {
-    let t = production_table();
-    within(
-        t.work_gas(0, MeteredOp::HarmonyPoolEntry).unwrap(),
-        130_000,
-        0.01,
-    );
-    let index_set = t
-        .work_gas(0, MeteredOp::HarmonyHintSet { level: 0 })
-        .unwrap();
-    let chunk_set = t
-        .work_gas(0, MeteredOp::HarmonyHintSet { level: 1 })
-        .unwrap();
-    assert_eq!(
-        index_set + chunk_set,
-        t.work_gas(0, MeteredOp::HarmonyPoolEntry).unwrap()
-    );
-    let sibling_sets: u64 = [10u8, 11, 12, 20, 21, 22]
-        .into_iter()
-        .map(|level| t.work_gas(0, MeteredOp::HarmonyHintSet { level }).unwrap())
-        .sum();
-    within(sibling_sets, 13_000, 0.02);
-    assert_eq!(
-        t.work_gas(0, MeteredOp::HarmonyContinuation),
-        Some(t.work_gas(0, MeteredOp::HarmonyPoolEntry).unwrap() / 2)
-    );
-    // INDEX: 75 groups × (round(sqrt(2·567558)) − 1) = 79,800 reads × 100 ns.
-    assert_eq!(harmony_segment(567_558), 1_065);
-    assert_eq!(
-        t.work_gas(
-            0,
-            MeteredOp::HarmonyQuery {
-                level: 0,
-                sub_queries: 1
-            }
-        ),
-        Some(8)
-    );
-    assert_eq!(
-        t.work_gas(
-            0,
-            MeteredOp::HarmonyQuery {
-                level: 0,
-                sub_queries: 4
-            }
-        ),
-        Some(32)
-    );
-    assert_eq!(t.work_gas(0, MeteredOp::HarmonyHintSet { level: 5 }), None);
-    assert_eq!(t.work_gas(0, MeteredOp::HarmonyHintSet { level: 13 }), None);
-}
-
-#[test]
 fn oram_and_missing_backends() {
     let t = production_table();
     assert_eq!(t.work_gas(0, MeteredOp::OramLookup), Some(2));
@@ -172,12 +119,6 @@ fn oram_and_missing_backends() {
 
 #[test]
 fn wire_level_helpers() {
-    assert_eq!(harmony_level(0), Some((TableKind::Index, None)));
-    assert_eq!(harmony_level(1), Some((TableKind::Chunk, None)));
-    assert_eq!(harmony_level(12), Some((TableKind::Index, Some(2))));
-    assert_eq!(harmony_level(20), Some((TableKind::Chunk, Some(0))));
-    assert_eq!(harmony_level(2), None);
-    assert_eq!(harmony_level(30), None);
     assert_eq!(dpf_sibling_round(0), Some((TableKind::Index, 0)));
     assert_eq!(dpf_sibling_round(102), Some((TableKind::Chunk, 2)));
     assert_eq!(dpf_sibling_round(200), None);
@@ -199,16 +140,6 @@ fn rate_card_2026_09() {
         + gas(MeteredOp::OnionChunkQuery)
         + 2 * gas(MeteredOp::OnionTreeTops);
     assert_eq!(credits(onion, 5, 6_500_000), 9);
-    // HarmonyPIR fresh client: one pool entry plus six sibling sets on
-    // the hint server (131 MB down), thirteen query frames on the query server.
-    let hints = gas(MeteredOp::HarmonyPoolEntry)
-        + [10u8, 11, 12, 20, 21, 22]
-            .into_iter()
-            .map(|level| gas(MeteredOp::HarmonyHintSet { level }))
-            .sum::<u64>();
-    assert_eq!(credits(hints, 8, 131_000_000), 4);
-    let queries = 13 * 4 + gas(MeteredOp::TreeTops);
-    assert_eq!(credits(queries, 13, 200_000), 1);
     // DPF single-address lookup, per server: INDEX, CHUNK, nine sibling
     // passes, tree tops; 4.8 MB down.
     let dpf = gas(MeteredOp::DpfIndexRound)

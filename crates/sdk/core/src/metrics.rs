@@ -15,7 +15,7 @@
 //! # Backend-field convention
 //!
 //! Every callback takes a `backend: &'static str` argument set to one
-//! of `"dpf"`, `"harmony"`, or `"onion"`. This mirrors the `backend
+//! of `"dpf"` or `"onion"`. This mirrors the `backend
 //! = …` field on the tracing spans added in Phase 1 of the
 //! observability milestone — a downstream implementation can filter or
 //! aggregate by backend without caring about the specific client

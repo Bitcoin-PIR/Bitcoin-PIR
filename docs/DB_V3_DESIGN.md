@@ -170,7 +170,6 @@ The same build with the 16-byte tag first specified (`eee10fca`) gave `7,173` IN
 
 ### 4.2 Catalog & Client SDK Types
 - **Catalog**: `REQ_GET_DB_CATALOG_V2 = 0x16` is the one catalog request. Its response lists every database, then a seed block (master seeds and chain anchor per database), then a schema block with one record per database (`schema_version: u8`, `script_hash_len: u8`, `tag_size: u8`). The record is `(3, 32, 8)`: a server writes no other, and `pir-sdk-client` and the web client reject a catalog without the schema block or with another record. The legacy request `0x02`, which showed pre-V3 clients the DB V2 entries only, is removed, and clients no longer fall back to it.
-- **HarmonyPIR Hint Cache**: [`crates/sdk/client/src/hint_cache.rs`](../crates/sdk/client/src/hint_cache.rs) closes the fingerprint preimage and the blob header of a cached hint set with the schema record `[3, 32, 8]` (`SCHEMA_RECORD`), so a blob written for a database of another schema fails the check and is fetched again.
 
 ### 4.3 Attested Builder Evidence (`pir-db-attest`)
 In [`crates/trust/db-attest/src/lib.rs`](../crates/trust/db-attest/src/lib.rs) and [`crates/trust/db-attest/src/v3.rs`](../crates/trust/db-attest/src/v3.rs):

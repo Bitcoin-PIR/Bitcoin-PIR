@@ -19,19 +19,8 @@ interface PirSdkWasm {
   WasmDpfClient: {
     new(server0Url: string, server1Url: string): WasmDpfClient;
   };
-  // Native-WASM HarmonyPIR client — used by `harmonypir-adapter.ts` to
-  // retire the pure-TS `HarmonyPirClient`. Constructed with two server
-  // URLs (hint server + query server). Generates a fresh random master
-  // PRP key at construction; callers that want to resume from a cached
-  // hint blob must `setMasterKey(bytes)` before `loadHints(...)`. The
-  // adapter owns HarmonyPIR's padding invariants (K=75 INDEX / K_CHUNK=80
-  // CHUNK / 25-MERKLE) by delegating to the native `HarmonyClient`
-  // underneath — the wrapper cannot bypass them.
-  WasmHarmonyClient: {
-    new(hintServerUrl: string, queryServerUrl: string): WasmHarmonyClient;
-  };
   // Native-WASM ORAM client — single-server TEE backend. Constructed
-  // with one attested query server URL. Unlike DPF/Harmony, this backend
+  // with one attested query server URL. Unlike DPF, this backend
   // does not expose PBC inspector results; it returns decoded direct-entry
   // ORAM query results from `queryBatch`.
   WasmOramClient: {
@@ -111,8 +100,7 @@ interface WasmDatabaseCatalog {
 }
 
 /**
- * JS-visible result of a `WasmDpfClient.attest()` /
- * `WasmHarmonyClient.attest()` call. Mirrors the Rust struct
+ * JS-visible result of a `WasmDpfClient.attest()` call. Mirrors the Rust struct
  * `pir_sdk_wasm::WasmAttestVerification`.
  *
  * Use the `serverStaticPub` getter (raw 32 bytes) as input to
@@ -397,104 +385,12 @@ export interface WasmDpfClient {
 }
 
 /**
- * Native-WASM HarmonyPIR client: the part of
- * `crates/sdk/wasm/src/client.rs::WasmHarmonyClient` that
- * `harmonypir-adapter.ts` uses.
- */
-export interface WasmHarmonyClient {
-  free(): void;
-  readonly isConnected: boolean;
-  connect(): Promise<void>;
-  disconnect(): Promise<void>;
-  /** Same as `WasmDpfClient.attest`. `serverIndex` 0 = hint server,
-   *  1 = query server. */
-  attest(serverIndex: number): Promise<WasmAttestVerification>;
-  /** Same as `WasmDpfClient.attestV3`. `serverIndex` 0 = hint server,
-   *  1 = query server. */
-  attestV3(serverIndex: number): Promise<WasmAttestVerification | undefined>;
-  /** Same as `WasmDpfClient.announce`. `serverIndex` 0 = hint server,
-   *  1 = query server. Rejects with "announce not configured" when the
-   *  server was started without `--identity-*` flags. */
-  announce(serverIndex: number): Promise<WasmAnnounceVerification>;
-  /** Same as `WasmDpfClient.enableCredits`. */
-  enableCredits(serverIndex: number, provider: (credits: number) => unknown): Promise<string>;
-  /** Same as `WasmDpfClient.presentApiKey`. */
-  presentApiKey(serverIndex: number, key: string): Promise<void>;
-  /** Same as `WasmDpfClient.upgradeToSecureChannel`, with the arguments
-   *  `(hintServerStaticPub, queryServerStaticPub)`. */
-  upgradeToSecureChannel(hintServerStaticPub: Uint8Array, queryServerStaticPub: Uint8Array): Promise<void>;
-  /** Same as `WasmDpfClient.upgradeToSecureChannelV2`, hint server first. */
-  upgradeToSecureChannelV2(
-    hintServerStaticPub: Uint8Array,
-    hintServerStaticKemEk: Uint8Array,
-    queryServerStaticPub: Uint8Array,
-    queryServerStaticKemEk: Uint8Array,
-  ): Promise<void>;
-  /** Fetch + cache the database catalog over the WASM client's
-   *  internal connection. */
-  fetchCatalog(): Promise<WasmDatabaseCatalog>;
-  /** Same as `WasmDpfClient.verifyDatabaseProof`. */
-  verifyDatabaseProof(
-    dbId: number,
-    expectedParamsHashHex?: string | null,
-    allowedBuilderBinarySha256Hex?: string | null,
-    allowedBuilderGitCommit?: string | null,
-  ): Promise<WasmDatabaseProof>;
-  /** Same as `WasmDpfClient.installVerifiedDatabaseProof`. */
-  installVerifiedDatabaseProof(proof: WasmDatabaseProof): void;
-  /** Same as `WasmDpfClient.preflightDatabase`. */
-  preflightDatabase(dbId: number): Promise<void>;
-  setDbId(dbId: number): void;
-  /** Overwrite the random 16-byte master PRP key. Must happen before
-   *  `loadCompleteHints(...)`. Throws on non-16-byte input. */
-  setMasterKey(key: Uint8Array): void;
-  /** Effective key bound to the current hint state. V2 hint setup may
-   *  replace the key originally installed through `setMasterKey`. */
-  cacheMasterKey(): Uint8Array;
-  /** Effective PRP backend selected by V2 hint setup. */
-  cachePrpBackend(): number;
-  setPrpBackend(backend: number): void;
-  /** Release-safe inspector query. Native code binds each result to the
-   *  exact input order and db, then completes all Merkle checks before
-   *  returning any handle. */
-  queryBatchVerified(scriptHashes: Uint8Array, dbId: number): Promise<WasmQueryResult[]>;
-  /** 16-byte fingerprint derived from `(masterKey, prpBackend, catalog.get(dbId))`.
-   *  Embedded in `saveHints()` output; exposed here so the IndexedDB
-   *  bridge can tag cache entries for debugging. */
-  fingerprint(catalog: WasmDatabaseCatalog, dbId: number): Uint8Array;
-  /** Serialize the currently-loaded hint state to a self-describing
-   *  binary blob. Returns `null` / `undefined` when nothing is loaded. */
-  saveHints(): Uint8Array | undefined | null;
-  /** Restore a complete hint set from a `saveHints()` blob. The fingerprint
-   *  is cross-checked against `(masterKey, prpBackend, catalog.get(dbId))`;
-   *  a mismatch throws. Requires authenticated tree-tops and
-   *  rejects/clears main-only or malformed sibling state. */
-  loadCompleteHints(bytes: Uint8Array, catalog: WasmDatabaseCatalog, dbId: number): void;
-  /** Whether the in-memory state exactly covers all main and authenticated
-   *  sibling groups for this proof-verified database. */
-  hasCompleteHints(catalog: WasmDatabaseCatalog, dbId: number): boolean;
-  /** Minimum per-group query budget across every loaded HarmonyGroup.
-   *  `undefined` when nothing is loaded. */
-  minQueriesRemaining(): number | undefined;
-  /** Size of the `saveHints()` blob that would be produced right now. */
-  estimateHintSizeBytes(): number;
-  /** Fetch all main and Merkle-sibling hints, so the set can be cached.
-   *  `progress` receives `{ done, total, phase }` after each per-group
-   *  response. */
-  fetchCompleteHintsWithProgress(
-    catalog: WasmDatabaseCatalog,
-    dbId: number,
-    progress: (event: { done: number; total: number; phase: string }) => void,
-  ): Promise<void>;
-}
-
-/**
  * Native-WASM ORAM client. See `crates/sdk/wasm/src/client.rs::WasmOramClient`.
  *
  * This is the direct TEE backend surface: one server connection, one
  * attestation/channel upgrade, then fixed-budget server-side ORAM lookup.
  * `queryBatch` returns plain `QueryResult` JSON objects or `null`, matching
- * the decoded shape used by the DPF/Harmony high-level wrappers.
+ * the decoded shape used by the DPF high-level wrapper.
  * `queryBatchPadded` sends the same real script hashes padded with explicit
  * empty slots inside the TEE ORAM request, and returns only real results.
  */

@@ -13,8 +13,8 @@
 set -euo pipefail
 
 NODES=(
-  "pir1|wss://weikeng1.bitcoinpir.org|DPF server 0, OnionPIR, HarmonyPIR hints"
-  "server1|wss://bitcoin-pir-weikeng-laptop.chenweikeng.com|DPF server 1 and HarmonyPIR queries (run best-effort)"
+  "pir1|wss://weikeng1.bitcoinpir.org|DPF server 0 and OnionPIR"
+  "server1|wss://bitcoin-pir-weikeng-laptop.chenweikeng.com|DPF server 1 (run best-effort)"
   "oram|wss://weikeng2.bitcoinpir.org|Direct ORAM (AMD SEV-SNP)"
 )
 ATTEMPTS=3

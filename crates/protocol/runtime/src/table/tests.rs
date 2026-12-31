@@ -88,7 +88,7 @@ fn group_bytes_skips_snapshot_anchor() {
 }
 
 /// S4: wire-supplied group ids must be bounds-checked. With k groups
-/// on disk, ids ≥ k (e.g. the 250 a crafted Harmony frame can carry)
+/// on disk, ids ≥ k (e.g. 250 from a crafted frame)
 /// return None instead of panicking on an out-of-range mmap slice.
 #[test]
 fn try_group_bytes_rejects_out_of_range_group_id() {

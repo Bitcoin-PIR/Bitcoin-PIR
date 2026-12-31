@@ -355,7 +355,7 @@ impl OnionClient {
             );
             // Per-group item count: every group sends exactly
             // INDEX_CUCKOO_NUM_HASHES queries (the same Merkle INDEX
-            // Item-Count Symmetry invariant DPF / Harmony preserve).
+            // Item-Count Symmetry invariant DPF preserves).
             let items_per_group: Vec<u32> =
                 (0..k).map(|_| INDEX_CUCKOO_NUM_HASHES as u32).collect();
             let batch = self
@@ -604,7 +604,7 @@ impl OnionClient {
                 db_info.db_id,
             );
             // OnionPIR CHUNK sends one query per group (different from
-            // DPF / Harmony which send `CHUNK_CUCKOO_NUM_HASHES = 2`
+            // DPF which sends `CHUNK_CUCKOO_NUM_HASHES = 2`
             // per group); items[g] = 1 captures that wire shape.
             let items_per_group: Vec<u32> = (0..chunk_k).map(|_| 1u32).collect();
             let batch = self
@@ -690,7 +690,7 @@ impl PirClient for OnionClient {
 
     #[tracing::instrument(level = "info", skip_all, fields(backend = "onion", server = %self.server_url))]
     async fn connect(&mut self) -> PirResult<()> {
-        // Match DPF/Harmony semantics: duplicate connect on a complete live
+        // Match DPF semantics: duplicate connect on a complete live
         // session is idempotent, not an implicit transport replacement.
         if self.is_connected() {
             return Ok(());

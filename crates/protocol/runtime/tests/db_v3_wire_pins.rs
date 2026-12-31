@@ -107,10 +107,7 @@ fn info_responses() {
     };
     assert_eq!(decoded.index_master_seed, 0xe9ff_d6a8_1f4f_1151);
     assert_eq!(decoded.chunk_master_seed, 0xbf39_2b63_e2c6_dada);
-    assert_eq!(Response::Info(decoded.clone()).encode(), info);
-    let mut harmony = info;
-    harmony[4] = 0x40;
-    assert_eq!(Response::HarmonyInfo(decoded).encode(), harmony);
+    assert_eq!(Response::Info(decoded).encode(), info);
 }
 
 #[test]

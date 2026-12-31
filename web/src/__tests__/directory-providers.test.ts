@@ -43,10 +43,10 @@ function provider(
 
 /** The client's own server 0, listed under its stable id. */
 const PINNED_PRIMARY = provider(1, 'pir1-like', 'primary', 'operator-identity',
-  { dpf: 'best-effort', harmony: 'best-effort', onion: 'best-effort' }, 'available');
+  { dpf: 'best-effort', onion: 'best-effort' }, 'available');
 /** The client's own server 1. */
 const PINNED_SECONDARY = provider(2, 'pir2-like', 'secondary', 'operator-identity',
-  { dpf: 'best-effort', harmony: 'best-effort' }, 'degraded');
+  { dpf: 'best-effort' }, 'degraded');
 /** A discovered SEV-SNP Direct ORAM host. */
 const DISCOVERED_ORAM = provider(3, 'oram-elsewhere', 'secondary', 'sev-snp', { oram: 'free' }, 'available');
 /** A discovered no-TEE server, currently down. */
@@ -56,7 +56,7 @@ const DISCOVERED_DOWN = provider(4, 'down-elsewhere', 'primary', 'operator-ident
 const DISCOVERED_SEV = provider(5, 'sev-elsewhere', 'primary', 'sev-snp', { dpf: 'free' }, 'available');
 
 function catalog(...providers: DirectoryProviderV1[]): NostrDirectoryCatalogV1 {
-  const candidates: NostrDirectoryCatalogV1['candidates'] = { dpf: [], harmony: [], onion: [], oram: [] };
+  const candidates: NostrDirectoryCatalogV1['candidates'] = { dpf: [], onion: [], oram: [] };
   for (const entry of providers) {
     for (const [backend, access] of Object.entries(entry.backends) as Array<[keyof typeof candidates, DirectoryAccessClassV1]>) {
       candidates[backend].push({ provider: entry, access });
@@ -99,7 +99,6 @@ describe('directoryProviderChoicesV1', () => {
     expect(ids(directoryProviderChoicesV1(CATALOG, BUILT_INS, 'dpf', 'primary')))
       .toEqual(['pir1-like', 'sev-elsewhere', 'down-elsewhere']);
     expect(ids(directoryProviderChoicesV1(CATALOG, BUILT_INS, 'dpf', 'secondary'))).toEqual(['pir2-like']);
-    expect(ids(directoryProviderChoicesV1(CATALOG, BUILT_INS, 'harmony', 'secondary'))).toEqual(['pir2-like']);
     expect(ids(directoryProviderChoicesV1(CATALOG, BUILT_INS, 'onion', 'any'))).toEqual(['pir1-like', 'down-elsewhere']);
     expect(ids(directoryProviderChoicesV1(CATALOG, BUILT_INS, 'oram', 'any'))).toEqual(['oram-elsewhere']);
   });
@@ -174,7 +173,7 @@ describe('describeDirectoryTrustV1 / describeDirectoryCatalogV1', () => {
       .toBe('5 providers · one relay (centralized, degraded) · valid until 2026-09-21 14:13 UTC');
     expect(describeDirectoryCatalogV1({
       mode: 'strict-multi-relay', degraded: false, validUntil: 0,
-      candidates: { dpf: [], harmony: [], onion: [], oram: [] },
+      candidates: { dpf: [], onion: [], oram: [] },
       rejected: [{ relay: 'wss://r.example', shard: null, reason: 'timeout' }],
     })).toBe('0 providers · relays agree · no shard accepted, 1 rejected');
   });

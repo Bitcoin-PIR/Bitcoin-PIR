@@ -4,7 +4,7 @@
 # Prerequisite: scripts/build_delta.sh has already been run for the same
 # <start_height> <end_height>, producing the grouped delta at
 # /Volumes/Bitcoin/data/intermediate/delta_grouped_<A>_<B>.bin and the
-# DPF/HarmonyPIR delta dir at /Volumes/Bitcoin/data/deltas/<A>_<B>/.
+# DPF delta dir at /Volumes/Bitcoin/data/deltas/<A>_<B>/.
 #
 # Pipeline:
 #   1. delta_gen_1_onion           — pack delta into OnionPIR entries + 39B index
@@ -69,7 +69,7 @@ fi
 
 if [[ ! -d "$DELTA_OUT_DIR" ]]; then
     echo "ERROR: delta output dir not found: $DELTA_OUT_DIR" >&2
-    echo "Run scripts/build_delta.sh first (it creates the DPF/HarmonyPIR artifacts)." >&2
+    echo "Run scripts/build_delta.sh first (it creates the DPF artifacts)." >&2
     exit 1
 fi
 

@@ -414,16 +414,16 @@
                         </p>
                         <ul>
                             <li>
-                                <strong>pir1 (Hetzner, no SEV)</strong> serves the
-                                HarmonyPIR hint phase plus DPF server-0 and OnionPIR
-                                queries. Its binary hash is pinned, but there is no
-                                hardware-backed proof that the running code matches.
+                                <strong>pir1 (Hetzner, no SEV)</strong> serves DPF
+                                server-0 and OnionPIR queries. Its binary hash is
+                                pinned, but there is no hardware-backed proof that the
+                                running code matches.
                             </li>
                             <li>
-                                <strong>pir2 (MacBook, no TEE)</strong> serves the
-                                HarmonyPIR query phase and DPF server-1. Like pir1, it
-                                is checked by a pinned binary hash plus its
-                                operator-signed identity, without hardware-backed proof.
+                                <strong>pir2 (MacBook, no TEE)</strong> serves DPF
+                                server-1. Like pir1, it is checked by a pinned binary
+                                hash plus its operator-signed identity, without
+                                hardware-backed proof.
                             </li>
                             <li>
                                 <strong>The Direct ORAM host (<code>weikeng2.bitcoinpir.org</code>,
@@ -436,11 +436,8 @@
                         </ul>
                         <p>
                             Wire-level enforcement keeps the roles explicit:
-                            <code>--serve-hints</code> and <code>--serve-queries</code>
-                            are checked by
+                            <code>--serve-queries</code> is checked by
                             <a href="https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/crates/server/common/src/serve.rs" target="_blank" rel="noopener"><code>crates/server/common/src/serve.rs</code></a>.
-                            A client asking <code>pir2</code> for hints gets a clean
-                            wire-level rejection rather than a silent fall-through.
                         </p>
                     </section>
 
@@ -953,7 +950,7 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                             <li>The ORAM source-binding proof binds the measured regenerate-on-boot path to exact Direct ORAM inputs in AMD-attested BuildEvidence V3 for block <code>976083</code>.</li>
                             <li>The Bitcoin anchor proof binds the snapshot's block hash and MuHash to a blockhash-to-muhash chunk tree root signed by a separate SEV-SNP BHTM proof run.</li>
                             <li>The web client compares the runtime pins with what the server reports and shows any mismatch.</li>
-                            <li>DPF, HarmonyPIR, and standalone OnionPIR verify each database proof in Rust/WASM, compare it with the production pin, install the verified bucket or Onion root, and bind the fetched tree-tops before issuing an address query.</li>
+                            <li>DPF and standalone OnionPIR verify each database proof in Rust/WASM, compare it with the production pin, install the verified bucket or Onion root, and bind the fetched tree-tops before issuing an address query.</li>
                             <li>The ORAM smoke route confirms the live attested binary accepts padded direct ORAM requests for the production database.</li>
                         </ul>
                     </section>

@@ -41,7 +41,7 @@ fn sub_table_geometry(table: &MappedSubTable) -> SubTableGeometry {
     }
 }
 
-/// The cuckoo tables DPF rounds scan and HarmonyPIR hint sets cover.
+/// The cuckoo tables DPF rounds scan.
 pub fn cuckoo_geometry(db: &MappedDatabase) -> CuckooGeometry {
     CuckooGeometry {
         index: sub_table_geometry(&db.index),
@@ -79,7 +79,7 @@ pub fn database_geometries(
         out.insert(
             db_id,
             DatabaseGeometry {
-                // An ORAM-only server prices no DPF or HarmonyPIR work.
+                // An ORAM-only server prices no DPF work.
                 cuckoo: (!oram_only).then(|| cuckoo_geometry(db)),
                 onion,
                 oram,
@@ -95,43 +95,18 @@ pub fn database_geometries(
 /// with the decode error).
 pub fn metered_op_for_frame(variant: u8, payload: &[u8]) -> Option<(MeteredOp, u8)> {
     match variant {
-        REQ_INDEX_BATCH
-        | REQ_CHUNK_BATCH
-        | REQ_BUCKET_MERKLE_SIB_BATCH
-        | REQ_HARMONY_HINTS
-        | REQ_HARMONY_HINTS_V2
-        | REQ_HARMONY_HINTS_V2_HALF
-        | REQ_HARMONY_HINTS_V3
-        | REQ_HARMONY_HINTS_V3_HALF
-        | REQ_HARMONY_HINTS_256
-        | REQ_HARMONY_BATCH_QUERY
-        | REQ_ORAM_LOOKUP_V2 => match Request::decode(payload).ok()? {
-            Request::IndexBatch(q) => Some((MeteredOp::DpfIndexRound, q.db_id)),
-            Request::ChunkBatch(q) => Some((MeteredOp::DpfChunkRound, q.db_id)),
-            Request::BucketMerkleSibBatch(q) => {
-                let (table, level) = dpf_sibling_round(q.round_id)?;
-                Some((MeteredOp::DpfSiblingPass { table, level }, q.db_id))
+        REQ_INDEX_BATCH | REQ_CHUNK_BATCH | REQ_BUCKET_MERKLE_SIB_BATCH | REQ_ORAM_LOOKUP_V2 => {
+            match Request::decode(payload).ok()? {
+                Request::IndexBatch(q) => Some((MeteredOp::DpfIndexRound, q.db_id)),
+                Request::ChunkBatch(q) => Some((MeteredOp::DpfChunkRound, q.db_id)),
+                Request::BucketMerkleSibBatch(q) => {
+                    let (table, level) = dpf_sibling_round(q.round_id)?;
+                    Some((MeteredOp::DpfSiblingPass { table, level }, q.db_id))
+                }
+                Request::OramLookupV3(q) => Some((MeteredOp::OramLookup, q.db_id)),
+                _ => None,
             }
-            Request::HarmonyHints(h) => {
-                Some((MeteredOp::HarmonyHintSet { level: h.level }, h.db_id))
-            }
-            Request::HarmonyHints256(h) => {
-                Some((MeteredOp::HarmonyHintSet { level: h.level }, h.db_id))
-            }
-            Request::HarmonyHintsV2(h) => Some((MeteredOp::HarmonyPoolEntry, h.db_id)),
-            Request::HarmonyHintsV3(h) => Some((MeteredOp::HarmonyPoolEntry, h.db_id)),
-            Request::HarmonyHintsV2Half(h) => Some((MeteredOp::HarmonyContinuation, h.db_id)),
-            Request::HarmonyHintsV3Half(h) => Some((MeteredOp::HarmonyContinuation, h.db_id)),
-            Request::HarmonyBatchQuery(q) => Some((
-                MeteredOp::HarmonyQuery {
-                    level: q.level,
-                    sub_queries: u32::from(q.sub_queries_per_group),
-                },
-                q.db_id,
-            )),
-            Request::OramLookupV3(q) => Some((MeteredOp::OramLookup, q.db_id)),
-            _ => None,
-        },
+        }
         // Tree-top blobs carry an optional db_id byte after the variant.
         REQ_BUCKET_MERKLE_TREE_TOPS => {
             Some((MeteredOp::TreeTops, payload.get(1).copied().unwrap_or(0)))
@@ -343,50 +318,6 @@ impl CreditMeterV1 {
             (
                 "onion_chunk_query",
                 gas(MeteredOp::OnionChunkQuery).map(|g| g.to_string()),
-            ),
-            (
-                "harmony_pool_entry",
-                gas(MeteredOp::HarmonyPoolEntry).map(|g| g.to_string()),
-            ),
-            (
-                "harmony_index_sibling_set",
-                list(
-                    (0..index_levels)
-                        .map(|level| {
-                            gas(MeteredOp::HarmonyHintSet {
-                                level: 10 + level as u8,
-                            })
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "harmony_chunk_sibling_set",
-                list(
-                    (0..chunk_levels)
-                        .map(|level| {
-                            gas(MeteredOp::HarmonyHintSet {
-                                level: 20 + level as u8,
-                            })
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "harmony_query_index",
-                gas(MeteredOp::HarmonyQuery {
-                    level: 0,
-                    sub_queries: 1,
-                })
-                .map(|g| g.to_string()),
-            ),
-            (
-                "harmony_query_chunk",
-                gas(MeteredOp::HarmonyQuery {
-                    level: 1,
-                    sub_queries: 1,
-                })
-                .map(|g| g.to_string()),
             ),
             (
                 "oram_lookup",

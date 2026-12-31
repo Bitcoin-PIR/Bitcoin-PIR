@@ -23,7 +23,7 @@ const frame = (value: unknown) => JSON.stringify(['EVENT', 'bitcoinpir-directory
 function catalog(): NostrDirectoryCatalogV1 {
   return {
     mode: 'centralized-single-relay', degraded: true, validUntil: 1_800_000_000,
-    candidates: { dpf: [], harmony: [], onion: [], oram: [] }, rejected: [],
+    candidates: { dpf: [], onion: [], oram: [] }, rejected: [],
     inspection: {
       shards: [{ shard: 0, epoch: 12, views: 1, eventId: 'verified-checkpoint' }],
       entries: [],
@@ -73,11 +73,11 @@ describe('directory inspector', () => {
     const provider = {
       providerIdHex: '0'.repeat(64), serverId: 'test-node', operatorPubkeyHex: '1'.repeat(64),
       endpoints: ['wss://one.example', 'wss://two.example'], role: 'primary' as const,
-      trustTier: 'operator-identity' as const, backends: { dpf: 'free' as const, harmony: 'paid' as const },
+      trustTier: 'operator-identity' as const, backends: { dpf: 'free' as const, onion: 'paid' as const },
       health: 'available' as const, validUntil: 1_800_000_000,
     };
     value.candidates.dpf.push({ provider, access: 'free' });
-    value.candidates.harmony.push({ provider, access: 'paid' });
+    value.candidates.onion.push({ provider, access: 'paid' });
     value.inspection!.entries.push({ providerId: provider.providerIdHex, eventId: 'verified-entry', directorySequence: 11 });
     const root = render(value);
     expect(all(root).filter((node) => node.textContent === 'test-node')).toHaveLength(1);

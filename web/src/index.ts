@@ -89,11 +89,6 @@ export {
 } from './onionpir_client.js';
 
 export {
-  HarmonyPirClientAdapter,
-  type HarmonyPirClientConfig,
-} from './harmonypir-adapter.js';
-
-export {
   DEFAULT_ORAM_ACCESS_BUDGET,
   DEFAULT_ORAM_INDEX_READS_PER_SCRIPT_HASH,
   DEFAULT_ORAM_SCRIPT_HASHES_PER_REQUEST,
@@ -149,11 +144,6 @@ export {
   type OramSourceProofStatus,
 } from './oram-source-proof.js';
 
-export type {
-  HarmonyQueryResult,
-  HarmonyUtxoEntry,
-} from './harmony-types.js';
-
 export { fetchProofArtifactBytesV1 } from './proof-artifact-fetch.js';
 
 export {
@@ -190,7 +180,6 @@ export {
 export {
   mergeDeltaIntoSnapshot,
   applyDeltaData,
-  mergeDeltaIntoHarmonySnapshot,
 } from './sync-merge.js';
 
 export {
@@ -210,7 +199,6 @@ export {
 export { deploymentBoundV1, pinsForCatalog } from './verification.js';
 export { renderSecurityBadgeTextRowsV1 } from './security-badge.js';
 export type { SecurityBadgeTextRowV1 } from './security-badge.js';
-export { type HarmonyHintCacheBindingV1 } from './harmonypir_hint_db.js';
 
 
 export {

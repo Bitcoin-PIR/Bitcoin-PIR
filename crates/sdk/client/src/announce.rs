@@ -157,7 +157,7 @@ impl AnnounceVerification {
     /// nonce: the bundle is built once at startup and served unchanged
     /// for the server's whole uptime. So pick `max_age_seconds`
     /// generously (≥ expected max uptime) or you'll reject a
-    /// legitimately long-running server. For DPF / HarmonyPIR the
+    /// legitimately long-running server. For DPF the
     /// per-boot `channel_pub` + [`Self::check_channel_binding`] already
     /// reject a replayed old bundle; this check mainly hardens the
     /// standalone OnionPIR path, which has no channel binding.

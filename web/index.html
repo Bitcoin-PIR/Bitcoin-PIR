@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-LP0gYoCHYh9enRsBO1BCUu2sD8bX00oDujA3acKr/bY='; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:*; worker-src 'self' blob:; manifest-src 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-27/AjoOq/ryhqaW6MpbG5eiddU/DR3EUcvocUWSgMlA='; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:*; worker-src 'self' blob:; manifest-src 'self'">
     <title>Bitcoin PIR</title>
     <link rel="icon" href="/brand/bitcoinpir-mark.svg" type="image/svg+xml" />
     <style>
@@ -209,7 +209,7 @@
 
         /* ── query composer ───────────────────────────────────────── */
 
-        textarea.addr-input, #scriptPubkeys, #op-scriptPubkeys, #hp-scriptPubkeys {
+        textarea.addr-input, #scriptPubkeys, #op-scriptPubkeys {
             font: inherit; font-family: var(--mono); font-size: 12.5px;
             width: 100%; min-height: 96px; resize: vertical;
             padding: 10px 12px;
@@ -217,7 +217,7 @@
             background: var(--bg); color: var(--ink);
             line-height: 1.55; margin: 0;
         }
-        textarea.addr-input:focus, #scriptPubkeys:focus, #op-scriptPubkeys:focus, #hp-scriptPubkeys:focus {
+        textarea.addr-input:focus, #scriptPubkeys:focus, #op-scriptPubkeys:focus {
             outline: none; border-color: var(--accent);
             box-shadow: 0 0 0 3px var(--accent-wash);
         }
@@ -299,18 +299,8 @@
             color: var(--ink-soft); margin-top: 6px;
         }
 
-        /* Offline (HarmonyPIR hint) panel */
-        #hp-offlineContainer { margin-top: 14px; }
-        #hp-offlineContainer > div {
-            background: var(--sunken) !important;
-            border: 1px solid var(--line) !important;
-            border-radius: var(--r) !important;
-            padding: 10px 12px !important;
-        }
-        #hp-offlineContainer #hp-offlineFill { background: oklch(70% 0.12 230) !important; }
-
         /* Sync state row */
-        #syncStateRow, #op-syncStateRow, #hp-syncStateRow {
+        #syncStateRow, #op-syncStateRow {
             background: var(--accent-wash) !important;
             border: 1px solid var(--accent-line) !important;
             color: var(--accent-ink) !important;
@@ -318,17 +308,17 @@
             padding: 8px 12px !important;
             font-family: var(--mono); font-size: 12px;
         }
-        #syncStateRow span, #op-syncStateRow span, #hp-syncStateRow span { color: var(--accent-ink) !important; }
-        #syncStateRow button, #op-syncStateRow button, #hp-syncStateRow button {
+        #syncStateRow span, #op-syncStateRow span { color: var(--accent-ink) !important; }
+        #syncStateRow button, #op-syncStateRow button {
             background: transparent; border: 1px solid var(--accent-line);
             color: var(--accent-ink); border-radius: var(--r);
             padding: 2px 8px; font-size: 11px; cursor: pointer;
         }
-        #syncStateRow button:hover, #op-syncStateRow button:hover, #hp-syncStateRow button:hover {
+        #syncStateRow button:hover, #op-syncStateRow button:hover {
             background: var(--panel);
         }
 
-        #syncPlanBox, #op-syncPlanBox, #hp-syncPlanBox {
+        #syncPlanBox, #op-syncPlanBox {
             margin-top: 12px; padding: 10px 14px;
             border: 1px solid var(--accent-line) !important;
             background: var(--accent-wash) !important;
@@ -683,7 +673,7 @@
                 </div>
                 <!-- Update with the database generation (DATABASE_ROOT_ROTATION_RUNBOOK.md §3). -->
                 <p style="margin: 0 0 12px; font-size: 13px; color: var(--ink-mute);">
-                    Data: block 976,083. Later transactions are not included. DPF and Harmony require both servers to use this snapshot.
+                    Data: block 976,083. Later transactions are not included. DPF requires both servers to use this snapshot.
                 </p>
                 <div class="scheme-list" role="tablist" aria-label="PIR backend">
                     <button type="button" class="scheme tab-btn active" data-tab="oram" role="tab" aria-selected="true" aria-controls="tab-oram">
@@ -694,9 +684,6 @@
                     </button>
                     <button type="button" class="scheme tab-btn" data-tab="dpf" role="tab" aria-selected="false" aria-controls="tab-dpf">
                         <span class="name">DPF-PIR</span>
-                    </button>
-                    <button type="button" class="scheme tab-btn" data-tab="harmonypir" role="tab" aria-selected="false" aria-controls="tab-harmonypir">
-                        <span class="name">HarmonyPIR</span>
                     </button>
                 </div>
             </section>
@@ -1147,227 +1134,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
           </div>
         </div><!-- end tab-onionpir -->
 
-        <!-- ═══ HarmonyPIR Tab ═══ -->
-        <div id="tab-harmonypir" class="tab-content">
-          <p class="service-notice" style="margin: 16px 0; padding: 10px 14px; background: #fff9ee; border: 1px solid #f7931a; border-radius: 6px; font-size: 14px;">
-              HarmonyPIR needs two independent servers, a hint server and a query server. The query server is run on a best-effort basis and may be offline; OnionPIR and ORAM TEE need only one server.
-          </p>
-          <div class="grid">
-            <div class="col">
-                <section class="card">
-                    <div class="card-head">
-                        <div class="card-title"><span class="num">02</span><span>Query composer</span></div>
-                    </div>
-                    <div class="card-body">
-                        <div class="step">
-                            <label for="hp-scriptPubkeys">Bitcoin address(es) or scriptPubKey hex <span style="font-family:var(--mono); font-weight:500; color:var(--ink-faint); letter-spacing:0; text-transform:none;">· one per line</span></label>
-                            <textarea id="hp-scriptPubkeys" rows="4" class="addr-input" spellcheck="false" placeholder="Paste Bitcoin addresses (bc1..., 1..., 3...) or raw scriptPubKey hex, one per line...">1D4HSHPJxoPLqiBNFNarz34dcWPLvpiaeb
-bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
-                            <div id="hp-conversionNote" class="conversion-note" style="display: none;"></div>
-
-                            <details style="margin-top: 14px;">
-                                <summary style="cursor: pointer; font-size: 11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color: var(--ink-mute);">Load examples</summary>
-                                <div class="examples" style="margin-top: 10px; display: flex; flex-direction: column; gap: 12px;">
-                                    <div class="ex-section" style="margin-top:0;">
-                                        <div class="ex-head">Known in dataset <span class="count">· 8 types</span></div>
-                                        <div class="chips">
-                                            <button class="example-btn hp-example" data-spk="76a91484407a2fe50de7b97ef1a80613b41d06af8fa38788ac">P2PKH</button>
-                                            <button class="example-btn hp-example" data-spk="0014528aa6fb623acd8f574abc89508e0a42cde57b8b">P2WPKH</button>
-                                            <button class="example-btn hp-example" data-spk="a914977824b90abfb1175a736e7020ac376702953adc87">P2SH</button>
-                                            <button class="example-btn hp-example" data-spk="51201c29857ea48bc3c477c9509aafe901a61940f1ac29215f588cb250291f30fe8a">P2TR</button>
-                                            <button class="example-btn hp-example" data-spk="0020ebb7d608cfce01578d4e07aa9a82e6a9cff4ae9194a7dce148d87c8dfdc7b55e">P2WSH</button>
-                                            <button class="example-btn hp-example" data-spk="512102ab5dbba9d81acbadae5ade8ae7ad1fbae2ffc9b566fc408117377f6ae1cea6e221037e8a78ba439913d64c68cd2606ddd48e5e9a58ef03635a543ba4a34a92f6785e2103bcc4e113b8deda823848e07c157d7b341098a5c97851bfd6315d6fe54a85a74a53ae">1-of-3 multisig</button>
-                                            <button class="example-btn hp-example" data-spk="512102f4aef682535628a7e0492b2b5db1aa312348c3095e0258e26b275b25b10290e62120434e54525052545900000014000042e4a3aa79d50000000005f5e1000100000052ae">1-of-2 multisig</button>
-                                            <button class="example-btn" id="hp-loadDiverseBtn">mix</button>
-                                        </div>
-                                    </div>
-                                    <div class="ex-section">
-                                        <div class="ex-head">Top whales <span class="count">· in dataset</span></div>
-                                        <div class="chips">
-                                            <button class="example-btn hp-example whale" data-spk="76a9143cb4b67770d4c1c4539c6b9397e865a05c47c55688ac">P2PKH #1</button>
-                                            <button class="example-btn hp-example whale" data-spk="76a914d35128db955305f78f550b2b3edd603c198b16d788ac">P2PKH #2</button>
-                                            <button class="example-btn hp-example whale" data-spk="76a9145dcf8d3e1445997806e569b546a2b9d85fe637c188ac">P2PKH #3</button>
-                                            <button class="example-btn hp-example whale" data-spk="00146cc553856b233afc1e18fba7f39a724b460a12b3">P2WPKH #1</button>
-                                            <button class="example-btn hp-example whale" data-spk="0014c2a2f99dac2bdc8323bfe47e76211fdf310e2bac">P2WPKH #2</button>
-                                            <button class="example-btn hp-example whale" data-spk="a9140e9feac0552727db096a8731289d952b5babd0e087">P2SH #1</button>
-                                            <button class="example-btn hp-example whale" data-spk="a9148c86d4a4ef15972d636fb87b4acc6bec78baf13487">P2SH #2</button>
-                                            <button class="example-btn hp-example whale" data-spk="00207f6b0309fb368f6c956ec910c747d3af7c8ce57a8f0aef36361675a5047ae012">P2WSH #1</button>
-                                            <button class="example-btn hp-example whale" data-spk="00203a4f7395b03caf1d7f080cfa3f045d39dc325e04f4c1cf231a868c4632b62b69">P2WSH #2</button>
-                                        </div>
-                                    </div>
-                                    <div class="ex-section">
-                                        <div class="ex-head">Excluded whales <span class="count">· &gt; 100 UTXOs, not in DB</span></div>
-                                        <div class="chips">
-                                            <button class="example-btn hp-example excluded" data-spk="76a914000000000000000000000000000000000000000088ac">P2PKH · 376k</button>
-                                            <button class="example-btn hp-example excluded" data-spk="76a914fa0692278afe508514b5ffee8fe5e97732ce066988ac">P2PKH · 161k</button>
-                                            <button class="example-btn hp-example excluded" data-spk="76a9149f21a07a0c7c3cf65a51f586051395762267cdaf88ac">P2PKH · 117k</button>
-                                            <button class="example-btn hp-example excluded" data-spk="0014c015c65276d5f38d599d445c4cb03aa7aa0dc365">P2WPKH · 128k</button>
-                                            <button class="example-btn hp-example excluded" data-spk="001409e4581b5a796feffc1c4f0669206e801cb7a9eb">P2WPKH · 338k</button>
-                                            <button class="example-btn hp-example excluded" data-spk="a914ea6b832a05c6ca578baa3836f3f25553d41068a587">P2SH · 215k</button>
-                                            <button class="example-btn hp-example excluded" data-spk="a9140c42e8868812fccabb2c364390539106cd5fa8d987">P2SH · 51k</button>
-                                            <button class="example-btn hp-example excluded" data-spk="a91456483d546400fc354bab9fc373238ee94002cc2b87">P2SH · 45k</button>
-                                            <button class="example-btn hp-example excluded" data-spk="5120a669250ad7137b88ec550d446d8d34e4b1fa13067274c3627469e885e90743e4">P2TR · 35k</button>
-                                        </div>
-                                    </div>
-                                    <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 14px;">
-                                        <div class="ex-section" style="margin-top:0;">
-                                            <div class="ex-head">Batch test <span class="count">· 1000 spks</span></div>
-                                            <div class="chips">
-                                                <button class="example-btn batch" id="hp-pickRandom100Btn">random 100</button>
-                                                <button class="example-btn" id="hp-pickRandomBtn">random 50</button>
-                                                <button class="example-btn" id="hp-pickRandom10Btn">random 10</button>
-                                                <button class="example-btn" id="hp-pickRandom5Btn">random 5</button>
-                                            </div>
-                                        </div>
-                                        <div class="ex-section" style="margin-top:0;">
-                                            <div class="ex-head" id="hp-deltaExampleLabel">Delta examples</div>
-                                            <div class="chips">
-                                                <button class="example-btn delta" id="hp-loadDeltaAllBtn">load all</button>
-                                                <button class="example-btn delta" id="hp-pickDeltaRandom10Btn">random 10</button>
-                                                <button class="example-btn delta" id="hp-pickDeltaRandom5Btn">random 5</button>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </details>
-
-                            <div id="hp-syncPlanBox" style="display: none;">
-                                <div id="hp-syncPlanText" class="mono"></div>
-                                <div class="actions">
-                                    <button id="hp-syncConfirmBtn" class="btn success sm">Confirm sync</button>
-                                    <button id="hp-syncCancelBtn" class="btn ghost sm">Cancel</button>
-                                </div>
-                            </div>
-                            <div class="action-row" style="margin-top: 10px;">
-                                <button id="hp-queryBtn" class="btn accent grow">Query UTXOs</button>
-                                <button id="hp-syncBtn" class="btn grow">Sync to latest &amp; query</button>
-                            </div>
-                        </div>
-
-                        <div id="hp-progressContainer" class="progress-container">
-                            <div class="progress-bar">
-                                <div id="hp-progressFill" class="progress-fill" style="width: 0%"></div>
-                            </div>
-                            <div id="hp-progressLabel" class="progress-label"></div>
-                        </div>
-
-                        <!-- Offline (hint download) phase -->
-                        <div id="hp-offlineContainer" style="display: none;">
-                            <div>
-                                <div style="display: flex; justify-content: space-between; align-items: center; font-family: var(--mono); font-size: 11.5px;">
-                                    <span style="font-weight: 600; color: var(--ink);">🔒 Offline phase (hint download)</span>
-                                    <span id="hp-offlineStatus" style="color: var(--ink-mute);">Not started</span>
-                                </div>
-                                <div class="progress-bar" style="margin-top: 8px;">
-                                    <div id="hp-offlineFill" class="progress-fill" style="width: 0%"></div>
-                                </div>
-                                <div id="hp-offlineLabel" class="progress-label" style="margin-top: 6px;"></div>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-
-            </div>
-
-            <div class="col">
-                <section class="card">
-                    <div class="card-head">
-                        <div class="card-title"><span>Verification</span></div>
-                    </div>
-                    <div class="card-body">
-                        <div class="verification-summary" aria-live="polite">
-                            <div class="verification-summary-row">
-                                <span class="verification-server">Hint server</span>
-                                <span id="hpVerificationHint" class="verification-result pending">Not checked</span>
-                            </div>
-                            <div class="verification-summary-row">
-                                <span class="verification-server">Query server</span>
-                                <span id="hpVerificationQuery" class="verification-result pending">Not checked</span>
-                            </div>
-                        </div>
-                        <div class="verification-actions">
-                            <button type="button" class="btn ghost sm verification-details-btn" data-verification-source="harmonyVerificationDetails" data-verification-title="HarmonyPIR verification details">View details</button>
-                        </div>
-                        <div class="verification-details-home">
-                            <div id="harmonyVerificationDetails" class="verification-details-source">
-                                <div class="status-row">
-                                    <label>Directory</label>
-                                    <span id="hp-directoryStatus" class="directory-status">Not read yet</span>
-                                    <button type="button" class="btn ghost sm directory-refresh-btn">Refresh</button>
-                                    <a class="btn ghost sm" href="/directory.html">All nodes</a>
-                                </div>
-                                <div class="status-row">
-                                    <label for="hp-hintProvider">Hint provider</label>
-                                    <select id="hp-hintProvider" class="select"></select>
-                                </div>
-                                <div class="status-row">
-                                    <label for="hp-hintServerUrl">Hint endpoint</label>
-                                    <input type="text" id="hp-hintServerUrl" class="input" value="wss://weikeng1.bitcoinpir.org" spellcheck="false">
-                                </div>
-                                <div id="hp-attestBadgeHint" class="attest-badge attest-badge-unattested" style="display: none;"></div>
-                                <div id="hp-operatorBadgeHint" class="attest-badge attest-badge-op-verified" style="display: none;"></div>
-                                <div id="hp-directoryBadgeHint" class="attest-badge attest-badge-dir-pending" style="display: none;"></div>
-
-                                <div class="status-row">
-                                    <label for="hp-queryProvider">Query provider</label>
-                                    <select id="hp-queryProvider" class="select"></select>
-                                </div>
-                                <div class="status-row">
-                                    <label for="hp-queryServerUrl">Query endpoint</label>
-                                    <input type="text" id="hp-queryServerUrl" class="input" value="wss://bitcoin-pir-weikeng-laptop.chenweikeng.com" spellcheck="false">
-                                </div>
-                                <div id="hp-attestBadgeQuery" class="attest-badge attest-badge-unattested" style="display: none;"></div>
-                                <div id="hp-operatorBadgeQuery" class="attest-badge attest-badge-op-verified" style="display: none;"></div>
-                                <div id="hp-directoryBadgeQuery" class="attest-badge attest-badge-dir-pending" style="display: none;"></div>
-                                <div id="hp-dbProofBadge" class="attest-badge attest-badge-db-unavailable" style="display: none;"></div>
-                                <div id="hp-bitcoinAnchorBadge" class="attest-badge attest-badge-chain-unavailable" style="display: none;"></div>
-                                <div class="status-row">
-                                    <label for="hp-prpSelect">PRP backend</label>
-                                    <div style="display: flex; align-items: center; gap: 10px;">
-                                        <select id="hp-prpSelect" class="select" style="width: auto;">
-                                            <option value="0" selected>HMR12 (default)</option>
-                                            <option value="1">FastPRP</option>
-                                        </select>
-                                    </div>
-                                </div>
-
-                                <div id="hp-syncStateRow" style="display: none; margin-top: 14px;">
-                                    <span>Sync state:</span>
-                                    <span id="hp-syncStateLabel" style="font-weight: 600; margin-left: 4px;">Not synced</span>
-                                    <button id="hp-resetSyncBtn" style="float: right;">Reset</button>
-                                    <div style="clear: both;"></div>
-                                </div>
-
-                                <details id="hp-advancedDbDetails" class="adv-db" style="display: none;">
-                                    <summary>Advanced · direct database query</summary>
-                                    <div id="hp-dbSelectorRow">
-                                        <label for="hp-dbSelect" style="font-size: 11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color: var(--ink-mute); display: inline-block; margin-right: 8px;">Database</label>
-                                        <select id="hp-dbSelect" class="select" style="width: auto; display: inline-block;">
-                                            <option value="0">Main UTXO (loading...)</option>
-                                        </select>
-                                        <span id="hp-dbInfo" style="font-size: 11px; font-family: var(--mono); color: var(--ink-mute); margin-left: 10px;"></span>
-                                        <div style="margin-top: 6px; font-size: 11.5px; color: var(--ink-mute);">
-                                            Switching re-downloads hints (cached per PRP backend, so switching back is instant). Bypasses the sync flow and does not update the sync state.
-                                        </div>
-                                    </div>
-                                </details>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-            </div>
-
-            <section class="card results-card">
-                <div class="card-head">
-                    <div class="card-title"><span class="num">03</span><span>Results</span></div>
-                </div>
-                <div class="card-body">
-                    <div id="hp-resultsContainer" class="results-container"></div>
-                </div>
-            </section>
-          </div>
-        </div><!-- end tab-harmonypir -->
-
         <!-- ═══ ORAM TEE Tab ═══ -->
         <div id="tab-oram" class="tab-content active">
           <div class="grid">
@@ -1522,7 +1288,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
     </section>
 
     <script type="module">
-        import { BatchPirClientAdapter, OnionPirWebClient, HarmonyPirClientAdapter, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeys, pinsForCatalog, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, mergeDeltaIntoHarmonySnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ONIONPIR_DB_PROOF_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
+        import { BatchPirClientAdapter, OnionPirWebClient, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeys, pinsForCatalog, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONION_DB_PROOF_V2_PINS, PRODUCTION_ONIONPIR_DB_PROOF_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
         import { ORAM_PAUSED_MESSAGE, ORAM_PROVIDER, PIR1_PROVIDER, PIR2_PROVIDER, PRODUCTION_DIRECTORY, PRODUCTION_ORAM_BATCH_PLANNER } from './src/production-providers.js';
         import { deploymentBoundV1 } from './src/index.ts';
         import { DIRECTORY_SLOTS_V1, describeDirectoryCatalogV1, describeDirectoryTrustV1, directoryBindingMismatchV1, directoryProviderChoicesV1, fetchLiveServerInfoV1, refreshNostrDirectoryV1 } from './src/index.ts';
@@ -1551,8 +1317,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             server0: { select: 'server0Provider', url: 'server0Url', badge: 'directoryBadge0', backend: 'dpf', slot: DIRECTORY_SLOTS_V1.dpf[0], builtIn: PIR1_PROVIDER, drop: () => dropDpfClient() },
             server1: { select: 'server1Provider', url: 'server1Url', badge: 'directoryBadge1', backend: 'dpf', slot: DIRECTORY_SLOTS_V1.dpf[1], builtIn: PIR2_PROVIDER, drop: () => dropDpfClient() },
             onion: { select: 'op-provider', url: 'op-serverUrl', badge: 'op-directoryBadge', backend: 'onion', slot: DIRECTORY_SLOTS_V1.onion[0], builtIn: PIR1_PROVIDER, drop: () => dropOnionClient() },
-            hint: { select: 'hp-hintProvider', url: 'hp-hintServerUrl', badge: 'hp-directoryBadgeHint', backend: 'harmony', slot: DIRECTORY_SLOTS_V1.harmony[0], builtIn: PIR1_PROVIDER, drop: () => hpDisconnect(true) },
-            query: { select: 'hp-queryProvider', url: 'hp-queryServerUrl', badge: 'hp-directoryBadgeQuery', backend: 'harmony', slot: DIRECTORY_SLOTS_V1.harmony[1], builtIn: PIR2_PROVIDER, drop: () => hpDisconnect(true) },
             oram: { select: 'oram-provider', url: 'oram-serverUrl', badge: 'oram-directoryBadge', backend: 'oram', slot: DIRECTORY_SLOTS_V1.oram[0], builtIn: ORAM_PROVIDER, drop: () => dropOramClient() },
         };
         let directoryCatalog = null;
@@ -1999,7 +1763,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             const controls = {
                 dpf: ['scriptPubkeys', 'dbSelect'],
                 onion: ['op-scriptPubkeys', 'op-dbSelect'],
-                harmony: ['hp-scriptPubkeys', 'hp-dbSelect', 'hp-prpSelect'],
                 oram: ['oram-scriptPubkeys', 'oram-dbSelect'],
             }[kind] ?? [];
             for (const id of controls) {
@@ -2011,7 +1774,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
         function validateQueryInput(kind) {
             const textareaId = {
                 dpf: 'scriptPubkeys', onion: 'op-scriptPubkeys',
-                harmony: 'hp-scriptPubkeys', oram: 'oram-scriptPubkeys',
+                oram: 'oram-scriptPubkeys',
             }[kind];
             const values = document.getElementById(textareaId).value
                 .split('\n').map(value => value.trim()).filter(Boolean);
@@ -2029,27 +1792,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
 
         async function ensureOnionConnection() {
             if (!opClient || !opClient.isConnected()) await opConnect(slotSelection('onion'));
-        }
-
-        async function ensureHarmonyConnection() {
-            if (!hpClient || !hpClient.isConnected()) await hpConnect();
-            if (!hpClient.hintsLoaded) await hpLoadHints();
-        }
-
-        // Restore the active database's hints from the browser cache, or
-        // download and cache them.
-        async function hpLoadHints() {
-            document.getElementById('hp-offlineContainer').style.display = 'block';
-            const datasetIdHex = hpClient.getMerkleRootHex();
-            const binding = datasetIdHex ? { datasetIdHex, prpBackend: hpCurrentPrp } : null;
-            if (binding && await hpClient.restoreHintsFromCache(binding)) {
-                document.getElementById('hp-offlineStatus').textContent = 'Restored from cache';
-                document.getElementById('hp-offlineFill').style.width = '100%';
-                document.getElementById('hp-offlineLabel').textContent = 'Hints restored from the browser cache.';
-                return;
-            }
-            if (!await hpFetchHints()) throw new Error('hint download failed');
-            if (binding) await hpClient.saveHintsToCache(binding);
         }
 
         async function ensureOramConnection() {
@@ -2096,8 +1838,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
         const basicVerification = {
             dpf0: { elementId: 'dpfVerification0', attestation: null, operator: null },
             dpf1: { elementId: 'dpfVerification1', attestation: null, operator: null },
-            hpHint: { elementId: 'hpVerificationHint', attestation: null, operator: null },
-            hpQuery: { elementId: 'hpVerificationQuery', attestation: null, operator: null },
             oram: { elementId: 'oramVerification', attestation: null, operator: null },
         };
 
@@ -2972,27 +2712,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             container.appendChild(card);
         }
 
-        /**
-         * Adapter: HarmonyPIR's snapshot shape is HarmonyQueryResult with
-         * `utxos: {txid: hex string, vout, value: number}[]`, not the
-         * QueryResult-with-entries shape that renderDeltaActivity expects.
-         * This wraps a HarmonyQueryResult into a shim that looks like the
-         * QueryResult shape so we can reuse renderDeltaActivity for the
-         * HarmonyPIR tab without a second copy of the renderer.
-         */
-        function harmonySnapshotToQueryResultShim(hResult) {
-            if (!hResult) return null;
-            return {
-                entries: (hResult.utxos || []).map(u => ({
-                    txid: hexToBytes(u.txid),  // HarmonyPIR hex → internal bytes
-                    vout: u.vout,
-                    amount: BigInt(u.value),
-                })),
-                totalSats: (hResult.utxos || []).reduce((s, u) => s + BigInt(u.value), 0n),
-                isWhale: !!hResult.whale,
-            };
-        }
-
         // ─── Shared batch Merkle verification ─────────────────────────────
         function setResultMerkleState(section, state) {
             if (!section) return;
@@ -3587,11 +3306,10 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
             r10Btn.addEventListener('click', () => { target.value = pickRandom(delta.spks, 10).join('\n'); });
             r5Btn.addEventListener('click', () => { target.value = pickRandom(delta.spks, 5).join('\n'); });
         }
-        // Wire the three tabs' delta buttons immediately (DOM is ready because
+        // Wire the two tabs' delta buttons immediately (DOM is ready because
         // this script block is at the bottom of <body>, after every element).
         wireDeltaExampleButtons('', 'scriptPubkeys');
         wireDeltaExampleButtons('op-', 'op-scriptPubkeys');
-        wireDeltaExampleButtons('hp-', 'hp-scriptPubkeys');
 
         // ─── Main buttons (DPF) ────────────────────────────────────────
         document.getElementById('queryBtn').addEventListener('click', runDpfQuery);
@@ -4143,627 +3861,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
         });
 
         // ═══════════════════════════════════════════════════════════════
-        // HarmonyPIR tab logic
-        // ═══════════════════════════════════════════════════════════════
-
-        let hpClient = null;
-        let hpCurrentPrp = 0;
-
-        // HarmonyPIR SyncController — owns snapshot cache + lastSyncedHeight
-        // for the HarmonyPIR tab. The beforeStep hook delegates to hpSwitchDb,
-        // which handles the hint cache-restore-or-download dance.
-        const hpSync = new SyncController({
-            storageKey: () => {
-                const hintUrl = (document.getElementById('hp-hintServerUrl').value || '').trim();
-                const queryUrl = (document.getElementById('hp-queryServerUrl').value || '').trim();
-                return `bitcoinpir.harmonypir.lastSync:${hintUrl}|${queryUrl}`;
-            },
-        });
-
-        // Pending HarmonyPIR sync plan staged for confirmation.
-        let hpPendingSync = null;
-
-        function hpRefreshSyncStateUI() {
-            const row = document.getElementById('hp-syncStateRow');
-            const label = document.getElementById('hp-syncStateLabel');
-            if (!hpClient) {
-                row.style.display = 'none';
-                return;
-            }
-            // Post-sync reveal: row only visible once a persisted height
-            // exists. See DPF refreshSyncStateUI for the same pattern.
-            const h = hpSync.loadLastSyncedHeight();
-            if (h > 0) {
-                row.style.display = 'block';
-                label.textContent = `synced to height ${h.toLocaleString()}`;
-            } else {
-                row.style.display = 'none';
-            }
-        }
-
-        function hpPopulateDbSelector() {
-            const catalog = hpClient?.getCatalog();
-            const select = document.getElementById('hp-dbSelect');
-            const advancedDetails = document.getElementById('hp-advancedDbDetails');
-            const infoSpan = document.getElementById('hp-dbInfo');
-            select.innerHTML = '';
-
-            const databases = catalog?.databases ?? [];
-            if (databases.length <= 1) {
-                advancedDetails.style.display = 'none';
-                return;
-            }
-
-            for (const db of databases) {
-                const opt = document.createElement('option');
-                opt.value = db.dbId;
-                if (db.dbType === 0) {
-                    opt.textContent = `[${db.dbId}] ${db.name} (full, height ${db.height.toLocaleString()})`;
-                } else {
-                    opt.textContent = `[${db.dbId}] ${db.name} (delta, ${db.baseHeight.toLocaleString()} \u2192 ${db.height.toLocaleString()})`;
-                }
-                if (db.dbId === hpClient.getDbId()) opt.selected = true;
-                select.appendChild(opt);
-            }
-
-            const refreshInfo = () => {
-                const dbId = parseInt(select.value);
-                const entry = catalog.databases.find(d => d.dbId === dbId);
-                if (entry) {
-                    const merkleTag = entry.hasBucketMerkle ? ', Merkle' : '';
-                    infoSpan.textContent = `index_bins=${entry.indexBinsPerTable.toLocaleString()}, chunk_bins=${entry.chunkBinsPerTable.toLocaleString()}${merkleTag}`;
-                }
-            };
-            refreshInfo();
-            advancedDetails.style.display = 'block';
-        }
-
-        async function hpSwitchDb(newDbId) {
-            if (!hpClient) return;
-            if (newDbId === hpClient.getDbId()) return;
-            hpClient.setDbId(newDbId);
-            log(`HarmonyPIR: db_id=${newDbId} selected; previous hint binding invalidated.`, 'info');
-        }
-
-        function hpSetProgress(percent, label) {
-            const container = document.getElementById('hp-progressContainer');
-            const fill = document.getElementById('hp-progressFill');
-            const lbl = document.getElementById('hp-progressLabel');
-            container.classList.add('active');
-            fill.style.width = `${percent}%`;
-            fill.textContent = percent > 10 ? `${Math.round(percent)}%` : '';
-            lbl.textContent = label;
-        }
-
-        function hpHideProgress() {
-            document.getElementById('hp-progressContainer').classList.remove('active');
-        }
-
-        function harmonyResultToRenderFormat(hr) {
-            if (!hr) return null;
-            if (hr.whale) return { entries: [], totalSats: 0n, isWhale: true };
-            const entries = hr.utxos.map(u => ({
-                txid: new Uint8Array([...hexToBytes(u.txid)].reverse()),
-                vout: u.vout,
-                amount: BigInt(u.value),
-            }));
-            const totalSats = entries.reduce((sum, e) => sum + e.amount, 0n);
-            return { entries, totalSats, isWhale: false };
-        }
-
-        async function hpFetchHints() {
-            const client = hpClient;
-            const offlineStatus = document.getElementById('hp-offlineStatus');
-            const offlineFill = document.getElementById('hp-offlineFill');
-            const offlineLabel = document.getElementById('hp-offlineLabel');
-            // Paid access: where the hint server charges for hint sets, every
-            // fetch (first load, DB switch, refresh after exhaustion) is an
-            // explicit, confirmed step.
-            const hintCredits = creditLegs.get('HarmonyPIR hint');
-            if (hintCredits?.state === 'required') {
-                const creditSat = cashuStore.state().creditSat;
-                const question = `Fetch a HarmonyPIR hint set? The hint server requires credits: a fresh hint load costs about four to five credit(s)${creditSat ? ` (${4 * creditSat}–${5 * creditSat} sat)` : ''}, paid in ecash from your wallet (${cashuStore.balance()} sat left). A set serves a limited number of queries; the count is shown once it is loaded.`;
-                if (!window.confirm(question)) {
-                    offlineStatus.textContent = 'Not loaded';
-                    return false;
-                }
-            }
-            offlineStatus.textContent = 'Downloading...';
-            offlineFill.style.width = '0%';
-            offlineLabel.textContent = 'Fetching hints from Hint Server...';
-            try {
-                await client.fetchHints();
-                offlineStatus.textContent = 'Hints loaded';
-                offlineFill.style.width = '100%';
-                offlineFill.style.backgroundColor = '#28a745';
-                const remaining = await client.getMinQueriesRemaining();
-                offlineLabel.textContent = 'Hints loaded (~' + client.estimateHintSize() + ' MB, ' + remaining + ' queries available). Ready.';
-                log('HarmonyPIR: Hints downloaded successfully', 'success');
-                return true;
-            } catch (error) {
-                offlineStatus.textContent = 'Failed';
-                offlineLabel.textContent = `Error: ${error.message}`;
-                log(`HarmonyPIR hint download failed: ${error.message}`, 'error');
-                return false;
-            }
-        }
-
-        async function hpConnect() {
-            hpDisconnect(true);
-            const hint = slotSelection('hint').connection;
-            const query = slotSelection('query').connection;
-            document.getElementById('hp-hintServerUrl').value = hint.endpoint;
-            document.getElementById('hp-queryServerUrl').value = query.endpoint;
-            resetBasicVerification(['hpHint', 'hpQuery']);
-            renderBitcoinAnchorBadge('hp-bitcoinAnchorBadge', 'HarmonyPIR', {
-                state: 'unavailable',
-                checks: [],
-                mismatches: [],
-                error: 'waiting for snapshot trust-chain proof',
-            });
-            log('HarmonyPIR: connecting to the hint and query servers...');
-            const candidate = new HarmonyPirClientAdapter({
-                creditProvider: currentCreditProvider,
-                apiKey: currentApiKey(),
-                onCredits: (idx, status) => noteCredits(idx === 0 ? 'HarmonyPIR hint' : 'HarmonyPIR query', status),
-                hintServerUrl: hint.endpoint,
-                queryServerUrl: query.endpoint,
-                prpBackend: hpCurrentPrp,
-                expectedServer0Pin: hint.serverPin,
-                expectedServer1Pin: query.serverPin,
-                pinnedHintOperatorPubkey: hint.operatorPubkey,
-                pinnedQueryOperatorPubkey: query.operatorPubkey,
-                expectedArkFingerprint: hint.expectedArkFingerprint ?? query.expectedArkFingerprint ?? AMD_TURIN_ARK_FINGERPRINT,
-                databaseProofPins: PRODUCTION_ONION_DB_PROOF_V2_PINS,
-                onDatabaseProof: (dbId, info) => {
-                    if (info.state === 'verified') {
-                        log(`HarmonyPIR DB proof db ${dbId}: MuHash ${info.proof.muhashHex.slice(0, 16)}... anchored at ${info.proof.fromHeight} -> ${info.proof.height}`, 'success');
-                    } else if (info.state === 'unverified') {
-                        log(`HarmonyPIR DB proof db ${dbId}: UNVERIFIED — ${info.mismatches?.[0] || info.error || 'check failed'}`, 'error');
-                    } else {
-                        log(`HarmonyPIR DB proof db ${dbId}: unavailable — ${info.error || 'not configured'}`);
-                    }
-                    renderDatabaseProofBadge('hp-dbProofBadge', 'HarmonyPIR', info);
-                    verifyAndRenderBitcoinAnchorBadge('hp-bitcoinAnchorBadge', 'HarmonyPIR', info)
-                        .catch(e => log(`HarmonyPIR Bitcoin/MuHash anchor check failed: ${e?.message || e}`, 'error'));
-                },
-                onAttestation: (idx, info) => {
-                    const tag = idx === 0 ? 'hint' : 'query';
-                    setBasicVerificationCheck(idx === 0 ? 'hpHint' : 'hpQuery', 'attestation',
-                        info.state === 'verified-vcek' || info.state === 'verified');
-                    if (info.state === 'verified-vcek') {
-                        log(`✓ HarmonyPIR ${tag}: AMD VCEK chain verified`, 'success');
-                    } else if (info.state === 'verified') {
-                        log(`HarmonyPIR ${tag}: V2 binding only (${info.vcekChain ?? 'no chain'})`);
-                    } else if (info.state === 'mismatch' && info.vcekChainError) {
-                        log(`✗ HarmonyPIR ${tag}: chain validation failed: ${info.vcekChainError}`, 'error');
-                    }
-                    // Persistent badge under each server URL.
-                    const badgeId = idx === 0 ? 'hp-attestBadgeHint' : 'hp-attestBadgeQuery';
-                    renderAttestBadge(badgeId, info);
-                },
-                onOperatorIdentity: (idx, info) => {
-                    const tag = idx === 0 ? 'hint' : 'query';
-                    setBasicVerificationCheck(idx === 0 ? 'hpHint' : 'hpQuery', 'operator',
-                        info.state === 'verified');
-                    if (info.state === 'verified') {
-                        log(`🔏 HarmonyPIR ${tag}: operator-endorsed identity verified (${info.serverId})`, 'success');
-                    } else if (info.state === 'unverified') {
-                        log(`⚠ HarmonyPIR ${tag}: operator identity UNVERIFIED — ${info.error}`, 'error');
-                    }
-                    const badgeId = idx === 0 ? 'hp-operatorBadgeHint' : 'hp-operatorBadgeQuery';
-                    renderOperatorBadge(badgeId, info);
-                },
-                onProgress: (msg) => {
-                    log(`HarmonyPIR: ${msg}`);
-                    const fill = document.getElementById('hp-offlineFill');
-                    const label = document.getElementById('hp-offlineLabel');
-                    // Per-group progress lines from `fetchHints()`:
-                    // `Hints: N/total (X%)` — drive both the offline
-                    // hint bar and the in-flight hp-progress bar so
-                    // the UI fills incrementally instead of sitting
-                    // on "Downloading…" for the full hint download.
-                    const m = msg.match(/^Hints:\s+(\d+)\/(\d+)\s+\((\d+)%\)/);
-                    if (m) {
-                        const done = parseInt(m[1], 10);
-                        const total = parseInt(m[2], 10);
-                        const pct = parseInt(m[3], 10);
-                        if (fill) fill.style.width = `${pct}%`;
-                        if (label) label.textContent = `Downloading hints… ${done}/${total}`;
-                        hpSetProgress(pct, `Hints ${done}/${total}`);
-                        if (done >= total) hpHideProgress();
-                        return;
-                    }
-                    if (msg.startsWith('Hints: downloading')) {
-                        if (fill) fill.style.width = `0%`;
-                        if (label) label.textContent = 'Downloading hints…';
-                        hpSetProgress(0, 'Downloading hints…');
-                    } else if (msg.startsWith('Hints: ready') || msg.startsWith('Hints restored')) {
-                        if (fill) fill.style.width = `100%`;
-                        if (label) label.textContent = 'Hints loaded';
-                        hpHideProgress();
-                    }
-                },
-            });
-            try {
-                await candidate.connect();
-            } catch (error) {
-                log(`HarmonyPIR connection failed: ${error.message}`, 'error');
-                document.getElementById('hp-resultsContainer').textContent =
-                    `Could not connect to the HarmonyPIR servers; HarmonyPIR needs both, and the query server (${query.endpoint}) is run on a best-effort basis and may be offline.`;
-                throw error;
-            }
-            hpClient = candidate;
-            await Promise.all([
-                checkDirectoryBinding('hint', hpClient.operatorIdentity.hint, hpClient.attestation.hint),
-                checkDirectoryBinding('query', hpClient.operatorIdentity.query, hpClient.attestation.query),
-            ]);
-            hpPopulateDbSelector();
-            hpRefreshSyncStateUI();
-        }
-
-        function hpDisconnect(preserveResults = false) {
-            if (hpClient) hpClient.disconnect();
-            hpClient = null;
-            document.getElementById('hp-offlineContainer').style.display = 'none';
-            document.getElementById('hp-advancedDbDetails').style.display = 'none';
-            if (!preserveResults) {
-                document.getElementById('hp-resultsContainer').innerHTML = '';
-            }
-            document.getElementById('hp-syncStateRow').style.display = 'none';
-            document.getElementById('hp-syncPlanBox').style.display = 'none';
-            hpPendingSync = null;
-            hpHideProgress();
-        }
-
-        // ─── HarmonyPIR sync flow ─────────────────────────────────────────
-        // Parse HarmonyPIR textarea with address auto-conversion.
-        function parseHpScriptInputs() {
-            const textarea = document.getElementById('hp-scriptPubkeys');
-            const rawLines = textarea.value.trim().split('\n').map(l => l.trim()).filter(l => l.length > 0);
-            if (rawLines.length === 0) { log('Please enter at least one address', 'error'); return null; }
-            const lines = [];
-            let converted = 0;
-            const convNote = document.getElementById('hp-conversionNote');
-            for (const raw of rawLines) {
-                if (/^[0-9a-fA-F]+$/.test(raw) && raw.length % 2 === 0) {
-                    lines.push(raw.toLowerCase());
-                } else {
-                    const spk = addressToScriptPubKey(raw);
-                    if (spk) { lines.push(spk); converted++; }
-                    else { log(`Unrecognized input: ${raw}`, 'error'); }
-                }
-            }
-            if (converted > 0) {
-                convNote.textContent = `Converted ${converted} address${converted > 1 ? 'es' : ''} to scriptPubKey hex`;
-                convNote.style.display = 'block';
-                setTimeout(() => { convNote.style.display = 'none'; }, 5000);
-            }
-            if (lines.length === 0) { log('No valid inputs', 'error'); return null; }
-            return { lines };
-        }
-
-        async function hpPlanSync() {
-            try {
-                await ensureHarmonyConnection();
-            } catch (error) {
-                log(`HarmonyPIR connect: ${error.message}`, 'error');
-                return;
-            }
-
-            const parsed = parseHpScriptInputs();
-            if (!parsed) return;
-            const { lines } = parsed;
-
-            const catalog = hpClient.getCatalog();
-            if (!catalog || catalog.databases.length === 0) {
-                log('HarmonyPIR: No catalog available', 'error');
-                return;
-            }
-            const scriptHashes = scriptKeys(lines);
-
-            let plan;
-            try {
-                plan = hpSync.computePlan(catalog, scriptHashes);
-            } catch (e) {
-                log(`HarmonyPIR sync plan failed: ${e.message}`, 'error');
-                return;
-            }
-
-            const planBox = document.getElementById('hp-syncPlanBox');
-            const planText = document.getElementById('hp-syncPlanText');
-
-            if (plan.steps.length === 0) {
-                planText.textContent = `Already at tip (height ${plan.targetHeight.toLocaleString()}). Nothing to do.`;
-                planBox.style.display = 'block';
-                document.getElementById('hp-syncConfirmBtn').style.display = 'none';
-                document.getElementById('hp-syncCancelBtn').textContent = 'Close';
-                hpPendingSync = null;
-                log(`HarmonyPIR sync: already at height ${plan.targetHeight}`, 'info');
-                return;
-            }
-
-            const pretty = plan.steps.map(s => describeStep(s)).join('  then  ');
-            const persistedHeight = hpSync.loadLastSyncedHeight();
-            const cacheComplete = scriptHashes.every(sh => hpSync.hasSnapshotFor(sh));
-            const fromTxt = plan.isFreshSync
-                ? (persistedHeight > 0 && !cacheComplete
-                    ? 'from scratch (cache empty after reload)'
-                    : 'from scratch')
-                : `from height ${persistedHeight.toLocaleString()}`;
-            renderSyncPlanTextV1(
-                planText,
-                `Sync plan ${fromTxt} \u2192 ${plan.targetHeight.toLocaleString()}${plan.isFreshSync ? ' (fresh sync)' : ''}:`,
-                pretty,
-            );
-            planBox.style.display = 'block';
-            document.getElementById('hp-syncConfirmBtn').style.display = '';
-            document.getElementById('hp-syncCancelBtn').textContent = 'Cancel';
-
-            hpPendingSync = { plan, lines, scriptHashes };
-            log(`HarmonyPIR sync plan staged: ${plan.steps.length} step(s) to height ${plan.targetHeight}`, 'info');
-        }
-
-        function hpCancelSync() {
-            hpPendingSync = null;
-            document.getElementById('hp-syncPlanBox').style.display = 'none';
-        }
-
-        async function hpExecuteSync() {
-            if (!hpPendingSync || !hpClient) return;
-            const { plan, lines, scriptHashes } = hpPendingSync;
-            const N = scriptHashes.length;
-
-            document.getElementById('hp-syncBtn').disabled = true;
-            document.getElementById('hp-queryBtn').disabled = true;
-            document.getElementById('hp-syncConfirmBtn').disabled = true;
-            document.getElementById('hp-syncCancelBtn').disabled = true;
-            document.getElementById('hp-resetSyncBtn').disabled = true;
-
-            const resultsContainer = document.getElementById('hp-resultsContainer');
-            resultsContainer.innerHTML = '';
-
-            const savedDbId = hpClient.getDbId();
-
-            try {
-                const { merged, verifiableSteps, preStepSnapshots } = await hpSync.execute(plan, {
-                    scriptHashes,
-                    queryStep: async (step, si) => {
-                        const stepLabel = describeStep(step, si + 1, plan.steps.length);
-                        log(`HarmonyPIR: ${stepLabel}`, 'info');
-                        await hpSwitchDb(step.dbId);
-                        if (!hpClient.hintsLoaded) {
-                            hpSetProgress(5, `${stepLabel} \u2014 loading hints for db ${step.dbId}...`);
-                            await hpLoadHints();
-                        }
-                        hpSetProgress(10, stepLabel);
-                        // queryBatch takes addresses or scriptPubKey hex and
-                        // returns Map<qi, HarmonyQueryResult>.
-                        const resultMap = await hpClient.queryBatch(lines, (phase, detail) => {
-                            const pct = phase === 'setup' ? 15 : phase === 'index' ? 55 : phase === 'decode' ? 90 : 10;
-                            hpSetProgress(pct, `${stepLabel} \u2014 ${phase}: ${detail}`);
-                        });
-                        return Array.from({ length: N }, (_, qi) => resultMap.get(qi) ?? null);
-                    },
-                    mergeStep: (snapshot, delta) =>
-                        mergeDeltaIntoHarmonySnapshot(snapshot, delta, (msg) => log(msg, 'error')),
-                    onError: (msg) => log(msg, 'error'),
-                });
-
-                // Render merged HarmonyQueryResults via the existing adapter,
-                // plus per-address delta activity cards.
-                let found = 0;
-                for (let qi = 0; qi < N; qi++) {
-                    const spkHex = lines[qi];
-                    const hResult = merged[qi];
-                    const r = harmonyResultToRenderFormat(hResult);
-                    if (r && r.entries.length > 0) found++;
-                    renderResult(resultsContainer, spkHex, r);
-
-                    for (let si = 0; si < verifiableSteps.length; si++) {
-                        const vs = verifiableSteps[si];
-                        if (vs.step.dbType !== 'delta') continue;
-                        // HarmonyPIR snapshots use a different shape than DPF/
-                        // OnionPIR; wrap them through the shim so renderDeltaActivity
-                        // can look up spent outpoints → amounts.
-                        const priorShim = harmonySnapshotToQueryResultShim(
-                            preStepSnapshots[si][qi],
-                        );
-                        renderDeltaActivity(
-                            resultsContainer,
-                            spkHex,
-                            vs.step.name,
-                            { base: vs.step.baseHeight, tip: vs.step.tipHeight },
-                            // HarmonyQueryResult also carries rawChunkData directly,
-                            // matching what renderDeltaActivity's decoder expects.
-                            vs.stepResults[qi],
-                            priorShim,
-                        );
-                    }
-                }
-
-                hpRefreshSyncStateUI();
-                // Post-sync reveal: Advanced DB selector. Delta example
-                // buttons live inside Load examples and are wired at page
-                // load (see wireDeltaExampleButtons).
-                hpPopulateDbSelector();
-
-                hpSetProgress(100, `Sync complete! ${found}/${N} found at height ${plan.targetHeight.toLocaleString()}`);
-                setTimeout(hpHideProgress, 2000);
-                log(`HarmonyPIR sync complete: ${found}/${N} found at height ${plan.targetHeight}`, 'success');
-                document.getElementById('hp-syncPlanBox').style.display = 'none';
-                hpPendingSync = null;
-            } catch (error) {
-                log(`HarmonyPIR sync error: ${error.message || error}`, 'error');
-                hpSetProgress(0, '');
-                hpHideProgress();
-            } finally {
-                // Back to the database the user had selected; its hints load
-                // again on the next query.
-                if (hpClient && hpClient.getDbId() !== savedDbId) await hpSwitchDb(savedDbId);
-                document.getElementById('hp-syncBtn').disabled = false;
-                document.getElementById('hp-queryBtn').disabled = false;
-                document.getElementById('hp-syncConfirmBtn').disabled = false;
-                document.getElementById('hp-syncCancelBtn').disabled = false;
-                document.getElementById('hp-resetSyncBtn').disabled = false;
-            }
-        }
-
-        function hpResetSyncState() {
-            hpSync.reset();
-            hpRefreshSyncStateUI();
-            document.getElementById('hp-syncPlanBox').style.display = 'none';
-            hpPendingSync = null;
-            log('HarmonyPIR sync state reset', 'info');
-        }
-
-        async function hpQueryUtxos() {
-            if (!hpClient) throw new Error('HarmonyPIR query requires a connection');
-
-            const textarea = document.getElementById('hp-scriptPubkeys');
-            const rawLines = textarea.value.trim().split('\n').map(l => l.trim()).filter(l => l.length > 0);
-            if (rawLines.length === 0) { log('Please enter at least one address', 'error'); return; }
-
-            // Convert addresses to scriptPubKey hex.
-            const lines = [];
-            let converted = 0;
-            const convNote = document.getElementById('hp-conversionNote');
-            for (const raw of rawLines) {
-                if (/^[0-9a-fA-F]+$/.test(raw) && raw.length % 2 === 0) {
-                    lines.push(raw.toLowerCase());
-                } else {
-                    const spk = addressToScriptPubKey(raw);
-                    if (spk) { lines.push(spk); converted++; }
-                    else { log(`Unrecognized input: ${raw}`, 'error'); }
-                }
-            }
-            if (converted > 0) {
-                convNote.textContent = `Converted ${converted} address${converted > 1 ? 'es' : ''} to scriptPubKey hex`;
-                convNote.style.display = 'block';
-                setTimeout(() => { convNote.style.display = 'none'; }, 5000);
-            }
-            if (lines.length === 0) { log('No valid inputs', 'error'); return; }
-
-            const resultsContainer = document.getElementById('hp-resultsContainer');
-            resultsContainer.innerHTML = '';
-            document.getElementById('hp-queryBtn').disabled = true;
-
-            const N = lines.length;
-            log(`HarmonyPIR: Starting batch query for ${N} addresses...`, 'info');
-
-            try {
-                hpSetProgress(5, `Batching ${N} queries...`);
-                const results = await hpClient.queryBatch(lines, (phase, detail) => {
-                    const pct = phase === 'setup' ? 15 : phase === 'index' ? 55 : phase === 'decode' ? 90 : 10;
-                    hpSetProgress(pct, `${phase}: ${detail}`);
-                });
-
-                let found = 0;
-                for (let qi = 0; qi < N; qi++) {
-                    const spkHex = lines[qi];
-                    const hResult = results.get(qi) ?? null;
-                    const result = harmonyResultToRenderFormat(hResult);
-                    if (result && result.entries.length > 0) found++;
-                    const section = renderResult(resultsContainer, spkHex, result);
-                    setResultMerkleState(section, !hResult || hResult.merkleVerified ? 'verified' : 'failed');
-                }
-
-                hpSetProgress(100, `Done! ${found}/${N} addresses found`);
-                setTimeout(hpHideProgress, 2000);
-                log(`HarmonyPIR batch complete: ${found}/${N} found`, 'success');
-            } catch (error) {
-                log(`HarmonyPIR error: ${error.message}`, 'error');
-                hpSetProgress(0, '');
-                hpHideProgress();
-                throw error;
-            }
-
-            document.getElementById('hp-queryBtn').disabled = false;
-        }
-
-        async function runHarmonyQuery() {
-            const button = document.getElementById('hp-queryBtn');
-            if (button.disabled) return;
-            button.disabled = true;
-            button.textContent = 'Querying…';
-            try {
-                await runProductQuery('harmony', ensureHarmonyConnection, hpQueryUtxos);
-            } catch (error) {
-                log(`HarmonyPIR query: ${error.message}`, 'error');
-            } finally {
-                button.disabled = false;
-                button.textContent = 'Query UTXOs';
-            }
-        }
-
-        // PRP change handler
-        document.getElementById('hp-prpSelect').addEventListener('change', async (e) => {
-            const newPrp = parseInt(e.target.value);
-            if (newPrp === hpCurrentPrp) return;
-            hpCurrentPrp = newPrp;
-            const names = ['HMR12', 'FastPRP'];
-            if (hpClient) hpDisconnect(true);
-            log(`HarmonyPIR: PRP changed to ${names[newPrp] ?? 'HMR12'}; hints and cached state invalidated.`, 'info');
-        });
-
-        // HarmonyPIR example buttons
-        document.querySelectorAll('.hp-example[data-spk]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                document.getElementById('hp-scriptPubkeys').value = btn.dataset.spk;
-            });
-        });
-
-        document.getElementById('hp-loadDiverseBtn').addEventListener('click', () => {
-            document.getElementById('hp-scriptPubkeys').value = [
-                '0020ebb7d608cfce01578d4e07aa9a82e6a9cff4ae9194a7dce148d87c8dfdc7b55e',
-                'a914977824b90abfb1175a736e7020ac376702953adc87',
-                '51201c29857ea48bc3c477c9509aafe901a61940f1ac29215f588cb250291f30fe8a',
-                '512102ab5dbba9d81acbadae5ade8ae7ad1fbae2ffc9b566fc408117377f6ae1cea6e221037e8a78ba439913d64c68cd2606ddd48e5e9a58ef03635a543ba4a34a92f6785e2103bcc4e113b8deda823848e07c157d7b341098a5c97851bfd6315d6fe54a85a74a53ae',
-            ].join('\n');
-        });
-
-        document.getElementById('hp-pickRandom100Btn').addEventListener('click', () => {
-            document.getElementById('hp-scriptPubkeys').value = pickRandom(EXAMPLE_SPKS, 100).join('\n');
-        });
-        document.getElementById('hp-pickRandomBtn').addEventListener('click', () => {
-            document.getElementById('hp-scriptPubkeys').value = pickRandom(EXAMPLE_SPKS, 50).join('\n');
-        });
-        document.getElementById('hp-pickRandom10Btn').addEventListener('click', () => {
-            document.getElementById('hp-scriptPubkeys').value = pickRandom(EXAMPLE_SPKS, 10).join('\n');
-        });
-        document.getElementById('hp-pickRandom5Btn').addEventListener('click', () => {
-            document.getElementById('hp-scriptPubkeys').value = pickRandom(EXAMPLE_SPKS, 5).join('\n');
-        });
-
-        // HarmonyPIR buttons
-        document.getElementById('hp-queryBtn').addEventListener('click', runHarmonyQuery);
-        document.getElementById('hp-syncBtn').addEventListener('click', hpPlanSync);
-        document.getElementById('hp-syncConfirmBtn').addEventListener('click', hpExecuteSync);
-        document.getElementById('hp-syncCancelBtn').addEventListener('click', hpCancelSync);
-        document.getElementById('hp-resetSyncBtn').addEventListener('click', hpResetSyncState);
-        document.getElementById('hp-dbSelect').addEventListener('change', async (e) => {
-            const newDbId = parseInt(e.target.value);
-            if (!hpClient) return;
-            if (newDbId === hpClient.getDbId()) return;
-            // Revert the visual selection if the switch fails; hpSwitchDb sets dbId on success.
-            try {
-                await hpSwitchDb(newDbId);
-            } finally {
-                if (hpClient) e.target.value = String(hpClient.getDbId());
-                // Refresh the info label for the new selection.
-                const catalog = hpClient?.getCatalog();
-                if (catalog) {
-                    const entry = catalog.databases.find(d => d.dbId === parseInt(e.target.value));
-                    const infoSpan = document.getElementById('hp-dbInfo');
-                    if (entry && infoSpan) {
-                        const merkleTag = entry.hasBucketMerkle ? ', Merkle' : '';
-                        infoSpan.textContent = `index_bins=${entry.indexBinsPerTable.toLocaleString()}, chunk_bins=${entry.chunkBinsPerTable.toLocaleString()}${merkleTag}`;
-                    }
-                }
-            }
-        });
-
-        // ═══════════════════════════════════════════════════════════════
         // ORAM TEE tab logic
         // ═══════════════════════════════════════════════════════════════
 
@@ -5054,7 +4151,6 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
         const _SCHEME_NAMES = {
             dpf: "DPF-PIR",
             onionpir: "OnionPIR",
-            harmonypir: "HarmonyPIR",
             oram: "ORAM TEE",
         };
         function _applySchemeMeta(key) {

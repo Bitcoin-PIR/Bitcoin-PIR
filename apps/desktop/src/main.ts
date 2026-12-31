@@ -157,7 +157,6 @@ function renderConfig(): void {
   byId<HTMLInputElement>("serve-bind").value = settings.bind_address;
   byId<HTMLInputElement>("serve-port").value = String(settings.port);
   byId<HTMLInputElement>("serve-queries").checked = settings.serve_queries;
-  byId<HTMLInputElement>("serve-hints").checked = settings.serve_hints;
   byId<HTMLTextAreaElement>("extra-args").value = settings.extra_args.join("\n");
   byId<HTMLInputElement>("settings-data-dir").value = config.settings.data_dir;
   byId<HTMLInputElement>("settings-server-binary").value = settings.server_binary ?? "";
@@ -411,7 +410,6 @@ function settingsFromServeForm(): DesktopSettings {
     bind_address: byId<HTMLInputElement>("serve-bind").value,
     port: Number(byId<HTMLInputElement>("serve-port").value),
     serve_queries: byId<HTMLInputElement>("serve-queries").checked,
-    serve_hints: byId<HTMLInputElement>("serve-hints").checked,
     extra_args: byId<HTMLTextAreaElement>("extra-args").value.split("\n").filter((line) => line.length > 0),
   });
 }

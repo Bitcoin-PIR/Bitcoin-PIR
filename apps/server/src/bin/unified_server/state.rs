@@ -1,54 +1,16 @@
 use crate::cli::ServerRole;
 use crate::front::{Engines, Frame, Front};
-use crate::harmony_hints::harmony_batch_response;
 use crate::onion::{OnionPirInfo, OnionPirMerkleInfo, PirCommand};
 use libdpf::DpfKey;
 use pir_core::params;
-use runtime::hint_pool;
 use runtime::protocol::*;
 use runtime::table::{MappedDatabase, MappedSubTable};
-use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 // ─── Server state ───────────────────────────────────────────────────────────
-
-/// A pool entry that has been "claimed" by one half of a V2-half session
-/// and is waiting for the matching second half. Stored under the
-/// client-supplied 16-byte `session_token` in
-/// [`UnifiedServerData::v2_half_pending`].
-///
-/// The entry is held shared (`Arc`) because the half-stream serve loop
-/// only reads from it; once both halves have been served, the entry is
-/// simply dropped (the pool refills lazily).
-pub(crate) struct V2HalfPending {
-    /// Exact pool/database selected by the first half using this token.
-    pub(crate) db_id: u8,
-    /// The pool entry feeding both halves of this session. Shared so
-    /// the second half's serve loop can read its frames without
-    /// having to coordinate with the first half's lifetime.
-    pub(crate) entry: Arc<hint_pool::PoolEntry>,
-    /// Bitmask of sides already served (bit 0 = side 0 / INDEX,
-    /// bit 1 = side 1 / CHUNK). Used to reject duplicate requests
-    /// for the same side on the same token, and to determine when
-    /// the entry can be evicted.
-    pub(crate) sides_served: u8,
-    /// When this token was first seen. Used by the cleanup task to
-    /// expire lone entries.
-    pub(crate) created_at: Instant,
-}
-
-/// TTL for a lone V2-half pending entry. Generous enough to absorb a
-/// straggling second-half request from a flaky client, short enough
-/// that orphaned entries don't deplete the pool. The pool fills at a
-/// rate roughly determined by `--pool-size` × the generator's hint
-/// computation throughput (a few entries / sec on the i7-8700), so
-/// 30 s × that rate ≈ 100 entries is a safe steady-state bound on
-/// the pending map.
-pub(crate) const V2_HALF_PENDING_TTL_SECS: u64 = 30;
 
 pub(crate) struct UnifiedServerData {
     /// Shares one table scan among concurrent DPF queries.
@@ -67,22 +29,6 @@ pub(crate) struct UnifiedServerData {
     /// `merkle_onion_tree_tops.bin` on disk).
     /// Length matches `state.databases.len()`.
     pub(crate) onionpir_merkle: Vec<Option<OnionPirMerkleInfo>>,
-    /// Pre-computed HarmonyPIR V2 hint pools indexed by exact database ID.
-    /// Empty when `--pool-size=0`.
-    pub(crate) hint_pools: BTreeMap<u8, hint_pool::HintPool>,
-    /// Pending half-stream pool entries, keyed by client-supplied
-    /// session token. The first arriving half of a logical V2-half
-    /// session allocates a pool entry into this map; the second
-    /// arriving half consumes the matching slot and clears the entry.
-    /// Lone entries (one half arrives, the other never does) are
-    /// garbage-collected by a background tokio task after 30 s.
-    ///
-    /// Wrapped in `tokio::sync::Mutex` because both the per-connection
-    /// dispatch loop (under `tokio::main`) and the cleanup task touch
-    /// it. The map itself is small (typically <16 pending entries at
-    /// any moment), so lock contention is negligible vs the network
-    /// IO it gates.
-    pub(crate) v2_half_pending: Arc<tokio::sync::Mutex<HashMap<[u8; 16], V2HalfPending>>>,
 }
 
 impl std::ops::Deref for UnifiedServerData {
@@ -365,13 +311,5 @@ impl UnifiedServerData {
             r.timing.dpf_eval,
             r.timing.fetch_xor,
         )
-    }
-
-    pub(crate) fn handle_harmony_batch_query(&self, query: &HarmonyBatchQuery) -> Response {
-        let db = match self.state.get_db(query.db_id) {
-            Some(d) => d,
-            None => return Response::Error(format!("unknown db_id {}", query.db_id)),
-        };
-        harmony_batch_response(db, query)
     }
 }

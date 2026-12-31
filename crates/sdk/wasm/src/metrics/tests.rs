@@ -53,38 +53,6 @@ fn recorder_handle_installs_on_dpf_client() {
     let _ = client;
 }
 
-#[test]
-fn recorder_handle_installs_on_harmony_client() {
-    use pir_sdk_client::HarmonyClient;
-
-    let m = WasmAtomicMetrics::new();
-    let mut client = HarmonyClient::new("wss://h", "wss://q");
-    client.set_metrics_recorder(Some(m.recorder_handle()));
-    let _ = client;
-}
-
-#[test]
-fn multiple_clients_share_one_recorder() {
-    use pir_sdk_client::{DpfClient, HarmonyClient};
-
-    let m = WasmAtomicMetrics::new();
-    let mut d = DpfClient::new("wss://a", "wss://b");
-    let mut h = HarmonyClient::new("wss://h", "wss://q");
-    d.set_metrics_recorder(Some(m.recorder_handle()));
-    h.set_metrics_recorder(Some(m.recorder_handle()));
-
-    // Fire directly on the `Arc<dyn PirMetrics>` that the JS
-    // handle exposes — equivalent to both clients hitting the
-    // same counter. Verifies the shared-state contract.
-    let handle = m.recorder_handle();
-    handle.on_bytes_sent("dpf", 100);
-    handle.on_bytes_sent("harmony", 200);
-
-    let s = m.snapshot_raw();
-    assert_eq!(s.bytes_sent, 300);
-    assert_eq!(s.frames_sent, 2);
-}
-
 /// Uninstalling the recorder via `set_metrics_recorder(None)` on
 /// the native client should not invalidate the JS handle — the
 /// JS side can keep reading the last-observed counters.
@@ -127,29 +95,4 @@ fn latency_through_recorder_handle_lands_in_snapshot() {
     assert_eq!(s.total_query_latency_micros, 150_000);
     assert_eq!(s.min_query_latency_micros, 20_000);
     assert_eq!(s.max_query_latency_micros, 80_000);
-}
-
-/// Multiple clients sharing one recorder aggregate latency too —
-/// not just byte counters. This is the shape a real dashboard
-/// hits when DPF and Harmony both queue work on the same recorder.
-#[test]
-fn multiple_clients_aggregate_latency() {
-    use pir_sdk_client::{DpfClient, HarmonyClient};
-
-    let m = WasmAtomicMetrics::new();
-    let mut d = DpfClient::new("wss://a", "wss://b");
-    let mut h = HarmonyClient::new("wss://h", "wss://q");
-    d.set_metrics_recorder(Some(m.recorder_handle()));
-    h.set_metrics_recorder(Some(m.recorder_handle()));
-
-    // Fire directly on the shared handle as both backends.
-    let handle = m.recorder_handle();
-    handle.on_query_end("dpf", 0, 10, true, Duration::from_millis(30));
-    handle.on_query_end("harmony", 1, 5, true, Duration::from_millis(70));
-
-    let s = m.snapshot_raw();
-    assert_eq!(s.queries_completed, 2);
-    assert_eq!(s.total_query_latency_micros, 100_000);
-    assert_eq!(s.min_query_latency_micros, 30_000);
-    assert_eq!(s.max_query_latency_micros, 70_000);
 }

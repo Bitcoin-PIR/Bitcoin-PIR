@@ -58,7 +58,6 @@ pub struct ServiceSettings {
     pub port: u16,
     pub role: NodeRole,
     pub serve_queries: bool,
-    pub serve_hints: bool,
     pub extra_args: Vec<String>,
     #[serde(default)]
     pub supervisor: Supervisor,
@@ -82,7 +81,6 @@ impl ServiceSettings {
             port,
             role: NodeRole::Primary,
             serve_queries: false,
-            serve_hints: false,
             extra_args: Vec::new(),
             supervisor: Supervisor::App,
             launchd_label: None,
@@ -131,7 +129,6 @@ struct SettingsV1 {
     port: u16,
     role: NodeRole,
     serve_queries: bool,
-    serve_hints: bool,
     extra_args: Vec<String>,
     close_to_tray: bool,
 }
@@ -157,7 +154,6 @@ fn parse_settings(raw: &str) -> Result<DesktopSettings, String> {
                 port: old.port,
                 role: old.role,
                 serve_queries: old.serve_queries,
-                serve_hints: old.serve_hints,
                 extra_args: old.extra_args,
                 supervisor: Supervisor::App,
                 launchd_label: None,
@@ -406,9 +402,6 @@ pub fn build_argv(settings: &ServiceSettings) -> Vec<String> {
     }
     if settings.serve_queries {
         argv.push("--serve-queries".to_owned());
-    }
-    if settings.serve_hints {
-        argv.push("--serve-hints".to_owned());
     }
     argv.extend(settings.extra_args.iter().cloned());
     argv

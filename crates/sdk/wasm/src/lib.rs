@@ -57,7 +57,7 @@ pub use directory::{directory_catalog_requests_v1, verify_directory_catalog_v1};
 pub mod standalone_channel;
 pub use standalone_channel::{WasmStandaloneSecureChannelV1, WasmStandaloneSecureChannelV2};
 
-/// Async PIR clients (`WasmDpfClient` / `WasmHarmonyClient` / `WasmOramClient`) wrapping the
+/// Async PIR clients (`WasmDpfClient` / `WasmOramClient`) wrapping the
 /// native `pir-sdk-client` structs. On wasm32 they use
 /// `WasmWebSocketTransport` under the hood; on native (for unit tests)
 /// they use the tokio-tungstenite transport from `pir-sdk-client`.
@@ -66,9 +66,7 @@ pub use standalone_channel::{WasmStandaloneSecureChannelV1, WasmStandaloneSecure
 /// depends on C++/SEAL which does not compile to wasm32. Browsers that
 /// want OnionPIR must keep the TypeScript client for now.
 pub mod client;
-pub use client::{
-    WasmDatabaseProof, WasmDpfClient, WasmHarmonyClient, WasmOramClient, WasmSyncResult,
-};
+pub use client::{WasmDatabaseProof, WasmDpfClient, WasmOramClient, WasmSyncResult};
 
 /// Phase 2+ observability bridge — exposes `pir_sdk::AtomicMetrics` to
 /// JavaScript so a browser tools panel / dashboard can poll live PIR
@@ -79,14 +77,6 @@ pub use metrics::WasmAtomicMetrics;
 
 // Credits: the JavaScript credit provider behind `enableCredits`.
 mod credit;
-
-/// Wire-explorer helpers for HarmonyPIR frames — exposes
-/// [`harmony_decode_counts`] so the public dev-site explorer at
-/// <https://bitcoin-pir.github.io/playground/explorer> can verify the
-/// HarmonyPIR Per-Group Request-Count Symmetry invariant on live
-/// captured traffic.
-pub mod harmony_wire;
-pub use harmony_wire::harmony_decode_counts;
 
 /// Phase 2+ observability tail — wires a `tracing-wasm` subscriber that
 /// routes Phase 1 `#[tracing::instrument]` spans to the browser
@@ -291,9 +281,7 @@ impl WasmDatabaseCatalog {
         Self { inner: catalog }
     }
 
-    /// Borrow the wrapped catalog for in-crate helpers (e.g. the
-    /// HarmonyClient wrapper reaches here to pull a `DatabaseInfo` by
-    /// `db_id` for `loadHints` / `fingerprint`). Not exposed to JS —
+    /// Borrow the wrapped catalog for in-crate helpers. Not exposed to JS —
     /// external callers go through `getEntry` / `toJson`.
     pub(crate) fn inner(&self) -> &DatabaseCatalog {
         &self.inner

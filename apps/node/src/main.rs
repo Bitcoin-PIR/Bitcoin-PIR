@@ -63,8 +63,6 @@ enum Command {
         role: Option<Role>,
         #[arg(long, value_name = "BOOL")]
         serve_queries: Option<bool>,
-        #[arg(long, value_name = "BOOL")]
-        serve_hints: Option<bool>,
         /// unified_server to run; an empty value goes back to the default
         #[arg(long, value_name = "FILE")]
         server_binary: Option<PathBuf>,
@@ -180,7 +178,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             port,
             role,
             serve_queries,
-            serve_hints,
             server_binary,
             extra_args,
         } => {
@@ -204,9 +201,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
                 if let Some(value) = serve_queries {
                     service.serve_queries = value;
-                }
-                if let Some(value) = serve_hints {
-                    service.serve_hints = value;
                 }
                 if let Some(value) = &server_binary {
                     service.server_binary = (!value.as_os_str().is_empty()).then(|| value.clone());

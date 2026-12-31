@@ -136,7 +136,7 @@ pub async fn enable_credits(
         Access::Paid => CreditStatus::Required,
         Access::BestEffort { .. } => CreditStatus::BestEffort,
     };
-    // Bucket-Merkle tree tops follow the more open of DPF and HarmonyPIR, so
+    // Bucket-Merkle tree tops follow DPF access, so
     // a free backend can still send a frame priced by the other one.
     let sends_only_free =
         policy.get(backend).is_free() && policy.for_op(MeteredOp::TreeTops).1.is_free();
@@ -454,7 +454,7 @@ impl CreditedTransport {
             self.balance -= i64::try_from(egress).unwrap_or(i64::MAX);
             let family = op_family(op);
             let entry = self.observed.entry(family).or_insert(0);
-            // Streams (HarmonyPIR hints) count every frame of one response.
+            // Multi-frame responses count every frame of one response.
             if frames_seen <= 1 {
                 *entry = (*entry).max(response_len);
             } else {

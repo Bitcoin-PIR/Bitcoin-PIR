@@ -256,41 +256,6 @@ fn dpf_client_uses_each_servers_own_binding() {
 }
 
 #[test]
-fn harmony_client_uses_each_servers_own_binding() {
-    let (hint, hint_log) = FakeServer::boxed();
-    let (query, query_log) = FakeServer::boxed();
-    let mut client = WasmHarmonyClient::new("mock://hint", "mock://query");
-    client.connect_with_transport(hint, query);
-
-    let (Ok(Some(hint_att)), Ok(Some(query_att))) =
-        (block_on(client.attest_v3(0)), block_on(client.attest_v3(1)))
-    else {
-        panic!("both servers answer the hybrid attestation");
-    };
-    let hint_binding = Binding::of(client.hybrid_binding(0).expect("cached by attestV3(0)"));
-    let query_binding = Binding::of(client.hybrid_binding(1).expect("cached by attestV3(1)"));
-    hint_binding.assert_attested(&hint_log);
-    query_binding.assert_attested(&query_log);
-
-    let ((hint_pub, hint_kem_ek), (query_pub, query_kem_ek)) =
-        (server_keys(&hint_att), server_keys(&query_att));
-    assert!(block_on(client.upgrade_to_secure_channel_v2(
-        &hint_pub,
-        &hint_kem_ek,
-        &query_pub,
-        &query_kem_ek
-    ))
-    .is_ok());
-    hint_binding.assert_handshake(&hint_log);
-    query_binding.assert_handshake(&query_log);
-    assert!(client.hybrid_binding(0).is_none() && client.hybrid_binding(1).is_none());
-
-    assert!(block_on(client.present_api_key(1, "query".into())).is_ok());
-    assert_eq!(query_log.lock().unwrap().api_keys, ["query"]);
-    assert!(hint_log.lock().unwrap().api_keys.is_empty());
-}
-
-#[test]
 fn oram_client_uses_the_binding_of_its_attestation() {
     let (server, log) = FakeServer::boxed();
     let mut client = WasmOramClient::new("mock://oram");

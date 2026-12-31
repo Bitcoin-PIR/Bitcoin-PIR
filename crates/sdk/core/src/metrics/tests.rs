@@ -84,8 +84,8 @@ fn atomic_metrics_through_dyn_trait_object() {
     let m = Arc::new(AtomicMetrics::new());
     let dyn_recorder: Arc<dyn PirMetrics> = m.clone();
 
-    dyn_recorder.on_query_start("harmony", 3, 7);
-    dyn_recorder.on_bytes_sent("harmony", 512);
+    dyn_recorder.on_query_start("onion", 3, 7);
+    dyn_recorder.on_bytes_sent("onion", 512);
 
     let s = m.snapshot();
     assert_eq!(s.queries_started, 1);

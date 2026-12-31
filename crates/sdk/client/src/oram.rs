@@ -727,7 +727,7 @@ fn explain_chunk_budget_refusal(message: String) -> String {
     format!(
         "{message}. The scripts of this request hold {demand} chunks of UTXO data; one Direct \
          ORAM lookup reads at most {budget}, for all its scripts together. An address with more \
-         chunks than that cannot be served by Direct ORAM: query it with DPF-PIR, HarmonyPIR \
+         chunks than that cannot be served by Direct ORAM: query it with DPF-PIR \
          or OnionPIR. Several smaller addresses fit when sent in separate requests."
     )
 }

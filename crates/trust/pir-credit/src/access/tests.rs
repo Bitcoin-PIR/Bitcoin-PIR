@@ -39,7 +39,7 @@ fn modes_parse_and_print_round_trip() {
 }
 
 #[test]
-fn every_op_has_a_backend_and_tree_tops_follow_the_more_open_bucket_backend() {
+fn every_op_has_a_backend_and_tree_tops_follow_dpf() {
     assert_eq!(MeteredOp::DpfIndexRound.backend(), Backend::Dpf);
     assert_eq!(
         MeteredOp::DpfSiblingPass {
@@ -50,7 +50,6 @@ fn every_op_has_a_backend_and_tree_tops_follow_the_more_open_bucket_backend() {
         Backend::Dpf
     );
     assert_eq!(MeteredOp::OnionTreeTops.backend(), Backend::Onion);
-    assert_eq!(MeteredOp::HarmonyPoolEntry.backend(), Backend::Harmony);
     assert_eq!(MeteredOp::OramLookup.backend(), Backend::Oram);
 
     let mut policy = AccessPolicy::uniform(Access::Paid);
@@ -58,20 +57,14 @@ fn every_op_has_a_backend_and_tree_tops_follow_the_more_open_bucket_backend() {
         policy.for_op(MeteredOp::TreeTops),
         (Backend::Dpf, Access::Paid)
     );
-    policy.set(Backend::Harmony, BE2);
-    assert_eq!(policy.for_op(MeteredOp::TreeTops), (Backend::Harmony, BE2));
     policy.set(Backend::Dpf, BE2);
-    assert_eq!(
-        policy.for_op(MeteredOp::TreeTops),
-        (Backend::Dpf, BE2),
-        "tie: DPF"
-    );
+    assert_eq!(policy.for_op(MeteredOp::TreeTops), (Backend::Dpf, BE2));
     policy.set(Backend::Dpf, Access::Free);
     assert_eq!(
         policy.for_op(MeteredOp::TreeTops),
         (Backend::Dpf, Access::Free)
     );
-    // Onion tree tops are not bucket-Merkle: they stay with Onion.
+    // Onion tree tops stay with Onion.
     assert_eq!(
         policy.for_op(MeteredOp::OnionTreeTops),
         (Backend::Onion, Access::Paid)
@@ -87,12 +80,12 @@ fn production_policy_publishes_and_resolves() {
     assert!(!policy.all_free());
     assert_eq!(
         policy.to_string(),
-        "dpf=best-effort:2 harmony=paid onion=paid oram=best-effort:2"
+        "dpf=best-effort:2 onion=paid oram=best-effort:2"
     );
     let json = serde_json::to_string(&policy.published()).unwrap();
     assert_eq!(
         json,
-        r#"{"dpf":{"mode":"best-effort","free_concurrency":2},"harmony":{"mode":"paid"},"onion":{"mode":"paid"},"oram":{"mode":"best-effort","free_concurrency":2}}"#
+        r#"{"dpf":{"mode":"best-effort","free_concurrency":2},"onion":{"mode":"paid"},"oram":{"mode":"best-effort","free_concurrency":2}}"#
     );
     let parsed: PublishedAccess = serde_json::from_str(&json).unwrap();
     assert_eq!(PublishedAccess::resolve(Some(&parsed), true), policy);

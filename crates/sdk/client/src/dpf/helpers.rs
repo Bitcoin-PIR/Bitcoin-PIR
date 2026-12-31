@@ -61,7 +61,7 @@ pub(crate) fn plan_index_pbc_rounds(
     (rounds, placement)
 }
 
-/// Script-hash entry point shared by the DPF and Harmony query paths.
+/// Script-hash entry point for the DPF query path.
 pub(crate) fn plan_index_pbc_rounds_for_hashes(
     script_hashes: &[ScriptHash],
     k: usize,
@@ -590,7 +590,7 @@ pub(super) fn plan_chunk_rounds(chunk_ids: &[u32], k: usize) -> Vec<Vec<(u32, us
 /// which silently produced garbage `vout` / `amount` values from byte
 /// ranges that actually held the varint stream's continuation bytes.
 /// OnionPIR's decoder (`onion.rs:1892`) and `pir_core::codec::parse_utxo_data`
-/// were always correct; the regression only affected DPF + HarmonyPIR.
+/// were always correct; the regression only affected DPF.
 ///
 /// The chunk bytes are server-controlled and decoded *before* Merkle
 /// verification, so a malformed varint is a `PirError::Decode`, never a

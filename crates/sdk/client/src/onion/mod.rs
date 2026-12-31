@@ -19,7 +19,7 @@
 //! ```
 //!
 //! Without the feature, `OnionClient` compiles but every query logs a
-//! warning and returns `None` — so the rest of the SDK (DPF, HarmonyPIR)
+//! warning and returns `None` — so the rest of the SDK (DPF)
 //! stays usable on systems without a C++ toolchain.
 //!
 //! ## Protocol flow
@@ -407,7 +407,7 @@ struct FheState {
 /// The real implementation is gated behind the `onion` cargo feature,
 /// which pulls in the Microsoft SEAL C++ library via CMake + a recent
 /// GCC on macOS. Without the feature, `OnionClient` compiles but every
-/// query returns `None` and emits a warning — so the DPF and HarmonyPIR
+/// query returns `None` and emits a warning — so the DPF
 /// paths stay usable on systems without a C++ toolchain. OnionPIR is
 /// also native-only: SEAL's C++ build does not compile to
 /// `wasm32-unknown-unknown`, so browsers must stay on the TypeScript
@@ -514,7 +514,7 @@ impl OnionClient {
 
     /// Fetch and verify the v2 proof without falling back to v1.
     /// Production OnionPIR and Direct ORAM use this path. The v1
-    /// method remains the DPF/Harmony compatibility surface.
+    /// method remains the DPF compatibility surface.
     pub async fn verify_database_proof_v2(
         &mut self,
         db_id: u8,
@@ -656,7 +656,7 @@ impl OnionClient {
     /// Fetch and bind a database's OnionPIR Merkle tree-tops to an explicitly
     /// installed proof root before any address query is sent.
     ///
-    /// This is the native OnionPIR counterpart of the DPF/Harmony preflight
+    /// This is the native OnionPIR counterpart of the DPF preflight
     /// APIs. It is feature-gated because a build without `onion` has no FHE
     /// tree-top verifier and therefore cannot truthfully report a successful
     /// preflight.
@@ -988,7 +988,7 @@ impl OnionClient {
         self.conn = Some(conn);
         // Propagate any installed recorder so per-frame byte counts flow
         // from this injected transport. OnionPIR only has one transport,
-        // so no cloning game like DPF/Harmony — just forward directly.
+        // so no cloning game like DPF — just forward directly.
         if let Some(rec) = self.metrics_recorder.clone() {
             if let Some(ref mut c) = self.conn {
                 c.set_metrics_recorder(Some(rec), "onion");
@@ -1215,7 +1215,7 @@ impl OnionClient {
         // Per-bin Merkle verification, same semantics as DpfClient. Only runs
         // if the server exposed an `onionpir_merkle` section for this DB;
         // otherwise results stay `merkle_verified = false`, matching
-        // `has_bucket_merkle=false` for DPF/Harmony.
+        // `has_bucket_merkle=false` for DPF.
         if self.onion_merkle.contains_key(&db_info.db_id) {
             self.run_merkle_verification(
                 &mut results,

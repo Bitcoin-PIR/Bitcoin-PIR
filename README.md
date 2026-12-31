@@ -2,7 +2,7 @@
 
 Query the Bitcoin UTXO set via Private Information Retrieval without revealing queried addresses to the server.
 
-Live demo: <https://app.bitcoinpir.org/> (OnionPIR and Direct ORAM require one server; DPF-PIR and HarmonyPIR also use a best-effort second server).
+Live demo: <https://app.bitcoinpir.org/> (OnionPIR and Direct ORAM require one server; DPF-PIR also uses a best-effort second server).
 
 ## Backends
 
@@ -11,7 +11,6 @@ Live demo: <https://app.bitcoinpir.org/> (OnionPIR and Direct ORAM require one s
 | **OnionPIR** | 1-server lattice FHE (BV-keyswitch, SEAL-free) | `unified_server`, `OnionClient`, `onionpir_client.ts` |
 | **Direct ORAM** | 1-server AMD SEV-SNP TEE + ORAM | `oram_server` ([apps/oram-server](apps/oram-server)), `OramClient` |
 | **DPF-PIR** | 2-server non-colluding DPF | `unified_server`, `DpfClient`, `WasmDpfClient` |
-| **HarmonyPIR** | 2-server stateful hint + query | `unified_server`, `HarmonyClient`, `WasmHarmonyClient` |
 
 Clients report `merkleVerified` and database/attestation checks to the caller.
 

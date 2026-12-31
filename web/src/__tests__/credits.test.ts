@@ -57,11 +57,6 @@ const SERVER_INFO = {
         onion_register_keys: 200,
         onion_index_query: 197_506,
         onion_chunk_query: 403_260,
-        harmony_pool_entry: 129_970,
-        harmony_index_sibling_set: [3780, 470, 60],
-        harmony_chunk_sibling_set: [7570, 950, 120],
-        harmony_query_index: 8,
-        harmony_query_chunk: 12,
       },
       '1': { oram_lookup: 512 },
     },
@@ -140,9 +135,6 @@ describe('gas card and meter', () => {
     expect(meter.frameGas(0, { kind: 'dpf_sibling_pass', table: 'chunk', level: 2 })).toBe(34);
     expect(meter.frameGas(0, { kind: 'dpf_sibling_pass', table: 'chunk', level: 3 })).toBeNull();
     expect(meter.frameGas(0, { kind: 'onion_chunk_query' })).toBe(403_280);
-    expect(meter.frameGas(0, { kind: 'harmony_hint_set', level: 21 })).toBe(970);
-    expect(meter.frameGas(0, { kind: 'harmony_query', level: 1, subQueries: 3 })).toBe(56);
-    expect(meter.frameGas(0, { kind: 'harmony_continuation' })).toBe(20 + 64_985);
     expect(meter.frameGas(0, { kind: 'onion_tree_tops' })).toBe(25);
     expect(meter.frameGas(1, { kind: 'oram_lookup' })).toBe(532);
     expect(meter.frameGas(0, { kind: 'oram_lookup' })).toBeNull();
@@ -256,7 +248,7 @@ function fakeOnionServer(card: ReturnType<typeof serverGasCardFromInfo>) {
       return framed(receipt);
     }
     const classified = classifyOnionFrame(frame);
-    const gas = classified && card ? workGas(card.databases[String(classified.dbId)] ?? { dpfIndexSiblingPass: [], dpfChunkSiblingPass: [], harmonyIndexSiblingSet: [], harmonyChunkSiblingSet: [] }, classified.op) : null;
+    const gas = classified && card ? workGas(card.databases[String(classified.dbId)] ?? { dpfIndexSiblingPass: [], dpfChunkSiblingPass: [] }, classified.op) : null;
     if (classified && gas !== null && card) {
       const needed = gas + card.params.baseGasPerFrame;
       if (state.balance < needed && state.bestEffortBusy === false) {
@@ -377,15 +369,13 @@ describe('access policy', () => {
       required: true,
       access: {
         dpf: { mode: 'best-effort', free_concurrency: 2 },
-        onion: { mode: 'paid' },
         oram: { mode: 'best-effort', free_concurrency: 1, free_gas_per_hour: 7200 },
       },
     };
     expect(resolveAccess(credits, 'dpf')).toEqual({ mode: 'best-effort', free_concurrency: 2 });
     expect(resolveAccess(credits, 'oram')).toEqual({ mode: 'best-effort', free_concurrency: 1, free_gas_per_hour: 7200 });
-    expect(resolveAccess(credits, 'onion')).toEqual({ mode: 'paid' });
     // Not published: paid because the server says credits are required.
-    expect(resolveAccess(credits, 'harmony')).toEqual({ mode: 'paid' });
+    expect(resolveAccess(credits, 'onion')).toEqual({ mode: 'paid' });
     expect(resolveAccess({ enabled: true, required: false }, 'dpf')).toEqual({ mode: 'free' });
     expect(resolveAccess(undefined, 'onion')).toEqual({ mode: 'free' });
     // A malformed entry is ignored, not trusted.

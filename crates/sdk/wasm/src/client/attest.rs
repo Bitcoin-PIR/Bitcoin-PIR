@@ -2,8 +2,7 @@ use super::*;
 
 // ─── WasmAttestVerification ────────────────────────────────────────────────
 
-/// JS-visible result of a `WasmDpfClient.attest()` (or
-/// `WasmHarmonyClient.attest()`) call.
+/// JS-visible result of a `WasmDpfClient.attest()` call.
 ///
 /// Carries the server's self-reported binary hash + git rev + per-DB
 /// manifest roots + V2 channel pubkey, plus the SEV-SNP report binding
@@ -684,8 +683,7 @@ pub fn verify_database_proof_v2_response(
 
 // ─── WasmAnnounceVerification ──────────────────────────────────────────────
 
-/// JS-visible result of a `WasmDpfClient.announce()` (or
-/// `WasmHarmonyClient.announce()`) call.
+/// JS-visible result of a `WasmDpfClient.announce()` call.
 ///
 /// Carries the parsed operator-signed bundle:
 /// - `IdentityCert` (Tier 1): operator's offline Ed25519 key endorses

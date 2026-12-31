@@ -287,11 +287,6 @@ export interface DatabaseGasCard {
   onionRegisterKeys?: number;
   onionIndexQuery?: number;
   onionChunkQuery?: number;
-  harmonyPoolEntry?: number;
-  harmonyIndexSiblingSet: number[];
-  harmonyChunkSiblingSet: number[];
-  harmonyQueryIndex?: number;
-  harmonyQueryChunk?: number;
   oramLookup?: number;
 }
 
@@ -310,10 +305,6 @@ export type MeteredOp =
   | { kind: 'onion_index_query' }
   | { kind: 'onion_chunk_query' }
   | { kind: 'onion_tree_tops' }
-  | { kind: 'harmony_pool_entry' }
-  | { kind: 'harmony_continuation' }
-  | { kind: 'harmony_hint_set'; level: number }
-  | { kind: 'harmony_query'; level: number; subQueries: number }
   | { kind: 'oram_lookup' };
 
 function optionalNumber(value: unknown): number | undefined {
@@ -342,11 +333,6 @@ export function serverGasCardFromInfo(info: unknown): ServerGasCard | null {
         onionRegisterKeys: optionalNumber(raw.onion_register_keys),
         onionIndexQuery: optionalNumber(raw.onion_index_query),
         onionChunkQuery: optionalNumber(raw.onion_chunk_query),
-        harmonyPoolEntry: optionalNumber(raw.harmony_pool_entry),
-        harmonyIndexSiblingSet: numberList(raw.harmony_index_sibling_set),
-        harmonyChunkSiblingSet: numberList(raw.harmony_chunk_sibling_set),
-        harmonyQueryIndex: optionalNumber(raw.harmony_query_index),
-        harmonyQueryChunk: optionalNumber(raw.harmony_query_chunk),
         oramLookup: optionalNumber(raw.oram_lookup),
       };
     }
@@ -376,22 +362,6 @@ export function workGas(card: DatabaseGasCard, op: MeteredOp): number | null {
       return pick(card.onionChunkQuery);
     case 'onion_tree_tops':
       return card.onionIndexQuery === undefined ? null : (card.treeTops ?? 5);
-    case 'harmony_pool_entry':
-      return pick(card.harmonyPoolEntry);
-    case 'harmony_continuation':
-      return card.harmonyPoolEntry === undefined ? null : Math.floor(card.harmonyPoolEntry / 2);
-    case 'harmony_hint_set': {
-      if (op.level === 0) return card.harmonyPoolEntry === undefined ? null : Math.floor(card.harmonyPoolEntry / 3);
-      if (op.level === 1) return card.harmonyPoolEntry === undefined ? null : card.harmonyPoolEntry - Math.floor(card.harmonyPoolEntry / 3);
-      const sets = op.level >= 20 ? card.harmonyChunkSiblingSet : op.level >= 10 ? card.harmonyIndexSiblingSet : null;
-      if (!sets) return null;
-      const index = op.level >= 20 ? op.level - 20 : op.level - 10;
-      return index < sets.length ? sets[index] : null;
-    }
-    case 'harmony_query': {
-      const single = op.level === 1 || op.level >= 20 ? card.harmonyQueryChunk : card.harmonyQueryIndex;
-      return single === undefined ? null : single * Math.max(1, op.subQueries);
-    }
     case 'oram_lookup':
       return pick(card.oramLookup);
   }
@@ -533,18 +503,6 @@ export function expectedResponseBytes(op: MeteredOp): number {
       return 2 * MB;
     case 'tree_tops':
       return 12 * MB;
-    case 'harmony_pool_entry':
-      return 20 * MB;
-    case 'harmony_continuation':
-      return 16 * MB;
-    case 'harmony_hint_set':
-    case 'harmony_query': {
-      if (op.level === 0) return 5 * MB;
-      if (op.level === 1) return 16 * MB;
-      const sibling = op.level >= 20 ? op.level - 20 : op.level - 10;
-      const table = op.level >= 20 ? [12 * MB, 4 * MB, 2 * MB, 2 * MB] : [8 * MB, 3 * MB, MB, MB];
-      return table[Math.min(sibling, 3)];
-    }
     case 'dpf_index_round':
       return 16 * KB;
     case 'oram_lookup':
@@ -612,7 +570,7 @@ export async function enableCreditsOnLeg(
 
 // ─── Access policy (docs/CREDITS.md "Access policy") ───────────────────────
 
-export type AccessBackend = 'dpf' | 'harmony' | 'onion' | 'oram';
+export type AccessBackend = 'dpf' | 'onion' | 'oram';
 
 /** One backend's setting on one server. */
 export type AccessMode =

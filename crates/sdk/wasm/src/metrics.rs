@@ -143,8 +143,7 @@ impl WasmAtomicMetrics {
 
 impl WasmAtomicMetrics {
     /// Return a `Send + Sync` trait-object handle suitable for passing
-    /// to `DpfClient::set_metrics_recorder` /
-    /// `HarmonyClient::set_metrics_recorder`. Clones the inner `Arc` —
+    /// to `DpfClient::set_metrics_recorder`. Clones the inner `Arc` —
     /// the counters are shared with the JS-side handle.
     ///
     /// Crate-visible so the `client.rs` wrappers can install the

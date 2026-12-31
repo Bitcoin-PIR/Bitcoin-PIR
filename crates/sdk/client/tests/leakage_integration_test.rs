@@ -21,7 +21,7 @@
 //!
 //! * **(a) Per-message invariant** assertions — `Index` rounds always
 //!   carry K groups with the per-backend per-group constant
-//!   (DPF/Onion: 2, Harmony: T-1); `IndexMerkleSiblings` rounds always
+//!   (DPF/Onion: 2); `IndexMerkleSiblings` rounds always
 //!   carry K groups with one DPF or FHE key per group; the
 //!   `INDEX_CUCKOO_NUM_HASHES = 2` invariant from CLAUDE.md is encoded
 //!   directly.
@@ -47,7 +47,7 @@ use std::sync::Arc;
 
 use pir_core::hash::derive_groups_3_v3;
 use pir_sdk::{BufferingLeakageRecorder, LeakageProfile, PirError, RoundKind, ScriptHash};
-use pir_sdk_client::{DatabaseProofPolicy, DpfClient, HarmonyClient, PirClient};
+use pir_sdk_client::{DatabaseProofPolicy, DpfClient, PirClient};
 
 // Live-server session helpers (attest, secure channel, database proof).
 // See `tests/common/mod.rs`.
@@ -60,12 +60,6 @@ use pir_sdk_client::OnionClient;
 
 const DEFAULT_DPF_SERVER0: &str = "wss://weikeng1.bitcoinpir.org";
 const DEFAULT_DPF_SERVER1: &str = "wss://bitcoin-pir-weikeng-laptop.chenweikeng.com";
-// Production topology (memory: project_pir1_hint_pir2_query_split.md):
-//   pir1 = Hetzner, no-SEV   → HINT server  (--serve-hints + --pool-size)
-//   pir2 = MacBook node, no TEE (since 2026-10-01) → QUERY server (--serve-queries)
-// Defaults were reversed pre-2026-05-13.
-const DEFAULT_HARMONY_HINT: &str = "wss://weikeng1.bitcoinpir.org";
-const DEFAULT_HARMONY_QUERY: &str = "wss://bitcoin-pir-weikeng-laptop.chenweikeng.com";
 #[cfg(feature = "onion")]
 const DEFAULT_ONION_URL: &str = "wss://weikeng1.bitcoinpir.org";
 
@@ -74,12 +68,6 @@ fn dpf_server0_url() -> String {
 }
 fn dpf_server1_url() -> String {
     std::env::var("PIR_DPF_SERVER1_URL").unwrap_or_else(|_| DEFAULT_DPF_SERVER1.into())
-}
-fn harmony_hint_url() -> String {
-    std::env::var("PIR_HARMONY_HINT_URL").unwrap_or_else(|_| DEFAULT_HARMONY_HINT.into())
-}
-fn harmony_query_url() -> String {
-    std::env::var("PIR_HARMONY_QUERY_URL").unwrap_or_else(|_| DEFAULT_HARMONY_QUERY.into())
 }
 #[cfg(feature = "onion")]
 fn onion_url() -> String {
@@ -133,7 +121,7 @@ fn hex_to_array(hex: &str) -> ScriptHash {
 // ─── Generic invariant checks ───────────────────────────────────────────────
 
 /// Assert PIR-level K-padding only (Index + Chunk). Merkle rounds use
-/// a separate K (the same one for DPF / Harmony, but a *different* one
+/// a separate K (the one for DPF, but a *different* one
 /// for OnionPIR — `level_info.k` from the per-DB Merkle metadata
 /// rather than the main PIR `index_k`/`chunk_k`).
 fn assert_pir_k_padding(profile: &LeakageProfile, k_index: usize, k_chunk: usize) {
@@ -202,7 +190,7 @@ fn assert_merkle_per_level_uniform(profile: &LeakageProfile) {
 
 /// Assert per-group item-count uniformity within each round of the
 /// given kind. The expected value is whatever `items[0]` is — we
-/// don't hardcode T-1 (Harmony) or INDEX_CUCKOO_NUM_HASHES (DPF/Onion)
+/// don't hardcode INDEX_CUCKOO_NUM_HASHES (DPF/Onion)
 /// here because some are computed per-DB. Catches any drift between
 /// groups within a single round.
 fn assert_per_round_uniform(profile: &LeakageProfile, kind_match: &RoundKind) {
@@ -350,28 +338,6 @@ async fn dpf_query_profile(shs: &[ScriptHash]) -> QueryProfile {
         client.disconnect().await.ok();
         Ok(QueryProfile {
             profile: recorder.take_profile("dpf"),
-            k_index,
-            k_chunk,
-        })
-    })
-    .await
-}
-
-/// Harmony equivalent of [`dpf_query_profile`].
-async fn harmony_query_profile(shs: &[ScriptHash]) -> QueryProfile {
-    with_transport_retry("harmony query_batch", move || async move {
-        let recorder = Arc::new(BufferingLeakageRecorder::new());
-        let mut client = HarmonyClient::new(&harmony_hint_url(), &harmony_query_url());
-        client.set_leakage_recorder(Some(recorder.clone()));
-        client.connect().await?;
-        let catalog = client.fetch_catalog().await?;
-        let main = common::main_db(&catalog)?;
-        let (k_index, k_chunk, db_id) = (main.index_k as usize, main.chunk_k as usize, main.db_id);
-        common::admit_harmony_live(&mut client, db_id, &DatabaseProofPolicy::mainnet()).await?;
-        client.query_batch(shs, db_id).await?;
-        client.disconnect().await.ok();
-        Ok(QueryProfile {
-            profile: recorder.take_profile("harmony"),
             k_index,
             k_chunk,
         })
@@ -672,7 +638,7 @@ fn curated_scripthashes_match_collision_pattern() {
 /// `IndexMerkleSiblings` rounds of the non-colliding `batch_C` —
 /// `max_items_per_group_per_level` was DPF's `derive_groups_3[0]`
 /// collision pattern, directly observable on the wire. The empirical
-/// witness was DPF A=24 / C=12, Harmony A=12 / C=6.
+/// witness was DPF A=24 / C=12.
 ///
 /// Post-closure (this commit), DPF's INDEX phase routes each scripthash
 /// to its PBC-plan-assigned group (one of the three `derive_groups_3`
@@ -749,199 +715,6 @@ async fn dpf_simulator_property_multi_query_collision() {
          (got {} vs {}) — same colliding bucket should produce same wire shape",
         a_merkle, b_merkle,
     );
-}
-
-// ─── Harmony tests ──────────────────────────────────────────────────────────
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn harmony_per_message_invariants_not_found() {
-    let (sh, _) = not_found_pair();
-    let QueryProfile {
-        profile,
-        k_index,
-        k_chunk,
-    } = harmony_query_profile(&[sh]).await;
-    println!(
-        "harmony not-found profile: {} rounds — {:?}",
-        profile.rounds.len(),
-        profile.rounds.iter().map(|r| r.kind).collect::<Vec<_>>()
-    );
-
-    // HarmonyPIR sends one Index round per script-hash query (no
-    // per-server fan-out for the query phase — just the query server).
-    assert!(
-        profile.count_of_kind(&RoundKind::Index) >= 1,
-        "expected ≥1 Index round, got {}",
-        profile.count_of_kind(&RoundKind::Index),
-    );
-    assert_pir_k_padding(&profile, k_index, k_chunk);
-    assert_merkle_per_level_uniform(&profile);
-
-    // HarmonyPIR per-group invariant — every Index/Chunk slot sends
-    // EXACTLY `T - 1` distinct indices. We don't hardcode T (it depends
-    // on bin count); just assert per-round uniformity. A drift would
-    // expose the hint-state-leak the 2026 fix closed.
-    assert_per_round_uniform(&profile, &RoundKind::Index);
-    assert_per_round_uniform(&profile, &RoundKind::IndexMerkleSiblings { level: 0 });
-    assert_per_round_uniform(&profile, &RoundKind::ChunkMerkleSiblings { level: 0 });
-
-    // All Index rounds share the same per-group T-1 value.
-    let index_first = profile
-        .rounds_of_kind(&RoundKind::Index)
-        .next()
-        .map(|r| r.items.first().copied().unwrap_or(0));
-    if let Some(t_minus_1) = index_first {
-        for r in profile.rounds_of_kind(&RoundKind::Index) {
-            assert!(
-                r.items_uniform(k_index, t_minus_1),
-                "Harmony Index round violates items_uniform(K={}, T-1={}): {:?}",
-                k_index,
-                t_minus_1,
-                r.items,
-            );
-        }
-    }
-}
-
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn harmony_simulator_property_two_not_found() {
-    let (sh_a, sh_b) = not_found_pair();
-    let profile_a = run_harmony_single_query(sh_a).await;
-    let profile_b = run_harmony_single_query(sh_b).await;
-    // Harmony's hint refresh phase is initiated lazily — the first
-    // query in a session triggers a full hint download. Two fresh
-    // sessions both incur the same hint refresh, so the profiles
-    // should still match. If they don't, that's a real finding worth
-    // investigating.
-    assert_profiles_equivalent(&profile_a, &profile_b);
-}
-
-async fn run_harmony_single_query(sh: ScriptHash) -> LeakageProfile {
-    harmony_query_profile(&[sh]).await.profile
-}
-
-async fn run_harmony_batch_query(scripthashes: &[ScriptHash]) -> LeakageProfile {
-    harmony_query_profile(scripthashes).await.profile
-}
-
-/// Multi-query simulator-property witness for HarmonyPIR — same
-/// curated scripthash batches as the DPF analog, since HarmonyPIR's
-/// INDEX path also assigns each scripthash to
-/// `derive_groups_3(sh, K)[0]`. Pre-closure (commit `6eda18a`) the
-/// curated colliding pair drove HarmonyPIR's
-/// `max_items_per_group_per_level` from 2 to 4, with empirical
-/// `IndexMerkleSiblings A=12 B=12 C=6`. Post-closure (this commit)
-/// HarmonyPIR's INDEX phase routes each scripthash to its
-/// PBC-plan-assigned group instead of `[0]`, so the three batches
-/// produce byte-identical profiles. The DPF analog has the same
-/// post-closure assertions; see its docstring for the full rationale.
-///
-/// Empirical against Hetzner (post-closure):
-///   `total rounds A=B=C=20; IndexMerkleSiblings A=B=C=6`
-///   = 2 max_items_per_group × 1 server × 3 Merkle levels.
-///
-/// Known flake: HarmonyPIR runs against the public Hetzner deployment
-/// can intermittently time out on the hint-stream WebSocket — the same
-/// caveat documented in `harmony_simulator_property_two_not_found`.
-/// If this test fails with a connection / timeout error rather than
-/// an assertion mismatch, retry once before treating it as a real
-/// finding.
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn harmony_simulator_property_multi_query_collision() {
-    let (batch_a, batch_b, batch_c) = curated_batches();
-
-    let profile_a = run_harmony_batch_query(&batch_a).await;
-    let profile_b = run_harmony_batch_query(&batch_b).await;
-    let profile_c = run_harmony_batch_query(&batch_c).await;
-
-    let a_merkle = profile_a.count_of_kind(&RoundKind::IndexMerkleSiblings { level: 0 });
-    let b_merkle = profile_b.count_of_kind(&RoundKind::IndexMerkleSiblings { level: 0 });
-    let c_merkle = profile_c.count_of_kind(&RoundKind::IndexMerkleSiblings { level: 0 });
-    println!(
-        "harmony multi-query collision (post-closure): total rounds A={} B={} C={}; \
-         IndexMerkleSiblings A={} B={} C={}",
-        profile_a.rounds.len(),
-        profile_b.rounds.len(),
-        profile_c.rounds.len(),
-        a_merkle,
-        b_merkle,
-        c_merkle,
-    );
-
-    // Post-closure: all three profiles must be byte-identical.
-    assert_profiles_equivalent(&profile_a, &profile_b);
-    assert_profiles_equivalent(&profile_a, &profile_c);
-
-    assert!(
-        c_merkle > 0,
-        "expected ≥1 IndexMerkleSiblings round in batch_C profile (DB has Merkle?); got 0",
-    );
-    assert_eq!(
-        a_merkle, c_merkle,
-        "expected harmony batch_A and batch_C IndexMerkleSiblings counts to match \
-         post-closure (got A={}, C={}); if A == 2*C, the PBC plan regressed \
-         to derive_groups_3[0] coupling",
-        a_merkle, c_merkle,
-    );
-}
-
-/// M=16 padding REMOVED (see docs/VERIFICATION_OVERVIEW.md; Harmony
-/// analog of `dpf_found_vs_not_found_have_byte_identical_profiles`).
-/// A FOUND query with a SMALL chunk count (1 chunk — the common
-/// case) and a NOT-FOUND query still produce **byte-identical**
-/// leakage profiles, because:
-///   * round-presence — a not-found query still does one CHUNK round
-///     pair + one all-dummy CHUNK-Merkle pass. The CHUNK round pair
-///     comes from `query_chunk_phase_batched`'s all-empty branch (a
-///     full `run_chunk_round_pair`, not a single `run_chunk_round`);
-///     the CHUNK-Merkle pass from the guard in `merkle_verify.rs`
-///     (the `chunk_sub_items.is_empty()` skip removed in Phase 1).
-///   * each round/pass is K_CHUNK-padded, so its recorded `items` /
-///     `request_bytes` / `response_bytes` are fixed regardless of
-///     how many slots are real.
-/// A found address with MANY chunks diverges (more CHUNK rounds /
-/// CHUNK-Merkle passes) — the now-admitted per-query UTXO-count
-/// leak. The public `found_pair()` examples are small.
-///
-/// Primary guard: the not-found profile must contain >=1
-/// ChunkMerkleSiblings round — if 0, the found-vs-not-found guard
-/// regressed (the all-dummy CHUNK-Merkle pass was skipped).
-///
-/// Known flake: HarmonyPIR runs against the public Hetzner deployment
-/// can intermittently time out on the hint-stream WebSocket — same
-/// caveat as the rest of this file's harmony tests.
-#[tokio::test]
-#[ignore = "requires running PIR servers"]
-async fn harmony_found_vs_not_found_have_byte_identical_profiles() {
-    let (sh_found, _) = found_pair();
-    let (sh_nf, _) = not_found_pair();
-    let p_found = run_harmony_single_query(sh_found).await;
-    let p_nf = run_harmony_single_query(sh_nf).await;
-
-    let nf_cms = p_nf.count_of_kind(&RoundKind::ChunkMerkleSiblings { level: 0 });
-    println!(
-        "harmony found-vs-not-found byte-identity: total={} vs {}, ChunkMerkleSiblings={} vs {}",
-        p_found.rounds.len(),
-        p_nf.rounds.len(),
-        p_found.count_of_kind(&RoundKind::ChunkMerkleSiblings { level: 0 }),
-        nf_cms,
-    );
-
-    // Phase-2 found-vs-not-found guard: the not-found path must
-    // still emit a CHUNK-Merkle pass. If this is 0, the
-    // `chunk_sub_items.is_empty()` skip was reintroduced.
-    assert!(
-        nf_cms >= 1,
-        "not-found emitted 0 ChunkMerkleSiblings rounds — found-vs-not-found guard regressed",
-    );
-
-    // For a small (1-chunk) found example the full profiles are
-    // byte-identical. A large found example would diverge — the
-    // admitted UTXO-count leak (see the doc comment).
-    assert_profiles_equivalent(&p_found, &p_nf);
 }
 
 // ─── OnionPIR tests (feature-gated) ─────────────────────────────────────────
@@ -1045,10 +818,10 @@ async fn run_onion_batch_query(scripthashes: &[ScriptHash]) -> LeakageProfile {
 
 /// Multi-query simulator-property witness for OnionPIR. Reuses the
 /// curated scripthash pairs from `curated_batches()` (the same six
-/// pinned values the DPF and Harmony analogs use).
+/// pinned values the DPF analog uses).
 ///
 /// **Why this asserts equivalence across ALL three batches**, including
-/// the non-colliding `batch_C`, where DPF and Harmony assert
+/// the non-colliding `batch_C`, where DPF asserts
 /// *non*-equivalence: the `index_max_items_per_group_per_level` axis counts
 /// Merkle sibling passes, and OnionPIR has none. A bin carries the
 /// Merkle path of its content, so the INDEX and CHUNK rounds are the whole

@@ -37,7 +37,6 @@ const PROVIDERS: [Provider; 2] = [
         attestation: DirectoryAttestationV1::None,
         backends: &[
             (DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
-            (DirectoryBackendV1::Harmony, DirectoryAccessClassV1::Paid),
             (DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
         ],
     },
@@ -198,12 +197,6 @@ fn one_relay_view_yields_entries_hints_and_replayable_floors() {
                 DirectoryBackendV1::Dpf,
                 DirectoryServerRoleV1::Primary,
                 DirectoryAccessClassV1::BestEffort,
-                DirectoryAttestationV1::None
-            ),
-            (
-                DirectoryBackendV1::Harmony,
-                DirectoryServerRoleV1::Primary,
-                DirectoryAccessClassV1::Paid,
                 DirectoryAttestationV1::None
             ),
             (

@@ -107,52 +107,7 @@ fn classifies_dpf_frames_by_opcode_round_and_database() {
 }
 
 #[test]
-fn classifies_harmony_oram_and_onion_frames() {
-    let hints = Request::HarmonyHints(HarmonyHintRequest {
-        prp_key: [1u8; 16],
-        prp_backend: 1,
-        level: 21,
-        group_ids: vec![0, 1],
-        db_id: 0,
-    })
-    .encode();
-    assert_eq!(
-        metered_op_for_frame(REQ_HARMONY_HINTS, &hints[4..]),
-        Some((MeteredOp::HarmonyHintSet { level: 21 }, 0))
-    );
-    let hints_256 = Request::HarmonyHints256(HarmonyHintRequest256 {
-        prp_key: [2u8; 32],
-        prp_backend: 3,
-        level: 10,
-        group_ids: vec![0, 1],
-        db_id: 2,
-    })
-    .encode();
-    assert_eq!(
-        metered_op_for_frame(REQ_HARMONY_HINTS_256, &hints_256[4..]),
-        Some((MeteredOp::HarmonyHintSet { level: 10 }, 2))
-    );
-    let hints_v3 = Request::HarmonyHintsV3(HarmonyHintRequestV3 {
-        level: 0xFF,
-        reserved: 0x00,
-        db_id: 1,
-    })
-    .encode();
-    assert_eq!(
-        metered_op_for_frame(REQ_HARMONY_HINTS_V3, &hints_v3[4..]),
-        Some((MeteredOp::HarmonyPoolEntry, 1))
-    );
-    let hints_v3_half = Request::HarmonyHintsV3Half(HarmonyHintRequestV3Half {
-        side: 0,
-        reserved: 0,
-        session_token: [4u8; 16],
-        db_id: 0,
-    })
-    .encode();
-    assert_eq!(
-        metered_op_for_frame(REQ_HARMONY_HINTS_V3_HALF, &hints_v3_half[4..]),
-        Some((MeteredOp::HarmonyContinuation, 0))
-    );
+fn classifies_oram_and_onion_frames() {
     let oram = Request::OramLookupV3(OramLookupRequestV3 {
         db_id: 1,
         script_hashes: vec![[0u8; 32]],
@@ -296,59 +251,6 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
             keys: vec![vec![key.clone()]; 4],
         })
         .encode(),
-        Request::HarmonyHints(HarmonyHintRequest {
-            prp_key: [3u8; 16],
-            prp_backend: 1,
-            level: 22,
-            group_ids: vec![0, 5, 9],
-            db_id: 0,
-        })
-        .encode(),
-        Request::HarmonyHintsV2(HarmonyHintRequestV2 { db_id: 1 }).encode(),
-        Request::HarmonyHintsV2Half(HarmonyHintRequestV2Half {
-            session_token: [9u8; 16],
-            side: 1,
-            db_id: 0,
-        })
-        .encode(),
-        Request::HarmonyHints256(HarmonyHintRequest256 {
-            prp_key: [5u8; 32],
-            prp_backend: 3,
-            level: 10,
-            group_ids: vec![0, 2],
-            db_id: 1,
-        })
-        .encode(),
-        Request::HarmonyHintsV3(HarmonyHintRequestV3 {
-            level: 0xFF,
-            reserved: 0x00,
-            db_id: 0,
-        })
-        .encode(),
-        Request::HarmonyHintsV3Half(HarmonyHintRequestV3Half {
-            side: 0,
-            reserved: 0,
-            session_token: [8u8; 16],
-            db_id: 1,
-        })
-        .encode(),
-        Request::HarmonyBatchQuery(HarmonyBatchQuery {
-            level: 11,
-            round_id: 0,
-            sub_queries_per_group: 2,
-            items: vec![
-                HarmonyBatchItem {
-                    group_id: 0,
-                    sub_queries: vec![vec![1, 2], vec![3]],
-                },
-                HarmonyBatchItem {
-                    group_id: 4,
-                    sub_queries: vec![vec![], vec![7, 8, 9]],
-                },
-            ],
-            db_id: 0,
-        })
-        .encode(),
         Request::OramLookupV3(OramLookupRequestV3 {
             db_id: 1,
             script_hashes: vec![[1u8; 32], [2u8; 32]],
@@ -391,7 +293,6 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
     // Unmetered requests must be unmetered on both sides.
     frames.push(Request::Ping.encode());
     frames.push(Request::GetInfo.encode());
-    frames.push(Request::HarmonyGetInfo.encode());
     frames.push(Request::Announce.encode());
     frames.push(Request::GetDbCatalogV2.encode());
     frames.push(Request::GetDbProofV2 { db_id: 0 }.encode());
@@ -418,7 +319,7 @@ fn client_classifier_agrees_with_the_server_for_every_metered_request() {
             .iter()
             .filter(|frame| classify_frame(frame).is_some())
             .count(),
-        20
+        13
     );
 }
 

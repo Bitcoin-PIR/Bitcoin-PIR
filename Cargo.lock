@@ -823,15 +823,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cbc"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
-dependencies = [
- "cipher",
-]
-
-[[package]]
 name = "cc"
 version = "1.2.56"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1866,14 +1857,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
-name = "fastprp"
-version = "0.1.0"
-source = "git+https://github.com/Bitcoin-PIR/fastprp.git?rev=1a763c7d5c17f01377c879a3faaae15835a86bc5#1a763c7d5c17f01377c879a3faaae15835a86bc5"
-dependencies = [
- "aes",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2006,20 +1989,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
-]
-
-[[package]]
-name = "fpe"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26c4b37de5ae15812a764c958297cfc50f5c010438f60c6ce75d11b802abd404"
-dependencies = [
- "cbc",
- "cipher",
- "libm",
- "num-bigint",
- "num-integer",
- "num-traits",
 ]
 
 [[package]]
@@ -2500,23 +2469,6 @@ dependencies = [
  "cfg-if",
  "crunchy",
  "zerocopy",
-]
-
-[[package]]
-name = "harmonypir"
-version = "0.1.0"
-source = "git+https://github.com/Bitcoin-PIR/harmonypir.git?rev=06e4ba034b3c5f5ca617d28bf970bee947374bb6#06e4ba034b3c5f5ca617d28bf970bee947374bb6"
-dependencies = [
- "aes",
- "bincode",
- "cipher",
- "fastprp",
- "fpe",
- "getrandom 0.2.17",
- "num-bigint",
- "rand 0.8.6",
- "rand_chacha 0.3.1",
- "serde",
 ]
 
 [[package]]
@@ -4004,16 +3956,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num-bigint"
-version = "0.4.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5e44f723f1133c9deac646763579fdb3ac745e418f2a7af9cd0c431da1f20b9"
-dependencies = [
- "num-integer",
- "num-traits",
-]
-
-[[package]]
 name = "num-bigint-dig"
 version = "0.8.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4771,7 +4713,6 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "getrandom 0.2.17",
- "harmonypir",
  "hex",
  "iroh",
  "iroh-tickets",
@@ -5465,7 +5406,6 @@ name = "runtime"
 version = "0.1.0"
 dependencies = [
  "futures-util",
- "harmonypir",
  "hex",
  "libdpf",
  "memmap2",

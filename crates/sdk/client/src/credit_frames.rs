@@ -9,7 +9,7 @@
 //! metered frame, so a pipelined follow-up is never refused for egress the
 //! server charges after the response.
 
-use pir_credit::gas::{dpf_sibling_round, harmony_level, MeteredOp, TableKind};
+use pir_credit::gas::{dpf_sibling_round, MeteredOp, TableKind};
 
 // Request opcodes, mirroring `pir_runtime_core::protocol` and
 // `pir_runtime_core::onionpir`. Retired opcodes never appear here.
@@ -17,13 +17,6 @@ const REQ_INDEX_BATCH: u8 = 0x11;
 const REQ_CHUNK_BATCH: u8 = 0x21;
 const REQ_BUCKET_MERKLE_SIB_BATCH: u8 = 0x33;
 const REQ_BUCKET_MERKLE_TREE_TOPS: u8 = 0x34;
-const REQ_HARMONY_HINTS: u8 = 0x41;
-const REQ_HARMONY_BATCH_QUERY: u8 = 0x43;
-const REQ_HARMONY_HINTS_V2: u8 = 0x44;
-const REQ_HARMONY_HINTS_V2_HALF: u8 = 0x46;
-const REQ_HARMONY_HINTS_V3: u8 = 0x47;
-const REQ_HARMONY_HINTS_V3_HALF: u8 = 0x48;
-const REQ_HARMONY_HINTS_256: u8 = 0x49;
 const REQ_REGISTER_KEYS: u8 = 0x50;
 const REQ_ONIONPIR_INDEX_QUERY: u8 = 0x51;
 const REQ_ONIONPIR_CHUNK_QUERY: u8 = 0x52;
@@ -135,82 +128,6 @@ pub fn classify_payload(variant: u8, body: &[u8]) -> Option<(MeteredOp, u8)> {
             Some((op, db_id))
         }
         REQ_BUCKET_MERKLE_TREE_TOPS => Some((MeteredOp::TreeTops, cursor.trailing_db_id()?)),
-        REQ_HARMONY_HINTS => {
-            cursor.skip(16)?; // prp_key
-            cursor.u8()?; // prp_backend
-            let level = cursor.u8()?;
-            let num_groups = usize::from(cursor.u8()?);
-            cursor.skip(num_groups)?;
-            let db_id = cursor.trailing_db_id()?;
-            harmony_level(level)?;
-            Some((MeteredOp::HarmonyHintSet { level }, db_id))
-        }
-        REQ_HARMONY_HINTS_V2 => {
-            cursor.u8()?; // level sentinel
-            cursor.u8()?; // reserved
-            Some((MeteredOp::HarmonyPoolEntry, cursor.trailing_db_id()?))
-        }
-        REQ_HARMONY_HINTS_V3 => {
-            if cursor.u8()? != 0xFF || cursor.u8()? != 0x00 {
-                return None;
-            }
-            let db_id = cursor.trailing_db_id()?;
-            if body.len() == 3 && db_id == 0 {
-                return None;
-            }
-            Some((MeteredOp::HarmonyPoolEntry, db_id))
-        }
-        REQ_HARMONY_HINTS_V2_HALF => {
-            cursor.skip(16)?; // session token
-            cursor.u8()?; // side
-            Some((MeteredOp::HarmonyContinuation, cursor.trailing_db_id()?))
-        }
-        REQ_HARMONY_HINTS_V3_HALF => {
-            cursor.skip(16)?; // session token
-            if cursor.u8()? > 1 {
-                return None;
-            }
-            let db_id = cursor.trailing_db_id()?;
-            if body.len() == 18 && db_id == 0 {
-                return None;
-            }
-            Some((MeteredOp::HarmonyContinuation, db_id))
-        }
-        REQ_HARMONY_HINTS_256 => {
-            cursor.skip(32)?; // prp_key
-            cursor.u8()?; // prp_backend
-            let level = cursor.u8()?;
-            let num_groups = usize::from(cursor.u8()?);
-            cursor.skip(num_groups)?;
-            let db_id = cursor.trailing_db_id()?;
-            if body.len() == 35 + num_groups + 1 && db_id == 0 {
-                return None;
-            }
-            harmony_level(level)?;
-            Some((MeteredOp::HarmonyHintSet { level }, db_id))
-        }
-        REQ_HARMONY_BATCH_QUERY => {
-            let level = cursor.u8()?;
-            cursor.u16()?; // round_id
-            let items = usize::from(cursor.u16()?);
-            let sub_queries = cursor.u8()?;
-            for _ in 0..items {
-                cursor.u8()?; // group_id
-                for _ in 0..sub_queries {
-                    let indices = usize::try_from(cursor.u32()?).ok()?;
-                    cursor.skip(indices.checked_mul(4)?)?;
-                }
-            }
-            let db_id = cursor.trailing_db_id()?;
-            harmony_level(level)?;
-            Some((
-                MeteredOp::HarmonyQuery {
-                    level,
-                    sub_queries: u32::from(sub_queries),
-                },
-                db_id,
-            ))
-        }
         REQ_ORAM_LOOKUP_V2 => Some((MeteredOp::OramLookup, cursor.u8()?)),
         REQ_REGISTER_KEYS => {
             skip_u32_items(&mut cursor, 2)?; // galois keys, gsw keys
@@ -254,21 +171,6 @@ pub fn expected_response_bytes(op: MeteredOp) -> u64 {
         MeteredOp::OnionIndexQuery => 4 * MB,
         MeteredOp::OnionChunkQuery => 2 * MB,
         MeteredOp::OnionTreeTops => 2 * MB,
-        MeteredOp::HarmonyPoolEntry => 20 * MB,
-        MeteredOp::HarmonyContinuation => 16 * MB,
-        MeteredOp::HarmonyHintSet { level } | MeteredOp::HarmonyQuery { level, .. } => {
-            match harmony_level(level) {
-                Some((TableKind::Index, None)) => 5 * MB,
-                Some((TableKind::Chunk, None)) => 16 * MB,
-                Some((TableKind::Index, Some(sibling))) => {
-                    [8 * MB, 3 * MB, MB, MB][sibling.min(3) as usize]
-                }
-                Some((TableKind::Chunk, Some(sibling))) => {
-                    [12 * MB, 4 * MB, 2 * MB, 2 * MB][sibling.min(3) as usize]
-                }
-                None => 16 * MB,
-            }
-        }
         MeteredOp::OramLookup => 64 * KB,
     }
 }
@@ -287,10 +189,6 @@ pub(crate) fn op_family(op: MeteredOp) -> u32 {
         MeteredOp::OnionIndexQuery => 0x51,
         MeteredOp::OnionChunkQuery => 0x52,
         MeteredOp::OnionTreeTops => 0x54,
-        MeteredOp::HarmonyPoolEntry => 0x44,
-        MeteredOp::HarmonyContinuation => 0x46,
-        MeteredOp::HarmonyHintSet { level } => 0x4100 + u32::from(level),
-        MeteredOp::HarmonyQuery { level, .. } => 0x4200 + u32::from(level),
         MeteredOp::OramLookup => 0x61,
     }
 }

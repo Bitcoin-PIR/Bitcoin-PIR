@@ -27,7 +27,7 @@ pub struct GasParams {
 impl GasParams {
     /// The parameter set chosen on 2026-09-09 (docs/CREDITS.md "Rate card"):
     /// one credit is 10 sat, a single OnionPIR lookup lands on 10 credits,
-    /// a fresh HarmonyPIR client on 5, a single DPF lookup on 2, an ORAM
+    /// a single DPF lookup on 2, an ORAM
     /// lookup on 1.
     pub const PRODUCTION_2026_09: GasParams = GasParams {
         credit_sat: 10,

@@ -29,23 +29,16 @@ pub fn is_free_lane_busy(message: &str) -> bool {
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
     Dpf,
-    Harmony,
     Onion,
     Oram,
 }
 
 impl Backend {
-    pub const ALL: [Backend; 4] = [
-        Backend::Dpf,
-        Backend::Harmony,
-        Backend::Onion,
-        Backend::Oram,
-    ];
+    pub const ALL: [Backend; 3] = [Backend::Dpf, Backend::Onion, Backend::Oram];
 
     pub const fn name(self) -> &'static str {
         match self {
             Backend::Dpf => "dpf",
-            Backend::Harmony => "harmony",
             Backend::Onion => "onion",
             Backend::Oram => "oram",
         }
@@ -63,9 +56,7 @@ impl fmt::Display for Backend {
 }
 
 impl MeteredOp {
-    /// The backend family this op belongs to. Bucket-Merkle tree tops are
-    /// fetched by both DPF and HarmonyPIR clients and are listed under DPF
-    /// here; [`AccessPolicy::for_op`] prices them by the more open of the two.
+    /// The backend family this op belongs to.
     pub const fn backend(self) -> Backend {
         match self {
             MeteredOp::DpfIndexRound
@@ -76,10 +67,6 @@ impl MeteredOp {
             | MeteredOp::OnionIndexQuery
             | MeteredOp::OnionChunkQuery
             | MeteredOp::OnionTreeTops => Backend::Onion,
-            MeteredOp::HarmonyHintSet { .. }
-            | MeteredOp::HarmonyPoolEntry
-            | MeteredOp::HarmonyContinuation
-            | MeteredOp::HarmonyQuery { .. } => Backend::Harmony,
             MeteredOp::OramLookup => Backend::Oram,
         }
     }
@@ -109,15 +96,6 @@ pub enum Access {
 }
 
 impl Access {
-    /// Openness order: free, then best-effort, then paid.
-    const fn openness(self) -> u8 {
-        match self {
-            Access::Free => 2,
-            Access::BestEffort { .. } => 1,
-            Access::Paid => 0,
-        }
-    }
-
     pub const fn is_free(self) -> bool {
         matches!(self, Access::Free)
     }
@@ -195,7 +173,6 @@ impl fmt::Display for Access {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccessPolicy {
     dpf: Access,
-    harmony: Access,
     onion: Access,
     oram: Access,
 }
@@ -204,7 +181,6 @@ impl AccessPolicy {
     pub const fn uniform(access: Access) -> Self {
         Self {
             dpf: access,
-            harmony: access,
             onion: access,
             oram: access,
         }
@@ -213,7 +189,6 @@ impl AccessPolicy {
     pub const fn get(&self, backend: Backend) -> Access {
         match backend {
             Backend::Dpf => self.dpf,
-            Backend::Harmony => self.harmony,
             Backend::Onion => self.onion,
             Backend::Oram => self.oram,
         }
@@ -222,20 +197,13 @@ impl AccessPolicy {
     pub fn set(&mut self, backend: Backend, access: Access) {
         match backend {
             Backend::Dpf => self.dpf = access,
-            Backend::Harmony => self.harmony = access,
             Backend::Onion => self.onion = access,
             Backend::Oram => self.oram = access,
         }
     }
 
-    /// The backend whose setting prices `op`, and that setting. Bucket-Merkle
-    /// tree tops serve DPF and HarmonyPIR alike, so they follow the more open
-    /// of the two (DPF on a tie): a server that lets either backend run free
-    /// does not charge the verification data it needs.
+    /// The backend whose setting prices `op`, and that setting.
     pub fn for_op(&self, op: MeteredOp) -> (Backend, Access) {
-        if matches!(op, MeteredOp::TreeTops) && self.harmony.openness() > self.dpf.openness() {
-            return (Backend::Harmony, self.harmony);
-        }
         let backend = op.backend();
         (backend, self.get(backend))
     }
@@ -257,7 +225,6 @@ impl AccessPolicy {
     pub fn published(&self) -> PublishedAccess {
         PublishedAccess {
             dpf: Some(self.dpf),
-            harmony: Some(self.harmony),
             onion: Some(self.onion),
             oram: Some(self.oram),
         }
@@ -282,8 +249,6 @@ pub struct PublishedAccess {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dpf: Option<Access>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harmony: Option<Access>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onion: Option<Access>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oram: Option<Access>,
@@ -301,7 +266,6 @@ impl PublishedAccess {
         let published = published.copied().unwrap_or_default();
         AccessPolicy {
             dpf: published.dpf.unwrap_or(fallback),
-            harmony: published.harmony.unwrap_or(fallback),
             onion: published.onion.unwrap_or(fallback),
             oram: published.oram.unwrap_or(fallback),
         }

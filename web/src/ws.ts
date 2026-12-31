@@ -187,10 +187,8 @@ export class ManagedWebSocket {
    * Pong-filter, then resolve the next pending request (FIFO).
    *
    * A single WebSocket message may carry one record (the historical
-   * shape) or several length-prefixed records concatenated back-to-back
-   * — the HarmonyPIR hint coalescing introduced 2026-05-20 (see
-   * `HINT_BATCH_BYTES` in `apps/server/src/bin/unified_server.rs`) flushes
-   * ~750 KB of records per WS message. This method peels each
+   * shape) or several length-prefixed records concatenated back-to-back.
+   * This method peels each
    * `[4B len LE][payload of len bytes]` record off the head of `data`
    * and resolves one pending callback per record. For any non-coalesced
    * message (one record per WS message) the loop runs exactly once,

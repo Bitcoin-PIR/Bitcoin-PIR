@@ -44,14 +44,12 @@ pub struct DirectoryHealthV1 {
 #[repr(u8)]
 pub enum DirectoryBackendV1 {
     Dpf = 1,
-    Harmony = 2,
     Onion = 3,
     Oram = 4,
 }
 
 /// DPF slot of the server (`role` in `GET_INFO_JSON`): the primary serves
-/// DPF server 0 and HarmonyPIR hints, the secondary serves DPF server 1 and
-/// HarmonyPIR queries.
+/// DPF server 0, the secondary serves DPF server 1.
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -595,12 +593,11 @@ fn catalog_hint_key(hint: &DirectoryCatalogHintV1) -> (u8, u8) {
 }
 
 impl DirectoryBackendV1 {
-    pub const ALL: [Self; 4] = [Self::Dpf, Self::Harmony, Self::Onion, Self::Oram];
+    pub const ALL: [Self; 3] = [Self::Dpf, Self::Onion, Self::Oram];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Dpf => "dpf",
-            Self::Harmony => "harmony",
             Self::Onion => "onion",
             Self::Oram => "oram",
         }

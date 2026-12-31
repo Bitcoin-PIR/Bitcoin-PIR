@@ -39,11 +39,7 @@ fn entry_args(assertion: PathBuf, directory_signing_key: PathBuf, out: PathBuf) 
         created_at: NOW,
         role: RoleArg::Primary,
         attestation: AttestationArg::None,
-        backends: vec![
-            "onion=paid".into(),
-            "dpf=best-effort".into(),
-            "harmony=paid".into(),
-        ],
+        backends: vec!["onion=paid".into(), "dpf=best-effort".into()],
         health_class: HealthClassArg::Available,
         health_observed_bucket: NOW,
         now_unix: NOW,
@@ -97,11 +93,10 @@ fn assertion_entry_and_all_sixteen_checkpoints_roundtrip_offline() {
     let verified =
         verify_directory_entry_event_v1(&entry_json, publisher.public_key(), NOW).unwrap();
     let hints = verified.discovery_entry().catalog_hints();
-    assert_eq!(hints.len(), 3);
+    assert_eq!(hints.len(), 2);
     assert_eq!(hints[0].backend, DirectoryBackendV1::Dpf);
     assert_eq!(hints[0].access, DirectoryAccessClassV1::BestEffort);
-    assert_eq!(hints[1].backend, DirectoryBackendV1::Harmony);
-    assert_eq!(hints[2].backend, DirectoryBackendV1::Onion);
+    assert_eq!(hints[1].backend, DirectoryBackendV1::Onion);
     assert!(hints
         .iter()
         .all(|hint| hint.role == DirectoryServerRoleV1::Primary

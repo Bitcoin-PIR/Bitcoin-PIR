@@ -4,8 +4,8 @@ use std::path::PathBuf;
 // ─── CLI ────────────────────────────────────────────────────────────────────
 
 /// Whether to load OnionPIR at startup: `primary` loads each database's
-/// OnionPIR files when they exist, `secondary` never does. Every other request
-/// is gated by `--serve-hints` / `--serve-queries`, not by the role.
+/// OnionPIR files when they exist, `secondary` never does. Query requests
+/// are gated by `--serve-queries`, not by the role.
 #[derive(Clone, Copy, PartialEq)]
 pub enum ServerRole {
     Primary,
@@ -29,10 +29,6 @@ pub struct CliArgs {
     /// If unset (or files missing), the AttestResult ships empty cert
     /// fields. Refresh the files after a TCB change.
     pub vcek_dir: Option<PathBuf>,
-    /// HarmonyPIR V2 hint pool size for database 0 (0 = no pool).
-    pub pool_size: usize,
-    /// Where the hint pool persists its entries (memory only when unset).
-    pub pool_dir: Option<PathBuf>,
     /// Derived OnionPIR tables of the `--data-dir` database
     /// (`--onion-derived-dir DIR`; default `<data-dir>.onion-derived`). With
     /// `--config`, each database sets `onion_derived_dir` instead.
@@ -76,13 +72,8 @@ pub struct CliArgs {
     /// How long a connection may send nothing, and how long it may leave a
     /// response message untaken, before it is closed.
     pub connection_idle_timeout_ms: u64,
-    /// Whether this server answers HarmonyPIR hint requests
-    /// (`--serve-hints`). pir1 serves hints and queries; the HarmonyPIR
-    /// query server serves queries only, so it never sees a client's hints.
-    pub serve_hints: bool,
     /// Whether this server answers PIR query requests (`--serve-queries`):
-    /// DPF batches, OnionPIR queries, the HarmonyPIR query phase, Merkle
-    /// siblings and tree-tops.
+    /// DPF batches, OnionPIR queries, Merkle siblings and tree-tops.
     pub serve_queries: bool,
     /// Path to the server's long-lived Ed25519 identity key (raw 32-byte
     /// seed). Combined with `--identity-cert-path` to build the
@@ -139,9 +130,8 @@ pub fn parse_access_arg(spec: &str) -> Result<(pir_credit::Backend, pir_credit::
     let (backend, mode) = spec
         .split_once('=')
         .ok_or_else(|| format!("--access expects BACKEND=MODE, got `{spec}`"))?;
-    let backend = pir_credit::Backend::parse(backend).ok_or_else(|| {
-        format!("--access: unknown backend `{backend}` (dpf, harmony, onion, oram)")
-    })?;
+    let backend = pir_credit::Backend::parse(backend)
+        .ok_or_else(|| format!("--access: unknown backend `{backend}` (dpf, onion, oram)"))?;
     let access = pir_credit::Access::parse(mode).map_err(|e| format!("--access {spec}: {e}"))?;
     Ok((backend, access))
 }
@@ -232,8 +222,6 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
     let mut role = ServerRole::Primary;
     let mut config_path: Option<PathBuf> = None;
     let mut vcek_dir: Option<PathBuf> = None;
-    let mut pool_size: usize = 0; // 0 = pool disabled
-    let mut pool_dir: Option<PathBuf> = None;
     let mut onion_derived_dir: Option<PathBuf> = None;
     let mut onion_skip_table_hashes = false;
     let mut credit_issuer_pubkeys: Vec<PathBuf> = Vec::new();
@@ -247,7 +235,6 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
     let mut max_connections: usize = 128;
     let mut websocket_handshake_timeout_ms: u64 = 10_000;
     let mut connection_idle_timeout_ms: u64 = 30_000;
-    let mut serve_hints = false;
     let mut serve_queries = false;
     let mut identity_key_path: Option<PathBuf> = None;
     let mut identity_cert_path: Option<PathBuf> = None;
@@ -301,16 +288,6 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
             "--vcek-dir" => {
                 if let Some(dir) = args.get(i + 1) {
                     vcek_dir = Some(PathBuf::from(dir));
-                }
-                i += 1;
-            }
-            "--pool-size" => {
-                pool_size = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(0);
-                i += 1;
-            }
-            "--pool-dir" => {
-                if let Some(dir) = args.get(i + 1) {
-                    pool_dir = Some(PathBuf::from(dir));
                 }
                 i += 1;
             }
@@ -404,9 +381,6 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
                     });
                 i += 1;
             }
-            "--serve-hints" => {
-                serve_hints = true;
-            }
             "--serve-queries" => {
                 serve_queries = true;
             }
@@ -490,8 +464,6 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
         role,
         config_path,
         vcek_dir,
-        pool_size,
-        pool_dir,
         onion_derived_dir,
         onion_skip_table_hashes,
         credit_issuer_pubkeys,
@@ -505,7 +477,6 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
         max_connections,
         websocket_handshake_timeout_ms,
         connection_idle_timeout_ms,
-        serve_hints,
         serve_queries,
         identity_key_path,
         identity_cert_path,

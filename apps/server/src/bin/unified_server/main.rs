@@ -1,17 +1,15 @@
-//! Unified PIR WebSocket server: DPF, OnionPIR and HarmonyPIR from one
-//! process. `--serve-hints` / `--serve-queries` pick the request
-//! set; `--role primary` also loads OnionPIR.
+//! Unified PIR WebSocket server: DPF and OnionPIR from one process.
+//! `--serve-queries` enables query requests; `--role primary` also loads
+//! OnionPIR.
 //!
 //! Usage: `unified_server --help` prints the flag reference (`USAGE_V1`);
 //! `unified_server --version` prints the crate version, git revision, and
 //! binary sha256. Production flags come from the reviewed run scripts.
 
 mod dispatch;
-mod harmony_hints;
 mod onion;
 mod scan_batch;
 mod state;
-mod table_access;
 
 // The connection loop, access policy, credits and shared requests live in
 // pir-server-common; re-exported so `crate::io::…` and friends resolve.
@@ -21,39 +19,34 @@ pub(crate) use pir_server_common::{
 };
 
 pub(crate) use cli::*;
-#[allow(unused_imports)]
-pub(crate) use harmony_hints::*;
 pub(crate) use io::*;
 #[allow(unused_imports)]
 pub(crate) use onion::*;
 pub(crate) use pir_server_common::unsafe_debug_log;
 pub(crate) use state::*;
-#[allow(unused_imports)]
-pub(crate) use table_access::*;
 
 use runtime::config::ServerConfig;
 use runtime::db_proof::load_database_proof_bundle;
-use runtime::hint_pool;
 use runtime::table::{DatabaseDescriptor, DatabaseType, MappedDatabase};
 
 use pir_core::params::{self, CHUNK_PARAMS, INDEX_PARAMS};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Flag reference printed by `--help`. Production values come from the
 /// reviewed run scripts and unit files, never from this text.
 pub(crate) const USAGE_V1: &str = "\
-unified_server - BitcoinPIR unified PIR server (DPF, OnionPIR, HarmonyPIR)
+unified_server - BitcoinPIR unified PIR server (DPF, OnionPIR)
 
 usage: unified_server [FLAGS]           production flags come from the reviewed run
                                         scripts and unit files (docs/PRODUCTION_OPERATIONS.md)
        unified_server --help | -h       print this text and exit
        unified_server --version | -V    print crate version, git revision, binary sha256
 
-listener:      --bind-address ADDR  --port N  --role primary|secondary  --serve-hints
-               --serve-queries  --max-connections N  --connection-idle-timeout-ms MS
+listener:      --bind-address ADDR  --port N  --role primary|secondary  --serve-queries
+               --max-connections N  --connection-idle-timeout-ms MS
                --websocket-handshake-timeout-ms MS
 databases:     --config databases.toml | --data-dir DIR
 onionpir:      --onion-derived-dir DIR  (tables onion_prepare derived from the --data-dir
@@ -63,10 +56,9 @@ attestation:   --vcek-dir DIR  --identity-key-path FILE  --identity-cert-path FI
                --identity-server-id ID
 credits:       --credit-issuer-url URL  --credit-issuer-pubkey FILE  --credit-server-id ID
                --require-credits
-access:        --access BACKEND=free|paid|best-effort[:N[:GAS_PER_HOUR]]  (BACKEND: dpf harmony
-               onion; repeatable)  --free-threads N  --free-queue-wait-ms MS
+access:        --access BACKEND=free|paid|best-effort[:N[:GAS_PER_HOUR]]  (BACKEND: dpf onion;
+               repeatable)  --free-threads N  --free-queue-wait-ms MS
                --api-key-file FILE  (`SHA256HEX LABEL` per line; listed keys are unmetered)
-hint pool:     --pool-size N  --pool-dir DIR
 ";
 
 /// `--help` / `--version` as the only argument: the text to print.
@@ -101,8 +93,7 @@ async fn main() {
     println!("=== Unified PIR Server ({}) ===", role_name);
     println!("  Bind:     {}:{}", args.bind_address, args.port);
     println!(
-        "  Mode:     hints={}, queries={}",
-        if args.serve_hints { "yes" } else { "no" },
+        "  Mode:     queries={}",
         if args.serve_queries { "yes" } else { "no" },
     );
     if let Some(ref config_path) = args.config_path {
@@ -233,40 +224,6 @@ async fn main() {
         false,
     );
 
-    // ── Initialize the HarmonyPIR V2 hint pool for database 0 (if enabled) ──
-    let mut hint_pools = BTreeMap::new();
-    if args.pool_size > 0 {
-        let pool_config = hint_pool::HintPoolConfig {
-            pool_size: args.pool_size,
-            // Advertise exactly the backend compiled into this runtime:
-            // FastPRP with the feature, HMR12 otherwise.
-            prp_backend: hint_pool::default_prp_backend(),
-            pool_dir: args.pool_dir.clone(),
-        };
-        let backend_name = match pool_config.prp_backend {
-            harmonypir::remote::PRP_HMR12 => "HMR12",
-            harmonypir::remote::PRP_FASTPRP => "FastPRP",
-            harmonypir::remote::PRP_HMR12_256 => "HMR12-AES256",
-            harmonypir::remote::PRP_FASTPRP_256 => "FastPRP-AES256",
-            _ => "unknown",
-        };
-        println!(
-            "  HarmonyPIR V2 hint pool: db_id=0, size={}, backend={}, dir={}",
-            pool_config.pool_size,
-            backend_name,
-            pool_config
-                .pool_dir
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "memory-only".into())
-        );
-        let pool = hint_pool::HintPool::new(pool_config, 0, &state.databases[0])
-            .unwrap_or_else(|e| fatal_cli(format!("HarmonyPIR hint pool init failed: {e}")));
-        hint_pools.insert(0u8, pool);
-    } else {
-        println!("  HarmonyPIR V2 hint pool: disabled (use --pool-size to enable)");
-    }
-
     // Credits, access policy, API keys and the gas table.
     let front = {
         let onion: Vec<_> = onionpir_infos
@@ -290,37 +247,8 @@ async fn main() {
         onionpir_txs,
         onionpir_infos,
         onionpir_merkle: onionpir_merkle_per_db,
-        hint_pools,
-        v2_half_pending: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         dpf_scans: Default::default(),
     });
-    // Background task: garbage-collect V2-half pending entries whose
-    // matching second half never arrived. Runs every 10 s; entries
-    // older than `V2_HALF_PENDING_TTL_SECS` are evicted (their pool
-    // entry is dropped — the pool generator will refill).
-    {
-        let pending = Arc::clone(&server.v2_half_pending);
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(10));
-            loop {
-                interval.tick().await;
-                let cutoff =
-                    Instant::now().checked_sub(Duration::from_secs(V2_HALF_PENDING_TTL_SECS));
-                let Some(cutoff) = cutoff else { continue };
-                let mut map = pending.lock().await;
-                let before = map.len();
-                map.retain(|_token, pend| pend.created_at >= cutoff);
-                let evicted = before.saturating_sub(map.len());
-                if evicted > 0 {
-                    unsafe_debug_log!(
-                        "[v2-half-pending] evicted {} stale entr(ies), {} remaining",
-                        evicted,
-                        map.len()
-                    );
-                }
-            }
-        });
-    }
 
     front::spawn_meter_reports(Arc::clone(&server));
 

@@ -187,19 +187,19 @@ async fn an_hourly_budget_stops_the_lane_once_spent() {
 }
 
 #[tokio::test]
-async fn tree_tops_ride_the_more_open_bucket_backend() {
-    let g = gate(
-        policy(&[(Backend::Harmony, Access::Free)], Access::Paid),
-        true,
-    );
+async fn tree_tops_follow_dpf_access() {
+    let g = gate(policy(&[(Backend::Dpf, Access::Free)], Access::Paid), true);
     let mut b = GasBalanceV1::new();
     assert!(matches!(
         g.admit(Some((MeteredOp::TreeTops, 0)), Some(25), &mut b)
             .await,
         Admission::Free
     ));
+    let g_paid = gate(AccessPolicy::uniform(Access::Paid), true);
     assert!(matches!(
-        g.admit(dpf(), Some(1_400), &mut b).await,
+        g_paid
+            .admit(Some((MeteredOp::TreeTops, 0)), Some(25), &mut b)
+            .await,
         Admission::Refused(_)
     ));
 }
@@ -221,7 +221,7 @@ fn paid_access_needs_an_issuer_and_busy_advice_follows_it() {
     assert!(g.busy_message(lane, "x").ends_with("; retry later"));
     assert_eq!(
         g.startup_lines()[0],
-        "Access: dpf=best-effort:1 harmony=best-effort:1 onion=best-effort:1 oram=best-effort:1"
+        "Access: dpf=best-effort:1 onion=best-effort:1 oram=best-effort:1"
     );
 }
 

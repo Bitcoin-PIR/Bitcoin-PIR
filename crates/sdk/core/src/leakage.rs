@@ -65,9 +65,6 @@ pub enum RoundKind {
     /// `items` is per-query (length == batch size). Item count
     /// varies with UTXO count (admitted leak).
     ChunkMerkleSiblings { level: u8 },
-    /// HarmonyPIR hint refresh — sent to the hint server when a
-    /// per-group hint is exhausted. `items` is empty.
-    HarmonyHintRefresh,
     /// OnionPIR FHE-key registration — client uploads Galois + GSW
     /// keys to the server before its first query against a given
     /// `db_id`. Issued at most once per (session × db_id) and the
@@ -91,7 +88,7 @@ pub enum RoundKind {
 ///
 /// One `RoundProfile` is emitted per transport-level roundtrip: a
 /// single-server backend (OnionPIR) emits one per logical round, a
-/// two-server backend (DPF, HarmonyPIR query+hint) emits two.
+/// two-server backend (DPF) emits two.
 ///
 /// Equality is structural — two profiles compare equal iff every
 /// field matches. The simulator-property tests rely on this: two
@@ -115,7 +112,7 @@ pub struct RoundProfile {
     ///
     /// - Single-server backends (Onion): always 0.
     /// - DPF: 0 for server0, 1 for server1.
-    /// - HarmonyPIR: 0 for query server, 1 for hint server.
+    /// - DPF: 0 for server 0, 1 for server 1.
     ///
     /// Each server only sees its own messages, so a per-server
     /// breakdown is what the leakage threat model cares about.
@@ -143,7 +140,7 @@ pub struct RoundProfile {
     ///   fetches query `q` contributes at this level. Per-message
     ///   invariant: for INDEX, every entry equals
     ///   `INDEX_CUCKOO_NUM_HASHES = 2`.
-    /// - [`RoundKind::HarmonyHintRefresh`] / [`RoundKind::Info`] /
+    /// - [`RoundKind::Info`] /
     ///   [`RoundKind::MerkleTreeTops`] / [`RoundKind::OnionKeyRegister`]:
     ///   empty (or one entry per response frame for hint refresh).
     pub items: Vec<u32>,
@@ -153,7 +150,7 @@ impl RoundProfile {
     /// True if [`Self::items`] has exactly `expected_len` entries, each
     /// equal to `expected_value`. The standard per-message invariant
     /// shape: K-padded length plus uniform per-group item count
-    /// (INDEX = 2 for DPF/Onion, T-1 for Harmony, etc.).
+    /// (INDEX = 2 for DPF/Onion).
     pub fn items_uniform(&self, expected_len: usize, expected_value: u32) -> bool {
         self.items.len() == expected_len && self.items.iter().all(|&v| v == expected_value)
     }
@@ -179,7 +176,7 @@ impl RoundProfile {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LeakageProfile {
-    /// Backend tag (`"dpf"`, `"harmony"`, `"onion"`).
+    /// Backend tag (`"dpf"`, `"onion"`).
     pub backend: String,
     /// Rounds in emission order.
     pub rounds: Vec<RoundProfile>,
@@ -226,7 +223,7 @@ pub trait LeakageRecorder: Send + Sync {
     /// shape.
     ///
     /// `backend` is the same `&'static str` tag used by [`PirMetrics`]
-    /// (`"dpf"`, `"harmony"`, `"onion"`) so a single process running
+    /// (`"dpf"`, `"onion"`) so a single process running
     /// multiple backends can demultiplex.
     ///
     /// [`PirMetrics`]: crate::PirMetrics

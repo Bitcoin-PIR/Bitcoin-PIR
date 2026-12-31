@@ -174,7 +174,6 @@ fn catalog_hints_roundtrip_with_live_policy_names_and_fail_closed_when_malformed
     let publisher = DirectoryPublisherKeyV1::from_secret_bytes([21; 32]).unwrap();
     let hints = vec![
         hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
-        hint(DirectoryBackendV1::Harmony, DirectoryAccessClassV1::Paid),
         hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
     ];
     let entry = DirectoryEntryV1::new_active(
@@ -211,7 +210,7 @@ fn catalog_hints_roundtrip_with_live_policy_names_and_fail_closed_when_malformed
     };
     assert_eq!(
         make(vec![
-            hint(DirectoryBackendV1::Harmony, DirectoryAccessClassV1::Paid),
+            hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
             hint(DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
         ]),
         Err(DirectoryErrorV1::InvalidCatalogHints)
@@ -223,7 +222,7 @@ fn catalog_hints_roundtrip_with_live_policy_names_and_fail_closed_when_malformed
         ]),
         Err(DirectoryErrorV1::InvalidCatalogHints)
     );
-    let mut secondary = hint(DirectoryBackendV1::Harmony, DirectoryAccessClassV1::Paid);
+    let mut secondary = hint(DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid);
     secondary.role = DirectoryServerRoleV1::Secondary;
     assert_eq!(
         make(vec![dpf_hint(), secondary]),
@@ -551,7 +550,6 @@ fn discovery_hints_only_survive_exact_live_identity_binding() {
 
     let live_access = [
         (DirectoryBackendV1::Dpf, DirectoryAccessClassV1::BestEffort),
-        (DirectoryBackendV1::Harmony, DirectoryAccessClassV1::Paid),
         (DirectoryBackendV1::Onion, DirectoryAccessClassV1::Paid),
         (DirectoryBackendV1::Oram, DirectoryAccessClassV1::Paid),
     ];
