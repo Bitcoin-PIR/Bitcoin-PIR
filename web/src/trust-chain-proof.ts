@@ -14,17 +14,24 @@ import { verifyDatabaseProofAgainstPin } from './db-proof.js';
 import { bytesToHex, sha256 } from './hash.js';
 import { fetchProofArtifactBytesV1 } from './proof-artifact-fetch.js';
 
-/** The trust-chain manifest of a snapshot database (none pinned yet for DB V4). */
-export const DEFAULT_TRUST_CHAIN_MANIFEST_PATH = '';
+/** The trust-chain manifest of the production database: the DB V4 snapshot
+ * of mainnet 976,083, db 0. */
+export const DEFAULT_TRUST_CHAIN_MANIFEST_PATH = '/proofs/trust-chain/snapshot_976083_v4_db0.json';
 
 /** The published trust-chain manifest for a verified database proof, if
- * there is one. None is published yet for DB V4. */
+ * there is one. */
 export function trustChainManifestPathForDatabase(
-  _proof: Pick<
+  proof: Pick<
     VerifiedDatabaseProof,
     'dbId' | 'buildKind' | 'fromHeight' | 'height' | 'onionEntrySize' | 'proofVersion'
   >,
 ): string | undefined {
+  if (
+    proof.dbId === 0 && proof.buildKind === 'snapshot' && proof.fromHeight === 0 && proof.height === 976083 &&
+    proof.proofVersion === 4
+  ) {
+    return DEFAULT_TRUST_CHAIN_MANIFEST_PATH;
+  }
   return undefined;
 }
 

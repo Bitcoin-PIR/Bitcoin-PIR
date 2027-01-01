@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 2,
+  "proofType": "BitcoinPIR/oram-source-binding/v2",
+  "id": "mainnet-976083-native-full-build-v4",
+  "description": "Native AMD SEV-SNP full-build evidence (DB V4) for the Direct ORAM regenerate-on-boot inputs at height 976083.",
+  "attestedBuilder": {
+    "amdProduct": "Milan",
+    "measurementHex": "dbc99b23226be07ae8a4768e705574730e4ae5f5711302a155f1c04f4399b622b919618df5d1597bf8279535492c1dc3",
+    "artifacts": {
+      "allArtifactsManifest": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v4/all-artifacts.manifest.sha256",
+        "sha256": "326d57d4e45cc38db04f52bf82e650c00358842f47a9cff9d49e3cd2a6371569",
+        "size": 1796
+      },
+      "arkPem": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v4/ark.pem",
+        "sha256": "8c109952166431ffad8cb9a3d54f3d20ffbbb58164f0d54be3457bf0ece9e0d8",
+        "size": 2277
+      },
+      "askPem": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v4/ask.pem",
+        "sha256": "8da3a65af1cb7cb90a21fac78431a2431a9ee7811f48c36569c53fb80ad31fee",
+        "size": 2325
+      },
+      "buildEvidence": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v4/build-evidence.bin",
+        "sha256": "b692054937123ec3288de1fae38b1e30fcdb40ba448c3344cf02a74be6a5fb93",
+        "size": 482
+      },
+      "databaseManifest": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v4/database.manifest.sha256",
+        "sha256": "a2e88786674b6b2fb50ca63141ec07466eac5055f640aa06dd51232455aa37e5",
+        "size": 1706
+      },
+      "rootBundlePayload": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v4/root-bundle-payload.bin",
+        "sha256": "e42e13074d681f326309659e966d03dfa783ea8a99124ae8168a099330ee832f",
+        "size": 1020
+      },
+      "serverDbManifest": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v4/server-db-MANIFEST.toml",
+        "sha256": "ff03044065fe8e3c6932608dc60b8b5a3d90095b465c42d5e8f4beddc0d253eb",
+        "size": 1311
+      },
+      "sevSnpReport": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v4/build-evidence.sev-snp-report.bin",
+        "sha256": "c3c3ac3b58cdbbd87e257fbf91ca9a0dbdb8cdd013880bc241873e096dcd5efe",
+        "size": 1184
+      },
+      "vcekPem": {
+        "path": "/proofs/oram-source/mainnet-976083-7680-v4/vcek.pem",
+        "sha256": "af57ea27873086f8e6e5b4589e6f33f0577b4553ebdd0b1db39f07d3af315ad8",
+        "size": 1911
+      }
+    }
+  }
+}

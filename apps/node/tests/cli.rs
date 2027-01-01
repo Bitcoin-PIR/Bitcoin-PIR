@@ -172,7 +172,7 @@ fn bundles_lists_what_can_be_downloaded_without_asking_the_host() {
     let listed = stdout(&listed);
     assert!(listed.contains("976083  https://data.bitcoinpir.org/976083"));
     assert!(listed.contains("database  main (full @976083)"));
-    assert!(listed.contains("node      28 files\n"));
+    assert!(listed.contains("node      17 files\n"));
     assert!(listed.contains("--part oram-direct-inputs  4 files\n"));
 }
 
@@ -190,7 +190,7 @@ fn verify_fails_and_names_what_a_folder_lacks() {
     assert!(listed.contains("missing   generations/976083/db0/server-db/MANIFEST.toml\n"));
     assert!(listed.contains("missing   SHA256SUMS\n"));
     assert!(!listed.contains("oram-direct-inputs"));
-    assert!(listed.ends_with("30 of 30 files are missing or differ from the published ones.\n"));
+    assert!(listed.ends_with("19 of 19 files are missing or differ from the published ones.\n"));
 
     // The two text files as published, one file with other bytes, and the optional part asked for.
     let published = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/data-bundles/976083");
@@ -218,7 +218,7 @@ fn verify_fails_and_names_what_a_folder_lacks() {
     assert!(listed
         .contains("missing   generations/976083/db0/oram-direct-inputs/direct-inputs.sha256\n"));
     assert!(!listed.contains("SHA256SUMS") && !listed.contains("databases.toml"));
-    assert!(listed.ends_with("32 of 34 files are missing or differ from the published ones.\n"));
+    assert!(listed.ends_with("21 of 23 files are missing or differ from the published ones.\n"));
 
     // Without --dir the folder is the node's own.
     let default = bpir_node(&config, &["verify", "976083"]);

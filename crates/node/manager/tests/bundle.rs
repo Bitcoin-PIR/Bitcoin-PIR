@@ -91,7 +91,7 @@ fn every_generation_under_deploy_data_bundles_is_compiled_in() {
 #[test]
 fn generation_976083_has_the_files_the_node_reads_and_one_optional_part() {
     let bundle = bundle::find("976083").unwrap();
-    assert_eq!(bundle.files.len(), 32);
+    assert_eq!(bundle.files.len(), 21);
     assert_eq!(bundle.databases.len(), 1);
     assert_eq!(bundle.databases[0].height, 976083);
     let optional: Vec<&str> = bundle
@@ -100,10 +100,10 @@ fn generation_976083_has_the_files_the_node_reads_and_one_optional_part() {
         .filter_map(|file| file.part.as_deref())
         .collect();
     assert_eq!(optional, ["oram-direct-inputs"; 4]);
-    assert_eq!(bundle.selected(&[]).len(), 28);
+    assert_eq!(bundle.selected(&[]).len(), 17);
     assert_eq!(
         bundle.selected(&["oram-direct-inputs".to_owned()]).len(),
-        32
+        21
     );
     let manifest = bundle
         .files
@@ -112,7 +112,7 @@ fn generation_976083_has_the_files_the_node_reads_and_one_optional_part() {
         .unwrap();
     assert_eq!(
         manifest.sha256,
-        "2aadf73fe60032881ccd286426638e9caf8ba1061f63401a6b63589326f9f26c"
+        "ff03044065fe8e3c6932608dc60b8b5a3d90095b465c42d5e8f4beddc0d253eb"
     );
     assert_eq!(manifest.part, None);
     assert!(bundle::find("948454").is_err());
