@@ -284,6 +284,9 @@ jobs:
             exit 1
           fi
 
+          find release-assets -mindepth 2 -type f -exec mv -- {} release-assets/ \;
+          find release-assets -mindepth 1 -type d -empty -delete
+
           shopt -s nullglob
           cd release-assets
           for f in *; do
@@ -316,19 +319,21 @@ jobs:
           - **Windows (x64)**: \`${msi[*]}\`
           - **Linux (x64)**: \`${deb[*]}\`, \`${appimage[*]}\`
           - **Checksums**: \`SHA256SUMS.txt\`
+          EOF
+          cat >> notes.md <<'EOF'
 
           Verify downloads:
-          \`\`\`sh
+          ```sh
           sha256sum -c SHA256SUMS.txt --ignore-missing
-          \`\`\`
+          ```
 
           ### First run (unsigned installers)
-          - **macOS**: If Gatekeeper blocks the app, drag it to \`/Applications\` and run:
-            \`\`\`sh
+          - **macOS**: If Gatekeeper blocks the app, drag it to `/Applications` and run:
+            ```sh
             xattr -cr "/Applications/BitcoinPIR Node.app"
-            \`\`\`
+            ```
           - **Windows**: If SmartScreen warns, click **More info** -> **Run anyway**.
-          - **Linux (AppImage)**: Run \`chmod +x *.AppImage\` before launching.
+          - **Linux (AppImage)**: Run `chmod +x *.AppImage` before launching.
           EOF
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
