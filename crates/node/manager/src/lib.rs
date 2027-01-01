@@ -8,4 +8,5 @@ pub mod bundle;
 pub mod config;
 pub mod fetch;
 pub mod health;
+pub mod prepare;
 pub mod process;

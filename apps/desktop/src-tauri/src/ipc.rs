@@ -3,7 +3,8 @@ use pir_node_manager::bundle::{self, Bundle, BundleEvents, FileState, Job, Progr
 use pir_node_manager::config::{local_endpoint, ConfigSnapshot, ConfigStore, DesktopSettings};
 use pir_node_manager::fetch;
 use pir_node_manager::health::{probe, HealthReport};
-use pir_node_manager::process::{ProcessSnapshot, ProcessStatus};
+use pir_node_manager::prepare;
+use pir_node_manager::process::{resolve_server_binary, ProcessSnapshot, ProcessStatus};
 use pir_runtime_core::config::ServerConfig;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -36,6 +37,16 @@ impl DesktopState {
         bundle: &Bundle,
         dir: &Path,
     ) -> Result<Arc<Job>, String> {
+        self.begin_job(app, task, &bundle.generation, dir)
+    }
+
+    fn begin_job(
+        &self,
+        app: &AppHandle,
+        task: Task,
+        generation: &str,
+        dir: &Path,
+    ) -> Result<Arc<Job>, String> {
         if !dir.is_absolute() {
             return Err("Choose a folder: an absolute path".to_owned());
         }
@@ -44,9 +55,14 @@ impl DesktopState {
             .as_ref()
             .is_some_and(|job| !job.progress().finished())
         {
-            return Err("Another download or verification is running".to_owned());
+            return Err("Another download, verification, or preparation is running".to_owned());
         }
-        let job = Job::new(Arc::new(WindowBundleEvents(app.clone())), task, bundle, dir);
+        let job = Job::new_custom(
+            Arc::new(WindowBundleEvents(app.clone())),
+            task,
+            generation,
+            dir,
+        );
         *current = Some(Arc::clone(&job));
         Ok(job)
     }
@@ -372,6 +388,57 @@ pub fn start_bundle_verify(
     tauri::async_runtime::spawn(async move {
         let verified = bundle::verify(&bundle, &dir, &parts, &job).await;
         job.finish(verified);
+    });
+    Ok(progress)
+}
+
+#[tauri::command]
+pub fn is_bundle_prepared(generation: String, dir: PathBuf) -> CommandResult<bool> {
+    let bundle = result(bundle::find(&generation))?;
+    Ok(prepare::bundle_derived_ready(&bundle, &dir))
+}
+
+#[tauri::command]
+pub fn start_bundle_prepare(
+    service: String,
+    generation: String,
+    dir: PathBuf,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> CommandResult<Progress> {
+    let settings = result(state.config.service(&service))?;
+    let bundle = result(bundle::find(&generation))?;
+    let catalog = result(prepare::bundle_catalog(&bundle, &dir))?;
+    let binary = resolve_server_binary(&settings, &crate::process::sidecar_candidates(&app));
+    let job = result(state.begin_bundle_job(&app, Task::Prepare, &bundle, &dir))?;
+    let progress = job.progress();
+    tauri::async_runtime::spawn(async move {
+        let prepared = prepare::prepare_catalog(&catalog, &binary, &job).await;
+        job.finish(prepared);
+    });
+    Ok(progress)
+}
+
+#[tauri::command]
+pub fn start_service_prepare(
+    service: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> CommandResult<Progress> {
+    let settings = result(state.config.service(&service))?;
+    let catalog_path = result(
+        settings
+            .active_catalog
+            .clone()
+            .ok_or_else(|| "Import a database bundle first".to_owned()),
+    )?;
+    let catalog = result(ServerConfig::try_load(&catalog_path))?;
+    let binary = resolve_server_binary(&settings, &crate::process::sidecar_candidates(&app));
+    let job = result(state.begin_job(&app, Task::Prepare, &service, &catalog_path))?;
+    let progress = job.progress();
+    tauri::async_runtime::spawn(async move {
+        let prepared = prepare::prepare_catalog(&catalog, &binary, &job).await;
+        job.finish(prepared);
     });
     Ok(progress)
 }

@@ -32,13 +32,6 @@ impl NodeDirs {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum NodeRole {
-    Primary,
-    Secondary,
-}
-
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Supervisor {
@@ -47,7 +40,7 @@ pub enum Supervisor {
     Launchd,
 }
 
-/// One managed server process: its listener, role, catalog and binary.
+/// One managed server process: its listener, catalog and binary.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ServiceSettings {
     /// Names the service in the UI, in events and in its catalog file.
@@ -56,7 +49,6 @@ pub struct ServiceSettings {
     pub server_binary: Option<PathBuf>,
     pub bind_address: String,
     pub port: u16,
-    pub role: NodeRole,
     pub serve_queries: bool,
     pub extra_args: Vec<String>,
     #[serde(default)]
@@ -79,7 +71,6 @@ impl ServiceSettings {
             server_binary: None,
             bind_address: "127.0.0.1".to_owned(),
             port,
-            role: NodeRole::Primary,
             serve_queries: false,
             extra_args: Vec::new(),
             supervisor: Supervisor::App,
@@ -127,7 +118,6 @@ struct SettingsV1 {
     server_binary: Option<PathBuf>,
     bind_address: String,
     port: u16,
-    role: NodeRole,
     serve_queries: bool,
     extra_args: Vec<String>,
     close_to_tray: bool,
@@ -152,7 +142,6 @@ fn parse_settings(raw: &str) -> Result<DesktopSettings, String> {
                 server_binary: old.server_binary,
                 bind_address: old.bind_address,
                 port: old.port,
-                role: old.role,
                 serve_queries: old.serve_queries,
                 extra_args: old.extra_args,
                 supervisor: Supervisor::App,
@@ -208,6 +197,7 @@ pub struct ConfigSnapshot {
     pub catalog: Option<ServerConfig>,
     pub available_catalog: Option<ServerConfig>,
     pub raw_catalog: String,
+    pub derived_ready: bool,
     pub argv: Vec<String>,
 }
 
@@ -360,6 +350,9 @@ impl ConfigStore {
             .transpose()
             .map_err(|error| format!("read active catalog: {error}"))?
             .unwrap_or_default();
+        let derived_ready = catalog
+            .as_ref()
+            .is_some_and(crate::prepare::catalog_derived_ready);
         let argv = build_argv(&current);
         Ok(ConfigSnapshot {
             settings,
@@ -368,6 +361,7 @@ impl ConfigStore {
             catalog,
             available_catalog,
             raw_catalog,
+            derived_ready,
             argv,
         })
     }
@@ -390,11 +384,7 @@ pub fn build_argv(settings: &ServiceSettings) -> Vec<String> {
         "--port".to_owned(),
         settings.port.to_string(),
         "--role".to_owned(),
-        match settings.role {
-            NodeRole::Primary => "primary",
-            NodeRole::Secondary => "secondary",
-        }
-        .to_owned(),
+        "primary".to_owned(),
     ];
     if let Some(path) = &settings.active_catalog {
         argv.push("--config".to_owned());
@@ -422,7 +412,7 @@ fn read_catalog(path: &Path) -> Result<ServerConfig, String> {
     ServerConfig::from_toml(&raw).map_err(|error| format!("parse {}: {error}", path.display()))
 }
 
-fn make_paths_absolute(catalog: &mut ServerConfig, parent: &Path) {
+pub fn make_paths_absolute(catalog: &mut ServerConfig, parent: &Path) {
     for database in &mut catalog.databases {
         database.path = absolute_string(parent, Path::new(&database.path));
         if let Some(path) = &database.proof_v2_dir {

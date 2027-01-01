@@ -1,6 +1,6 @@
 //! `bpir-node` end to end, against a scratch `--config-dir`.
 
-use pir_node_manager::config::{ConfigStore, NodeRole, Supervisor};
+use pir_node_manager::config::{ConfigStore, Supervisor};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -29,14 +29,12 @@ fn services_are_edited_in_the_node_toml_the_desktop_reads() {
     // The first command creates node.toml with the desktop's default service.
     assert!(stdout(&bpir_node(&config, &["show"])).contains("ws://127.0.0.1:8091"));
 
-    assert!(bpir_node(&config, &["add", "secondary"]).status.success());
+    assert!(bpir_node(&config, &["add", "backup"]).status.success());
     let set = bpir_node(
         &config,
         &[
             "set",
-            "secondary",
-            "--role",
-            "secondary",
+            "backup",
             "--serve-queries",
             "true",
             "--",
@@ -47,21 +45,20 @@ fn services_are_edited_in_the_node_toml_the_desktop_reads() {
     assert!(set.status.success(), "{}", stderr(&set));
 
     let store = ConfigStore::load(config.clone(), config.join("data")).unwrap();
-    let secondary = store.service("secondary").unwrap();
-    assert_eq!(secondary.port, 8092);
-    assert_eq!(secondary.role, NodeRole::Secondary);
-    assert!(secondary.serve_queries);
-    assert_eq!(secondary.extra_args, ["--max-connections", "16"]);
+    let backup = store.service("backup").unwrap();
+    assert_eq!(backup.port, 8092);
+    assert!(backup.serve_queries);
+    assert_eq!(backup.extra_args, ["--max-connections", "16"]);
     assert_eq!(store.settings().data_dir, config.join("data"));
 
     let rejected = bpir_node(&config, &["add", "Not A Name"]);
     assert!(!rejected.status.success());
     assert!(stderr(&rejected).contains("a-z, 0-9"));
-    let twice = bpir_node(&config, &["add", "secondary"]);
+    let twice = bpir_node(&config, &["add", "backup"]);
     assert!(stderr(&twice).contains("used twice"));
 
     assert!(bpir_node(&config, &["remove", "node"]).status.success());
-    let last = bpir_node(&config, &["remove", "secondary"]);
+    let last = bpir_node(&config, &["remove", "backup"]);
     assert!(stderr(&last).contains("at least one"));
     let store = ConfigStore::load(config.clone(), config.join("data")).unwrap();
     assert_eq!(store.settings().services.len(), 1);
@@ -247,4 +244,53 @@ fn download_refuses_what_it_cannot_do_before_asking_the_host() {
         assert!(stderr(&refused).contains(message), "{}", stderr(&refused));
     }
     assert!(!temporary.path().join("data").join("bundles").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_runs_unified_server_prepare_onion_and_reports_progress() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let config = temporary.path().join("conf");
+    let bundle = temporary.path().join("bundle");
+    std::fs::create_dir_all(bundle.join("server-db")).unwrap();
+    std::fs::write(
+        bundle.join("databases.toml"),
+        "[[database]]\nname = \"main\"\ntype = \"full\"\npath = \"server-db\"\nbase_height = 0\nheight = 1\n",
+    )
+    .unwrap();
+    let script = temporary.path().join("fake-prepare.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         if [ \"$2\" = \"--check\" ]; then exit 1; fi\n\
+         mkdir -p \"$3\"\n\
+         echo 'progress shared_ntt 1/1'\n\
+         echo 'progress index_all 1/1'\n\
+         echo 'progress verify 1/1'\n\
+         echo 'progress hash 1/1'\n\
+         touch \"$3/DERIVED.toml\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(
+        bpir_node(&config, &["import", "node", bundle.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert!(bpir_node(
+        &config,
+        &["set", "node", "--server-binary", script.to_str().unwrap()]
+    )
+    .status
+    .success());
+    let out = bpir_node(&config, &["prepare", "node"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("OnionPIR tables ready."));
+    assert!(stderr(&out).contains("onion_shared_ntt.bin (1/1)"));
+    assert!(bundle
+        .join("server-db.onion-derived/DERIVED.toml")
+        .is_file());
 }

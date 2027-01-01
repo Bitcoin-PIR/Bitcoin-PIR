@@ -242,6 +242,7 @@ pub fn inspect(bundle: &Bundle, dir: &Path) -> Vec<FileState> {
 pub enum Task {
     Download,
     Verify,
+    Prepare,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
@@ -328,8 +329,17 @@ impl Job {
         bundle: &Bundle,
         dir: &Path,
     ) -> Arc<Self> {
+        Self::new_custom(events, task, &bundle.generation, dir)
+    }
+
+    pub fn new_custom(
+        events: Arc<dyn BundleEvents>,
+        task: Task,
+        generation: &str,
+        dir: &Path,
+    ) -> Arc<Self> {
         let progress = Progress {
-            generation: bundle.generation.clone(),
+            generation: generation.to_owned(),
             dir: dir.to_path_buf(),
             task,
             phase: Phase::Preparing,

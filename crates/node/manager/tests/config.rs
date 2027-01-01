@@ -195,6 +195,9 @@ close_to_tray = false
     assert_eq!(settings.services.len(), 1);
     assert_eq!(settings.services[0].name, DEFAULT_SERVICE);
     assert_eq!(settings.services[0].port, 9000);
+    assert!(build_argv(&settings.services[0])
+        .windows(2)
+        .any(|pair| pair == ["--role", "primary"]));
 
     settings.services.push(ServiceSettings::new("hints", 9001));
     store.save_settings(settings.clone()).unwrap();
@@ -259,6 +262,7 @@ fn hand_copied_pir2_settings_reuse_the_current_binary_catalog_and_identity() {
     assert_eq!(service.active_catalog, Some(catalog.clone()));
     let argv = build_argv(&service);
     assert!(argv.contains(&catalog.to_string_lossy().into_owned()));
+    assert!(argv.windows(2).any(|pair| pair == ["--role", "primary"]));
     assert!(argv
         .windows(2)
         .any(|pair| pair == ["--identity-server-id", "pir2-macbook-v1"]));

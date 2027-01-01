@@ -68,6 +68,7 @@ path = "src/onion_prepare_main.rs"
 test = false
 
 [dependencies]
+runtime = { path = "../../apps/server" }
 pir-core = { path = "../../crates/protocol/core" }
 pir-runtime-core = { path = "../../crates/protocol/runtime" }
 bitcoin = "0.32.7"

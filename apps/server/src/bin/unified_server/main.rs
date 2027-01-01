@@ -40,6 +40,7 @@ unified_server - BitcoinPIR unified PIR server (OnionPIR)
 
 usage: unified_server [FLAGS]           production flags come from the reviewed run
                                         scripts and unit files (docs/PRODUCTION_OPERATIONS.md)
+       unified_server prepare-onion <db-dir> [<derived-dir>] [--check] [--no-verify] [--threads N]
        unified_server --help | -h       print this text and exit
        unified_server --version | -V    print crate version, git revision, binary sha256
 
@@ -59,6 +60,126 @@ access:        --access BACKEND=free|paid|best-effort[:N[:GAS_PER_HOUR]]  (BACKE
                --api-key-file FILE  (`SHA256HEX LABEL` per line; listed keys are unmetered)
 ";
 
+const PREPARE_ONION_USAGE: &str =
+    "usage: unified_server prepare-onion <db-dir> [<derived-dir>] [--check] [--no-verify] [--threads N]";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PrepareOnionCommand {
+    Help,
+    Run {
+        db_dir: PathBuf,
+        derived_dir: PathBuf,
+        check: bool,
+        verify: bool,
+        threads: Option<usize>,
+    },
+}
+
+pub(crate) fn parse_prepare_onion_args(args: &[String]) -> Result<PrepareOnionCommand, String> {
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        return Ok(PrepareOnionCommand::Help);
+    }
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut check = false;
+    let mut verify = true;
+    let mut threads: Option<usize> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(PrepareOnionCommand::Help),
+            "--check" => check = true,
+            "--no-verify" => verify = false,
+            "--threads" => match iter.next().and_then(|v| v.parse().ok()) {
+                Some(n) if n > 0 => threads = Some(n),
+                _ => return Err(PREPARE_ONION_USAGE.to_owned()),
+            },
+            flag if flag.starts_with('-') => return Err(PREPARE_ONION_USAGE.to_owned()),
+            path => paths.push(PathBuf::from(path)),
+        }
+    }
+    let (db_dir, derived_dir) = match paths.as_slice() {
+        [db] => (
+            db.clone(),
+            pir_runtime_core::onion_derived::default_derived_dir(db),
+        ),
+        [db, derived] => (db.clone(), derived.clone()),
+        _ => return Err(PREPARE_ONION_USAGE.to_owned()),
+    };
+    Ok(PrepareOnionCommand::Run {
+        db_dir,
+        derived_dir,
+        check,
+        verify,
+        threads,
+    })
+}
+
+fn run_prepare_onion(args: &[String]) -> i32 {
+    let command = match parse_prepare_onion_args(args) {
+        Ok(cmd) => cmd,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return 2;
+        }
+    };
+    let (db_dir, derived_dir, check, verify, threads) = match command {
+        PrepareOnionCommand::Help => {
+            println!("{PREPARE_ONION_USAGE}");
+            return 0;
+        }
+        PrepareOnionCommand::Run {
+            db_dir,
+            derived_dir,
+            check,
+            verify,
+            threads,
+        } => (db_dir, derived_dir, check, verify, threads),
+    };
+    if check {
+        return match runtime::onion_prepare::check(&db_dir, &derived_dir) {
+            Ok(()) => {
+                println!("ready");
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        };
+    }
+    if let Some(n) = threads {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build_global()
+            .expect("the global thread pool is configured once");
+    }
+    println!("database:   {}", db_dir.display());
+    println!("derived:    {}", derived_dir.display());
+    println!("parameters: {}", onionpir::params_id());
+    let started = Instant::now();
+    match runtime::onion_prepare::prepare(&db_dir, &derived_dir, verify) {
+        Ok(report) => {
+            println!(
+                "done in {:.1} s: {} packed entries, {} x {} INDEX bins, {} bytes per bin",
+                started.elapsed().as_secs_f64(),
+                report.packed_entries,
+                report.index_groups,
+                report.index_bins_per_group,
+                report.entry_size,
+            );
+            println!(
+                "derived tables: {} bytes",
+                report.shared_ntt_bytes + report.index_all_bytes
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
 /// `--help` / `--version` as the only argument: the text to print.
 pub(crate) fn informational(args: &[String]) -> Option<String> {
     informational_argument_v1(args, "unified_server", USAGE_V1)
@@ -68,7 +189,11 @@ pub(crate) fn informational(args: &[String]) -> Option<String> {
 
 #[tokio::main]
 async fn main() {
-    if let Some(text) = informational(&std::env::args().collect::<Vec<_>>()) {
+    let raw_args = std::env::args().collect::<Vec<_>>();
+    if raw_args.get(1).map(String::as_str) == Some("prepare-onion") {
+        std::process::exit(run_prepare_onion(&raw_args[2..]));
+    }
+    if let Some(text) = informational(&raw_args) {
         print!("{text}");
         return;
     }

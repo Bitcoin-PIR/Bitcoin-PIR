@@ -279,7 +279,7 @@ pub(crate) fn setup_onionpir_workers(
                 .exists()
             {
                 println!(
-                    "[OnionPIR:{}] Not available: no derived tables in {}. Run `onion_prepare {} {}`.",
+                    "[OnionPIR:{}] Not available: no derived tables in {}. Run `unified_server prepare-onion {} {}`.",
                     db_label,
                     derived_dir.display(),
                     db_dir.display(),
@@ -299,7 +299,7 @@ pub(crate) fn setup_onionpir_workers(
                 !args.onion_skip_table_hashes,
             ) {
                 return Err(format!(
-                    "[OnionPIR:{db_label}] {e}. Remove {} and run `onion_prepare {} {}`.",
+                    "[OnionPIR:{db_label}] {e}. Remove {} and run `unified_server prepare-onion {} {}`.",
                     derived_dir.display(),
                     db_dir.display(),
                     derived_dir.display()

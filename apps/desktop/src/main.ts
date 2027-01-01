@@ -8,6 +8,7 @@ import {
   getProcessState,
   importBundle,
   inspectBundle,
+  isBundlePrepared,
   listBundles,
   probeEndpoint,
   readLogs,
@@ -17,8 +18,10 @@ import {
   saveRawSettings,
   saveSettings,
   startBundleDownload,
+  startBundlePrepare,
   startBundleVerify,
   startServer,
+  startServicePrepare,
   stopServer,
   type Bundle,
   type BundleProgress,
@@ -87,6 +90,7 @@ let chosenBundle = "";
 const bundleSizeLists = new Map<string, number[]>();
 const bundleDirs = new Map<string, string>();
 const bundleStates = new Map<string, FileState[]>();
+const bundlePrepared = new Map<string, boolean>();
 const bundleParts = new Map<string, Set<string>>();
 let bundleJob: BundleProgress | null = null;
 let rateSamples: Sample[] = [];
@@ -153,7 +157,6 @@ function renderConfig(): void {
   );
   select.value = current;
   byId<HTMLButtonElement>("remove-service").disabled = config.settings.service.length < 2;
-  byId<HTMLInputElement>("serve-role").value = settings.role;
   byId<HTMLInputElement>("serve-bind").value = settings.bind_address;
   byId<HTMLInputElement>("serve-port").value = String(settings.port);
   byId<HTMLInputElement>("serve-queries").checked = settings.serve_queries;
@@ -168,15 +171,34 @@ function renderConfig(): void {
   byId("overview-generation").textContent = settings.active_catalog ?? "None";
   byId("overview-generation").title = settings.active_catalog ?? "";
   const count = config.catalog?.database.length ?? 0;
+  const prepState = count ? (config.derived_ready ? " · OnionPIR ready" : " · needs preparation") : "";
   byId("overview-databases").textContent = count
-    ? `${count} database${count === 1 ? "" : "s"} configured`
+    ? `${count} database${count === 1 ? "" : "s"} configured${prepState}`
     : "Download or import a database to begin";
+  byId<HTMLButtonElement>("prepare-node").classList.toggle("hidden", !(count > 0 && !config.derived_ready));
   byId("argv-preview").textContent = config.argv.length
     ? config.argv.map((argument) => JSON.stringify(argument)).join(" \\\n  ")
     : "No arguments yet.";
   if (!healthDirty) byId<HTMLInputElement>("health-endpoint").value = localEndpoint(settings);
   renderDatabases();
   renderProcess();
+  renderOverviewPrepare();
+}
+
+function renderOverviewPrepare(): void {
+  const bar = byId<HTMLProgressElement>("overview-prepare-progress");
+  const status = byId("overview-prepare-status");
+  const btn = byId<HTMLButtonElement>("prepare-node");
+  const preparing = bundleJob?.task === "prepare" && isRunning(bundleJob);
+  btn.disabled = isRunning(bundleJob);
+  const show = bundleJob?.task === "prepare" && (preparing || bundleJob.phase === "failed");
+  bar.classList.toggle("hidden", !preparing);
+  status.classList.toggle("hidden", !show);
+  if (bundleJob && show) {
+    bar.value = progressFraction(bundleJob);
+    status.textContent = describeProgress(bundleJob, null);
+    status.classList.toggle("error", bundleJob.phase === "failed");
+  }
 }
 
 function renderProcess(): void {
@@ -318,8 +340,8 @@ function renderBundles(): void {
       const state = document.createElement("span");
       state.className = "bundle-state";
       state.textContent = running && bundleJob?.generation === bundle.generation
-        ? `${bundleJob.task === "verify" ? "Verifying" : bundleJob.phase === "downloading" ? "Downloading" : "Checking"} ${Math.floor(progressFraction(bundleJob) * 100)}%`
-        : folderLabel(bundle, bundleStates.get(bundle.generation) ?? null, parts);
+        ? `${bundleJob.task === "verify" ? "Verifying" : bundleJob.task === "prepare" ? "Preparing" : bundleJob.phase === "downloading" ? "Downloading" : "Checking"} ${Math.floor(progressFraction(bundleJob) * 100)}%`
+        : folderLabel(bundle, bundleStates.get(bundle.generation) ?? null, parts, bundlePrepared.get(bundle.generation));
 
       row.append(radio, generation, databases, size, state);
       return row;
@@ -348,9 +370,17 @@ function renderBundles(): void {
       return label;
     }),
   );
-  const disabled = disabledJobControls(bundleJob, Boolean(bundle && dir.value));
+  const selectedStates = bundle ? bundleStates.get(bundle.generation) ?? null : null;
+  const canPrepare = Boolean(
+    bundle
+      && selectedStates
+      && selectedFiles(bundle, new Set()).every((index) => selectedStates[index] === "present")
+      && !bundlePrepared.get(bundle.generation),
+  );
+  const disabled = disabledJobControls(bundleJob, Boolean(bundle && dir.value), canPrepare);
   byId<HTMLButtonElement>("download-bundle").disabled = disabled.download;
   byId<HTMLButtonElement>("verify-bundle").disabled = disabled.verify;
+  byId<HTMLButtonElement>("prepare-bundle").disabled = disabled.prepare;
   byId<HTMLButtonElement>("cancel-bundle").disabled = disabled.cancel;
 
   const bar = byId<HTMLProgressElement>("bundle-progress");
@@ -369,8 +399,17 @@ function renderBundles(): void {
 async function inspectBundles(): Promise<void> {
   await Promise.all(bundles.map(async (bundle) => {
     const dir = bundleDirs.get(bundle.generation);
-    if (dir) bundleStates.set(bundle.generation, await inspectBundle(bundle.generation, dir));
-    else bundleStates.delete(bundle.generation);
+    if (dir) {
+      const [states, prepared] = await Promise.all([
+        inspectBundle(bundle.generation, dir),
+        isBundlePrepared(bundle.generation, dir),
+      ]);
+      bundleStates.set(bundle.generation, states);
+      bundlePrepared.set(bundle.generation, prepared);
+    } else {
+      bundleStates.delete(bundle.generation);
+      bundlePrepared.delete(bundle.generation);
+    }
   }));
   renderBundles();
 }
@@ -394,11 +433,20 @@ async function showBundleProgress(progress: BundleProgress): Promise<void> {
   bundleJob = progress;
   rateSamples = addSample(rateSamples, progress, Date.now());
   renderBundles();
+  renderOverviewPrepare();
   if (isRunning(progress)) return;
   await inspectBundles();
   if (progress.task === "download" && progress.phase === "done") {
+    const snapshot = await getConfig(current);
+    applyConfig(snapshot);
+    notify(
+      snapshot.derived_ready
+        ? "Database downloaded and ready. Review Serve, then start the node."
+        : "Database downloaded. Click Prepare to derive OnionPIR tables before starting the node.",
+    );
+  } else if (progress.task === "prepare" && progress.phase === "done") {
     applyConfig(await getConfig(current));
-    notify("Database downloaded and set as this service's catalog. Review Serve, then start the node.");
+    notify("OnionPIR tables ready. You can start the node.");
   }
 }
 
@@ -406,7 +454,6 @@ function settingsFromServeForm(): DesktopSettings {
   if (!config) throw new Error("Configuration is not loaded");
   return withService(config.settings, {
     ...currentService(),
-    role: byId<HTMLSelectElement>("serve-role").value as "primary" | "secondary",
     bind_address: byId<HTMLInputElement>("serve-bind").value,
     port: Number(byId<HTMLInputElement>("serve-port").value),
     serve_queries: byId<HTMLInputElement>("serve-queries").checked,
@@ -504,6 +551,14 @@ byId("verify-bundle").addEventListener("click", () => perform(async () => {
   await startBundleVerify(chosenBundle, bundleDirs.get(chosenBundle) ?? "", [...partsOf(chosenBundle)]);
   await showStartedJob();
 }, "Verification started."));
+byId("prepare-bundle").addEventListener("click", () => perform(async () => {
+  await startBundlePrepare(current, chosenBundle, bundleDirs.get(chosenBundle) ?? "");
+  await showStartedJob();
+}, "Preparation started."));
+byId("prepare-node").addEventListener("click", () => perform(async () => {
+  await startServicePrepare(current);
+  await showStartedJob();
+}, "Preparation started."));
 byId("cancel-bundle").addEventListener("click", () => perform(cancelBundleJob, "Cancelling."));
 
 byId("start-node").addEventListener("click", () => perform(async () => {
