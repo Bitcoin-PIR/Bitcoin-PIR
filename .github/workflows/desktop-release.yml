@@ -25,7 +25,7 @@ env:
 jobs:
   macos:
     name: macOS (aarch64 DMG)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 90
     defaults:
       run:
