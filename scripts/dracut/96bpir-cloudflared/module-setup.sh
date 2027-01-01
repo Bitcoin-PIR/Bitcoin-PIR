@@ -32,7 +32,7 @@ check() {
 }
 
 depends() {
-    echo "busybox"
+    echo "base"
     return 0
 }
 
