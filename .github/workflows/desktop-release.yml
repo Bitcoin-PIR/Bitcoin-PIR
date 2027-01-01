@@ -1,0 +1,340 @@
+name: Desktop release
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag name to publish (e.g. desktop-v0.2.0; empty builds installers as artifacts without publishing a Release)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_GHA_RW_MODE: READ_WRITE
+  RUSTC_WRAPPER: sccache
+
+jobs:
+  macos:
+    name: macOS (aarch64 DMG)
+    runs-on: macos-14
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24.18.0'
+          cache: 'npm'
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Frontend tests
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm test
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Install sccache compiler cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Ensure cmake is installed
+        run: command -v cmake >/dev/null 2>&1 || brew install cmake
+      - name: Sync version from tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${INPUT_TAG:-}"
+          fi
+          if [[ -n "$TAG" ]]; then
+            if [[ ! "$TAG" =~ ^desktop-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "Invalid tag format: $TAG (expected desktop-vX.Y.Z)" >&2
+              exit 1
+            fi
+            VERSION="${BASH_REMATCH[1]}"
+          else
+            VERSION="0.1.0"
+          fi
+          VERSION="$VERSION" node -e '
+            const fs = require("node:fs");
+            const path = "apps/desktop/src-tauri/tauri.conf.json";
+            const conf = JSON.parse(fs.readFileSync(path, "utf8"));
+            conf.version = process.env.VERSION;
+            fs.writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
+          '
+          echo "Synced tauri.conf.json version to $VERSION"
+      - name: Sidecar
+        working-directory: apps/desktop
+        run: node scripts/prepare-sidecar.mjs --release
+      - name: Verify sidecar
+        run: |
+          apps/desktop/src-tauri/binaries/unified_server-aarch64-apple-darwin --version
+          apps/desktop/src-tauri/binaries/unified_server-aarch64-apple-darwin prepare-onion --help
+      - name: Build DMG bundle
+        working-directory: apps/desktop
+        run: npx tauri build --config src-tauri/tauri.bundle.json --bundles dmg
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-macos-aarch64
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows (x64 MSI)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24.18.0'
+          cache: 'npm'
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Frontend tests
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm test
+      - name: Install pinned Rust toolchain and the GNU target
+        run: |
+          rustup toolchain install --profile minimal
+          rustup target add x86_64-pc-windows-gnu
+      - name: Install sccache compiler cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Sync version from tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${INPUT_TAG:-}"
+          fi
+          if [[ -n "$TAG" ]]; then
+            if [[ ! "$TAG" =~ ^desktop-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "Invalid tag format: $TAG (expected desktop-vX.Y.Z)" >&2
+              exit 1
+            fi
+            VERSION="${BASH_REMATCH[1]}"
+          else
+            VERSION="0.1.0"
+          fi
+          VERSION="$VERSION" node -e '
+            const fs = require("node:fs");
+            const path = "apps/desktop/src-tauri/tauri.conf.json";
+            const conf = JSON.parse(fs.readFileSync(path, "utf8"));
+            conf.version = process.env.VERSION;
+            fs.writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
+          '
+          echo "Synced tauri.conf.json version to $VERSION"
+      - name: Sidecar (MinGW)
+        working-directory: apps/desktop
+        run: node scripts/prepare-sidecar.mjs --release
+      - name: Verify sidecar
+        run: |
+          apps/desktop/src-tauri/binaries/unified_server-x86_64-pc-windows-msvc.exe --version
+          apps/desktop/src-tauri/binaries/unified_server-x86_64-pc-windows-msvc.exe prepare-onion --help
+      - name: Build MSI bundle
+        working-directory: apps/desktop
+        run: npx tauri build --config src-tauri/tauri.bundle.json --bundles msi
+      - name: Upload Windows MSI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-windows-x64
+          path: target/release/bundle/msi/*.msi
+          if-no-files-found: error
+
+  linux:
+    name: Linux (x64 deb + AppImage)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24.18.0'
+          cache: 'npm'
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install Tauri and OnionPIR build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake pkg-config \
+            libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            patchelf libssl-dev libfuse2
+      - name: Frontend tests
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm test
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Install sccache compiler cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Sync version from tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${INPUT_TAG:-}"
+          fi
+          if [[ -n "$TAG" ]]; then
+            if [[ ! "$TAG" =~ ^desktop-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "Invalid tag format: $TAG (expected desktop-vX.Y.Z)" >&2
+              exit 1
+            fi
+            VERSION="${BASH_REMATCH[1]}"
+          else
+            VERSION="0.1.0"
+          fi
+          VERSION="$VERSION" node -e '
+            const fs = require("node:fs");
+            const path = "apps/desktop/src-tauri/tauri.conf.json";
+            const conf = JSON.parse(fs.readFileSync(path, "utf8"));
+            conf.version = process.env.VERSION;
+            fs.writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
+          '
+          echo "Synced tauri.conf.json version to $VERSION"
+      - name: Sidecar
+        working-directory: apps/desktop
+        run: node scripts/prepare-sidecar.mjs --release
+      - name: Verify sidecar
+        run: |
+          apps/desktop/src-tauri/binaries/unified_server-x86_64-unknown-linux-gnu --version
+          apps/desktop/src-tauri/binaries/unified_server-x86_64-unknown-linux-gnu prepare-onion --help
+      - name: Build deb and AppImage bundles
+        working-directory: apps/desktop
+        env:
+          NO_STRIP: "true"
+        run: npx tauri build --config src-tauri/tauri.bundle.json --bundles deb,appimage
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-linux-x64
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-24.04
+    needs: [macos, windows, linux]
+    if: startsWith(github.ref, 'refs/tags/desktop-v') || inputs.tag != ''
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download installer artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Normalize filenames, verify checksums, and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${INPUT_TAG:-}"
+          fi
+          if [[ ! "$TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid tag format: $TAG (expected desktop-vX.Y.Z)" >&2
+            exit 1
+          fi
+
+          shopt -s nullglob
+          cd release-assets
+          for f in *; do
+            if [[ "$f" == *" "* ]]; then
+              mv -- "$f" "${f// /-}"
+            fi
+          done
+
+          dmg=(*.dmg)
+          msi=(*.msi)
+          deb=(*.deb)
+          appimage=(*.AppImage)
+          if (( ${#dmg[@]} == 0 || ${#msi[@]} == 0 || ${#deb[@]} == 0 || ${#appimage[@]} == 0 )); then
+            echo "Missing expected installer asset(s):" >&2
+            ls -la >&2
+            exit 1
+          fi
+
+          LC_ALL=C sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cd ..
+
+          cat > notes.md <<EOF
+          ## BitcoinPIR Node ${TAG}
+
+          Desktop installers with the embedded \`unified_server\` sidecar (DB V4 \`prepare-onion\`, simplified primary-only serving, and automatic host memory-pressure yielding).
+
+          ### Downloads
+          - **macOS (Apple Silicon)**: \`${dmg[*]}\`
+          - **Windows (x64)**: \`${msi[*]}\`
+          - **Linux (x64)**: \`${deb[*]}\`, \`${appimage[*]}\`
+          - **Checksums**: \`SHA256SUMS.txt\`
+
+          Verify downloads:
+          \`\`\`sh
+          sha256sum -c SHA256SUMS.txt --ignore-missing
+          \`\`\`
+
+          ### First run (unsigned installers)
+          - **macOS**: If Gatekeeper blocks the app, drag it to \`/Applications\` and run:
+            \`\`\`sh
+            xattr -cr "/Applications/BitcoinPIR Node.app"
+            \`\`\`
+          - **Windows**: If SmartScreen warns, click **More info** -> **Run anyway**.
+          - **Linux (AppImage)**: Run \`chmod +x *.AppImage\` before launching.
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber release-assets/*
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "BitcoinPIR Node $TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "BitcoinPIR Node $TAG" --notes-file notes.md --latest=false release-assets/*
+          fi
