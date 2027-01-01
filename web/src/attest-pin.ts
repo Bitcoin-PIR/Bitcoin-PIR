@@ -168,16 +168,17 @@ export function pinAcceptsBinary(
  */
 export const PIR2_TIER3_PIN: ServerAttestPin = {
   // MEASUREMENT is the offline sev-snp-measure prediction for this UKI +
-  // pinned OVMF on 4 Milan vCPUs. The runtime binary is `oram_server` of r20,
-  // built on pir1 from main a015a84e (`--locked --release`, strip
-  // --strip-debug, rustc 1.94.1); re-pin after the DB V4 SEV-SNP rebuild.
-  // UKI tier3-20261213T171708Z-e5b8a7d77f96.efi.
+  // pinned OVMF on 4 Milan vCPUs. The runtime binary is `oram_server` of r21,
+  // built on pir1 from main 502bf949 (`--locked --release`, strip
+  // --strip-debug, rustc 1.94.1); the measured startup reconstructs db0 from
+  // the DB V4 inputs of the native 976083 build (32-byte script keys).
+  // UKI tier3-20270101T003329Z-1bde9ab35868.efi.
   measurementHex:
-    '9911f8fe30c2858e7518c3ade54bc03982ca6018fbc794c5f47bdc42e09ca55bb57b385f7cdfb980221c2d4ad39fba88',
+    '6dee0c558f503f1f59532943871bb6640f3810c2754a148fbf3472b158cd5c8aafeee0b7811e1ba6b102b1e0f5f68ec7',
   binarySha256Hex:
-    '0ff15e442214e6e5a637f3772ab04b3557e62de5d2aa6fb8803ec5115cd01eb7',
+    'fddc6da87e301dd0e35b45541da0138d0ac9771af13f4afba9ce69b14f44c048',
   requireHybridChannel: true,
-  description: 'weikeng2.bitcoinpir.org (VPSBG server 26939, AMD Milan SEV-SNP, base 976083: Direct ORAM only, best-effort free)',
+  description: 'weikeng2.bitcoinpir.org (VPSBG server 26939, AMD Milan SEV-SNP, base 976083 DB V4: Direct ORAM only, best-effort free)',
 };
 
 /**
@@ -190,26 +191,59 @@ export const PIR2_TIER3_PIN: ServerAttestPin = {
  */
 export const PIR1_PIN: ServerAttestPin = {
   // No measurementHex — Hetzner has no SEV.
-  // unified_server of r20 from the pir1 Flow D build of a015a84e (OnionPIR D2
+  // unified_server of r21 from the pir1 build of 7d0099b8 (OnionPIR D2
   // N=4096 7680-byte bins, Intel HEXL 1.2.6 statically linked, host-derived NTT
-  // tables, PIR1_2026_12 gas calibration),
+  // tables, DB V4 only, PIR1_2026_12 gas calibration),
   // `--locked --release` + strip --strip-debug, rustc 1.94.1. Switched on
-  // 2026-12-13; re-pin after the DB V4 rebuild.
+  // 2027-01-01.
   binarySha256Hex:
-    '371f9e1b1bcd94d6544a93ed7a855e8b1238814b82efb7a2ec0a1e7e51679c9c',
+    '305cb0bb5a540434e2b0b2e8e5360b98f775896c81445bbb2c600908459c81d1',
   requireHybridChannel: true,
-  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server a015a84e + Intel HEXL 1.2.6: OnionPIR D2 7680 best-effort free up to 3M gas/hour; operator API keys)',
+  description: 'weikeng1.bitcoinpir.org (Hetzner, no SEV, unified_server 7d0099b8 + Intel HEXL 1.2.6: OnionPIR D2 7680 DB V4 best-effort free up to 3M gas/hour; operator API keys)',
 };
 
 /**
- * Production database proof pins.
- *
- * Populate these after the SEV-SNP DB V4 rebuild and rotation. Empty arrays
- * ensure stale DB V3 proofs are never accepted or matched as DB V4.
+ * Production database proof pins: mainnet 976083 DB V4 snapshot built in
+ * AMD Milan SEV-SNP on VPSBG server 26939 (image 2171, 2026-12-31).
  */
+export const MAINNET_976083_V4_DB_PROOF_PIN: DatabaseProofPin = {
+  dbId: 0,
+  manifestRootHex:
+    'ff03044065fe8e3c6932608dc60b8b5a3d90095b465c42d5e8f4beddc0d253eb',
+  buildKind: 'snapshot',
+  fromHeight: 0,
+  height: 976083,
+  fromBlockHashHex:
+    '0000000000000000000000000000000000000000000000000000000000000000',
+  blockHashHex:
+    '000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161',
+  muhashHex:
+    '0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f',
+  onionSuperRootHex:
+    'd2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102',
+  paramsHashHex:
+    'f6670e9835cb140254e2f69a40118ab40cbedd7a544ce861cb2a8f148ce728a4',
+  networkMagicHex: 'f9beb4d9',
+  builderBinarySha256Hex:
+    '7d78ef00b6bf7004c2c01ecc12b2acaca96faa9ff1723422a53486a7bf610b99',
+  builderGitCommit: '48eedf5352018c8927ebfd1c1220182341b055cb',
+  onionEntrySize: 7680,
+  proofVersion: 4,
+  onionTotalPackedEntries: 421405,
+  onionIndexBinsPerTable: 4676,
+  onionChunkBinsPerTable: 16909,
+  onionIndexSlotsPerBin: 494,
+  onionIndexSlotSize: 15,
+  description:
+    'mainnet 976083 DB V4 snapshot (attested-builder 48eedf53, OnionPIR-only, in-bin Merkle)',
+};
 
 /** The database of pir1 that OnionPIR queries. */
-export const PRODUCTION_ONIONPIR_DB_PROOF_PINS: DatabaseProofPin[] = [];
+export const PRODUCTION_ONIONPIR_DB_PROOF_PINS: DatabaseProofPin[] = [
+  MAINNET_976083_V4_DB_PROOF_PIN,
+];
 
 /** The Direct ORAM host's database, whose inputs its measured startup rebuilds from. */
-export const PRODUCTION_ORAM_DB_PROOF_V2_PINS: DatabaseProofPin[] = [];
+export const PRODUCTION_ORAM_DB_PROOF_V2_PINS: DatabaseProofPin[] = [
+  MAINNET_976083_V4_DB_PROOF_PIN,
+];

@@ -457,7 +457,7 @@
 
                 <section id="runtime-pins" class="tab-panel" role="tabpanel" aria-labelledby="tab-runtime-pins">
                     <section>
-                        <h2>Frontend-expected runtime pins <span class="badge ok">ORAM UKI — 2026-11-16</span></h2>
+                        <h2>Frontend-expected runtime pins <span class="badge ok">ORAM UKI — 2027-01-01</span></h2>
                         <p>
                             These are the values the browser bundle expects for
                             the Direct ORAM host (<code>PIR2_TIER3_PIN</code>). They
@@ -470,19 +470,19 @@
                             <table class="pin-table">
                                 <tr>
                                     <td>MEASUREMENT</td>
-                                    <td>9911f8fe30c2858e7518c3ade54bc03982ca6018fbc794c5f47bdc42e09ca55bb57b385f7cdfb980221c2d4ad39fba88</td>
+                                    <td>6dee0c558f503f1f59532943871bb6640f3810c2754a148fbf3472b158cd5c8aafeee0b7811e1ba6b102b1e0f5f68ec7</td>
                                 </tr>
                                 <tr>
                                     <td>UKI sha256</td>
-                                    <td>e5b8a7d77f96c4a28f430942afc535c3fd2bed810d0a0f4e36d93778aeaae5b9</td>
+                                    <td>1bde9ab35868a40672a83b9444a16c080c5bca80d38d63f95da75ad27b2ded28</td>
                                 </tr>
                                 <tr>
                                     <td>binary sha256</td>
-                                    <td>0ff15e442214e6e5a637f3772ab04b3557e62de5d2aa6fb8803ec5115cd01eb7</td>
+                                    <td>fddc6da87e301dd0e35b45541da0138d0ac9771af13f4afba9ce69b14f44c048</td>
                                 </tr>
                                 <tr>
                                     <td>server git rev</td>
-                                    <td>a015a84e608074379e416f340b3d594cabff7b0e</td>
+                                    <td>502bf94963a5c1c6663f64bf66ff5fdb8b9e83c9</td>
                                 </tr>
                                 <tr>
                                     <td>OVMF sha256</td>
@@ -548,10 +548,10 @@
                                 <h3>Get or rebuild the UKI</h3>
                                 <p>
                                     The current operator-archived artifact is
-                                    <code>tier3-20261213T171708Z-e5b8a7d77f96.efi</code>, the
+                                    <code>tier3-20270101T003329Z-1bde9ab35868.efi</code>, the
                                     ORAM-only Tier 3 UKI for the AMD Milan host
                                     (<code>oram_server</code>, direct ORAM
-                                    lookups for db_id 0 at height 976083).
+                                    lookups for db_id 0 at height 976083, DB V4).
                                     It is a large runtime artifact, so this page pins the
                                     exact bytes by hash and records the rebuild route
                                     rather than inlining the UKI into the static proof
@@ -559,23 +559,23 @@
                                     is not a public download URL.
                                 </p>
                                 <p class="meta" style="margin-top: 6px;">
-                                    Verify: <code>sha256sum tier3-20261213T171708Z-e5b8a7d77f96.efi</code> →
-                                    <code>e5b8a7d77f96c4a28f430942afc535c3fd2bed810d0a0f4e36d93778aeaae5b9</code>
+                                    Verify: <code>sha256sum tier3-20270101T003329Z-1bde9ab35868.efi</code> →
+                                    <code>1bde9ab35868a40672a83b9444a16c080c5bca80d38d63f95da75ad27b2ded28</code>
                                 </p>
 <pre><code># Operator-only shortcut: retrieve the exact deployed bytes.
-scp pir-hetzner:/home/pir/pir2-builds/r20-a015a84e/archive/tier3/tier3-20261213T171708Z-e5b8a7d77f96.efi .</code></pre>
+scp pir-hetzner:/home/pir/pir2-builds/r21-502bf949/archive/tier3/tier3-20270101T003329Z-1bde9ab35868.efi .</code></pre>
                                 <p class="meta" style="margin-top: 6px;">
                                     Or perform a functional source rebuild. This is not
                                     a byte-identical reproduction of the production artifact:
                                     the production binary embeds the paths of its checkout
                                     and of its <code>CARGO_HOME</code>
-                                    (<code>/home/pir/pir2-builds/r20-a015a84e/source</code> and
+                                    (<code>/home/pir/pir2-builds/r21-502bf949/source</code> and
                                     <code>…/cargo-home</code>), and exact output also depends on
                                     Rust 1.94.1, GCC 13.3, GNU ld 2.42, and the host's UKI inputs.
                                 </p>
 <pre><code>git clone https://github.com/Bitcoin-PIR/Bitcoin-PIR.git BitcoinPIR-runtime-repro
 cd BitcoinPIR-runtime-repro
-git checkout a015a84e608074379e416f340b3d594cabff7b0e
+git checkout 502bf94963a5c1c6663f64bf66ff5fdb8b9e83c9
 cargo build --locked --release -p oram-server --bin oram_server
 strip --strip-debug target/release/oram_server
 
@@ -607,7 +607,7 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
 	    --vcpus 4 \
 	    --vcpu-sig 0x00A00F11 \
 	    --ovmf OVMF_SEV_MEASUREDBOOT_4M.fd \
-	    --kernel tier3-20261213T171708Z-e5b8a7d77f96.efi \
+	    --kernel tier3-20270101T003329Z-1bde9ab35868.efi \
 	    --guest-features 0x1</code></pre>
                             </li>
 
@@ -615,8 +615,8 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                                 <h3>Verify the live report and AMD chain</h3>
 	<pre><code>cargo build --locked --release --bin bpir-admin -p bpir-admin
 ./target/release/bpir-admin attest wss://weikeng2.bitcoinpir.org \
-    --expect-measurement 9911f8fe30c2858e7518c3ade54bc03982ca6018fbc794c5f47bdc42e09ca55bb57b385f7cdfb980221c2d4ad39fba88 \
-    --expect-binary      0ff15e442214e6e5a637f3772ab04b3557e62de5d2aa6fb8803ec5115cd01eb7 \
+    --expect-measurement 6dee0c558f503f1f59532943871bb6640f3810c2754a148fbf3472b158cd5c8aafeee0b7811e1ba6b102b1e0f5f68ec7 \
+    --expect-binary      fddc6da87e301dd0e35b45541da0138d0ac9771af13f4afba9ce69b14f44c048 \
     --expect-ark-fingerprint 69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd
 ./target/release/bpir-admin channel-test wss://weikeng2.bitcoinpir.org \
     --expect-ark-fingerprint 69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd</code></pre>
@@ -654,14 +654,42 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
 
                 <section id="db-proof" class="tab-panel" role="tabpanel" aria-labelledby="tab-db-proof">
                     <section>
-                        <h2>Pinned database proof <span class="badge ok">DB V4 — awaiting rebuild</span></h2>
+                        <h2>Pinned database proof <span class="badge ok">DB V4 — mainnet 976083</span></h2>
                         <p>
                             Runtime attestation proves which server binary is running.
                             Database build attestation proves that the served PIR Merkle
                             roots were produced by the SEV-SNP attested builder from the
-                            claimed Bitcoin Core UTXO snapshots. DB V4 proof pins will be
-                            published here after the SEV-SNP DB V4 rebuild and rotation.
+                            claimed Bitcoin Core UTXO snapshot (height <code>976083</code>,
+                            BuildEvidence v4).
                         </p>
+                        <div class="panel accent">
+                            <table class="pin-table">
+                                <tr>
+                                    <td>onion_super_root</td>
+                                    <td>d2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102</td>
+                                </tr>
+                                <tr>
+                                    <td>server_db_manifest</td>
+                                    <td>ff03044065fe8e3c6932608dc60b8b5a3d90095b465c42d5e8f4beddc0d253eb</td>
+                                </tr>
+                                <tr>
+                                    <td>params_hash</td>
+                                    <td>f6670e9835cb140254e2f69a40118ab40cbedd7a544ce861cb2a8f148ce728a4</td>
+                                </tr>
+                                <tr>
+                                    <td>builder commit</td>
+                                    <td>48eedf5352018c8927ebfd1c1220182341b055cb</td>
+                                </tr>
+                                <tr>
+                                    <td>builder binary</td>
+                                    <td>7d78ef00b6bf7004c2c01ecc12b2acaca96faa9ff1723422a53486a7bf610b99</td>
+                                </tr>
+                                <tr>
+                                    <td>builder UKI MEASUREMENT</td>
+                                    <td>dbc99b23226be07ae8a4768e705574730e4ae5f5711302a155f1c04f4399b622b919618df5d1597bf8279535492c1dc3</td>
+                                </tr>
+                            </table>
+                        </div>
                         <p class="meta">
                             Source of truth:
                             <a href="https://github.com/Bitcoin-PIR/Bitcoin-PIR/blob/main/web/src/attest-pin.ts" target="_blank" rel="noopener"><code>web/src/attest-pin.ts::PRODUCTION_ONIONPIR_DB_PROOF_PINS</code></a>
@@ -818,7 +846,7 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                             <table class="pin-table">
                                 <tr>
                                     <td>binary sha256</td>
-                                    <td>371f9e1b1bcd94d6544a93ed7a855e8b1238814b82efb7a2ec0a1e7e51679c9c</td>
+                                    <td>305cb0bb5a540434e2b0b2e8e5360b98f775896c81445bbb2c600908459c81d1</td>
                                 </tr>
                             </table>
                         </div>
@@ -828,7 +856,7 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                         <h2>Verify pir1</h2>
 	<pre><code>cargo build --release --bin bpir-admin -p bpir-admin
 	./target/release/bpir-admin attest wss://weikeng1.bitcoinpir.org \
-	    --expect-binary 371f9e1b1bcd94d6544a93ed7a855e8b1238814b82efb7a2ec0a1e7e51679c9c</code></pre>
+	    --expect-binary 305cb0bb5a540434e2b0b2e8e5360b98f775896c81445bbb2c600908459c81d1</code></pre>
                         <p>
                             You can also check
                             <code>sha256sum /opt/bitcoinpir/unified-server/*/unified_server</code>

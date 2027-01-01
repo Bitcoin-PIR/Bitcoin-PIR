@@ -162,10 +162,18 @@ describe('snapshot Bitcoin anchor (retained real Milan BHTM 976083 proof)', () =
     });
   });
 
-  it('leaves production DB pins empty until DB V4 rotation', async () => {
+  it('pins the DB V4 976083 snapshot until a DB V4 trust-chain manifest is published', async () => {
     const { pin } = await buildFixture();
-    expect(PRODUCTION_ONIONPIR_DB_PROOF_PINS).toEqual([]);
-    expect(PRODUCTION_ORAM_DB_PROOF_V2_PINS).toEqual([]);
+    expect(PRODUCTION_ONIONPIR_DB_PROOF_PINS).toHaveLength(1);
+    expect(PRODUCTION_ORAM_DB_PROOF_V2_PINS).toHaveLength(1);
+    expect(PRODUCTION_ONIONPIR_DB_PROOF_PINS[0]).toMatchObject({
+      dbId: 0,
+      proofVersion: 4,
+      height: 976083,
+      onionSuperRootHex: 'd2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102',
+      manifestRootHex: 'ff03044065fe8e3c6932608dc60b8b5a3d90095b465c42d5e8f4beddc0d253eb',
+    });
+    expect(PRODUCTION_ORAM_DB_PROOF_V2_PINS[0]).toEqual(PRODUCTION_ONIONPIR_DB_PROOF_PINS[0]);
     expect(trustChainManifestPathForDatabase(pin)).toBeUndefined();
   });
 
