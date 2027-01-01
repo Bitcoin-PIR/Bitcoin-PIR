@@ -56,10 +56,7 @@ check() {
 }
 
 depends() {
-    # busybox gives us udhcpc, ip, mount, modprobe, sleep, ln, mkdir,
-    # and the udhcpc default.script that configures the interface
-    # after a DHCP lease. base provides /bin/sh.
-    echo "busybox base"
+    echo "base"
     return 0
 }
 
@@ -83,16 +80,18 @@ install() {
     # fresh ORAM seeds, parse the active catalog, bind its runtime/proof
     # manifests byte-for-byte, and publish boot images. date and du are used by
     # the bounded Direct ORAM supervisor and runit failure guard.
-    inst_multiple ip modprobe mount sleep ln mkdir cat sh nc blkid awk cmp dd od tr tail rm mv date du chmod
+    inst_multiple ip modprobe kmod lsmod mount sleep ln mkdir cat sh nc blkid awk cmp dd od tr tail rm mv date du chmod grep ls
 
     # udhcpc is a busybox applet, NOT a standalone binary on Ubuntu.
     # Bake busybox itself in (statically linked, ~1.5 MB) and create
-    # a /sbin/udhcpc symlink to it. busybox dispatches based on argv[0]. Its
+    # /sbin/{udhcpc,reboot,poweroff} symlinks to it. busybox dispatches based on argv[0]. Its
     # httpd applet also serves the transient loopback-only Direct ORAM status
     # JSON before unified_server takes over port 8091.
     if [ -x /usr/bin/busybox ]; then
         inst_simple /usr/bin/busybox
         ln_r /usr/bin/busybox /sbin/udhcpc
+        ln_r /usr/bin/busybox /sbin/reboot
+        ln_r /usr/bin/busybox /sbin/poweroff
     else
         derror "bpir-tier3-init: /usr/bin/busybox not found"
         derror "  install with: apt install busybox-static"

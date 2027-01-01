@@ -52,7 +52,7 @@ TIER3_INITRD_MAGIC=28b52ffd
 # Omit dracut modules that may be installed globally by maintenance, builder,
 # or retired release work. The generic drm module pulls host GPU firmware into
 # a non-hostonly image even though the serial-console SEV guest does not use it.
-TIER3_OMIT_DRACUT_MODULES="drm bpir-verify bpir-attested-builder bpir-builder-tier3-init bpir-pir2-sealed-provisioner bhtm-proof-init"
+TIER3_OMIT_DRACUT_MODULES="busybox drm bpir-verify bpir-attested-builder bpir-builder-tier3-init bpir-pir2-sealed-provisioner bhtm-proof-init"
 
 # Resolve dracut module dir relative to this script.
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -313,6 +313,18 @@ if [ -n "$MISSING_MODS" ]; then
     exit 1
 fi
 echo "SEV modules confirmed in initramfs: $REQUIRED_SEV_MODS"
+if ! grep -q "usr/bin/kmod" <<< "$INITRD_LISTING"; then
+    echo "ERROR: initramfs missing usr/bin/kmod" >&2
+    exit 1
+fi
+if ! grep -Eq '(^|[[:space:]]|/)s?bin/modprobe' <<< "$INITRD_LISTING"; then
+    echo "ERROR: initramfs missing modprobe" >&2
+    exit 1
+fi
+if grep -Eq '(^|[[:space:]]|/)s?bin/(modprobe|mount)[[:space:]]+->.*busybox' <<< "$INITRD_LISTING"; then
+    echo "ERROR: initramfs symlinks modprobe or mount to busybox (breaks .ko.zst / mount -L)" >&2
+    exit 1
+fi
 
 # The full Direct profile is not eligible for upload unless the measured
 # initramfs contains the exact runit entry points and bounded supervisor that

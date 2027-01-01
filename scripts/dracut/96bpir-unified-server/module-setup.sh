@@ -26,10 +26,7 @@ check() {
 }
 
 depends() {
-    # We only need busybox / base for sh, mount, etc — those come via
-    # the 97bpir-tier3-init module's depends. Kept this list explicit
-    # so the module is self-describing.
-    echo "busybox base"
+    echo "base"
     return 0
 }
 
