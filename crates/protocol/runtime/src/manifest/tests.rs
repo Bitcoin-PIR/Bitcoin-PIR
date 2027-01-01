@@ -172,10 +172,14 @@ fn nested_directories_are_walked() {
 }
 
 #[test]
-fn every_listed_file_including_cuckoo_is_hash_verified() {
-    let dir = tempfile::tempdir().unwrap();
+fn cuckoo_all_zero_sentinel_checks_presence_only_while_other_hashes_verify() {
+    let zeros = "0".repeat(HASH_SIZE * 2);
+    let wrong = "1".repeat(HASH_SIZE * 2);
+
+    // (a) cuckoo with all-zero placeholder passes when present, fails when missing.
+    let present = tempfile::tempdir().unwrap();
     write_files(
-        dir.path(),
+        present.path(),
         &[
             ("onion_chunk_cuckoo.bin", b"actual data"),
             ("index.bin", b"small index"),
@@ -185,16 +189,51 @@ fn every_listed_file_including_cuckoo_is_hash_verified() {
         "\"index.bin\" = \"{}\"",
         hex_encode(&sha256(b"small index"))
     );
-    let lines = [
-        "[manifest]",
-        "version = 1",
-        "",
-        "[files]",
-        "\"onion_chunk_cuckoo.bin\" = \"0000000000000000000000000000000000000000000000000000000000000000\"",
-        &index_line,
-    ];
-    fs::write(dir.path().join(MANIFEST_FILENAME), lines.join("\n")).unwrap();
-    let err = DbManifest::load_and_verify(dir.path()).unwrap_err();
+    let cuckoo_zero = format!("\"onion_chunk_cuckoo.bin\" = \"{zeros}\"");
+    fs::write(
+        present.path().join(MANIFEST_FILENAME),
+        [
+            "[manifest]",
+            "version = 1",
+            "",
+            "[files]",
+            &cuckoo_zero,
+            &index_line,
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    assert!(DbManifest::load_and_verify(present.path())
+        .unwrap()
+        .is_some());
+
+    fs::remove_file(present.path().join("onion_chunk_cuckoo.bin")).unwrap();
+    let err = DbManifest::load_and_verify(present.path()).unwrap_err();
+    assert!(matches!(err, ManifestError::MissingFile { .. }), "{err:?}");
+
+    // (b) cuckoo with a non-zero wrong hash fails HashMismatch.
+    let bad_cuckoo = tempfile::tempdir().unwrap();
+    write_files(
+        bad_cuckoo.path(),
+        &[("onion_chunk_cuckoo.bin", b"actual data")],
+    );
+    fs::write(
+        bad_cuckoo.path().join(MANIFEST_FILENAME),
+        format!("[manifest]\nversion = 1\n\n[files]\n\"onion_chunk_cuckoo.bin\" = \"{wrong}\"\n"),
+    )
+    .unwrap();
+    let err = DbManifest::load_and_verify(bad_cuckoo.path()).unwrap_err();
+    assert!(matches!(err, ManifestError::HashMismatch { .. }), "{err:?}");
+
+    // (c) non-cuckoo file with an all-zero hash fails HashMismatch.
+    let bad_non_cuckoo = tempfile::tempdir().unwrap();
+    write_files(bad_non_cuckoo.path(), &[("index.bin", b"small index")]);
+    fs::write(
+        bad_non_cuckoo.path().join(MANIFEST_FILENAME),
+        format!("[manifest]\nversion = 1\n\n[files]\n\"index.bin\" = \"{zeros}\"\n"),
+    )
+    .unwrap();
+    let err = DbManifest::load_and_verify(bad_non_cuckoo.path()).unwrap_err();
     assert!(matches!(err, ManifestError::HashMismatch { .. }), "{err:?}");
 }
 
