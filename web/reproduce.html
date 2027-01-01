@@ -701,16 +701,16 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                         <h2>Verify a staged database proof</h2>
 	<pre><code>cargo build --release --bin bpir-admin -p bpir-admin
 	./target/release/bpir-admin db-proof verify \
-	    --proof-dir /path/to/db_v4_proof_dir \
+	    --proof-dir /path/to/mainnet_976083_v4_48eedf5_20261231 \
 	    --expect-build-kind snapshot \
-	    --expect-height &lt;HEIGHT&gt; \
-	    --expect-block-hash &lt;BLOCK_HASH&gt; \
-	    --expect-muhash &lt;MUHASH&gt; \
-	    --expect-onion-root &lt;ONION_SUPER_ROOT&gt; \
-	    --expect-builder-binary-sha256 &lt;BUILDER_BINARY_SHA256&gt; \
-	    --expect-builder-git-commit &lt;BUILDER_GIT_COMMIT&gt; \
+	    --expect-height 976083 \
+	    --expect-block-hash 000000000000000000020655834cd975ec2b84b30a0e9c0fc95c93fd189e8161 \
+	    --expect-muhash 0537e033ab26f2b9ad2058fd146d6bc418be890f660ad98f4398b6cbfa2f116f \
+	    --expect-onion-root d2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102 \
+	    --expect-builder-binary-sha256 7d78ef00b6bf7004c2c01ecc12b2acaca96faa9ff1723422a53486a7bf610b99 \
+	    --expect-builder-git-commit 48eedf5352018c8927ebfd1c1220182341b055cb \
 	    --expect-network-magic f9beb4d9 \
-	    --expect-params-hash &lt;PARAMS_HASH_V4&gt;</code></pre>
+	    --expect-params-hash f6670e9835cb140254e2f69a40118ab40cbedd7a544ce861cb2a8f148ce728a4</code></pre>
                     </section>
                 </section>
 
@@ -718,11 +718,42 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                     <section>
                         <h2>ORAM source binding <span class="badge ok">BuildEvidence v4</span></h2>
                         <p>
-                            The verifier binds Direct ORAM startup inputs to predecessor-free,
-                            AMD-attested full-build database evidence (BuildEvidence v4).
-                            Published DB V4 artifacts will be linked here after the SEV-SNP
-                            rebuild and pin rotation.
+                            The published proof binds the production Direct ORAM startup
+                            inputs to predecessor-free, AMD-attested full-build database
+                            evidence (BuildEvidence v4).
                         </p>
+                        <div class="panel accent">
+                            <table class="pin-table">
+                                <tr>
+                                    <td>db0 manifest</td>
+                                    <td><a href="/proofs/oram-source/current.json" target="_blank" rel="noopener">/proofs/oram-source/current.json</a></td>
+                                </tr>
+                                <tr>
+                                    <td>builder MEASUREMENT</td>
+                                    <td>dbc99b23226be07ae8a4768e705574730e4ae5f5711302a155f1c04f4399b622b919618df5d1597bf8279535492c1dc3</td>
+                                </tr>
+                                <tr>
+                                    <td>builder commit</td>
+                                    <td>48eedf5352018c8927ebfd1c1220182341b055cb</td>
+                                </tr>
+                                <tr>
+                                    <td>builder binary</td>
+                                    <td>7d78ef00b6bf7004c2c01ecc12b2acaca96faa9ff1723422a53486a7bf610b99</td>
+                                </tr>
+                                <tr>
+                                    <td>db0 index source</td>
+                                    <td>2d5c1ded9e8c69b614714046fd6faa3105404cb21eeea1599c083b1d4eff6409 · 2,026,565,036 bytes</td>
+                                </tr>
+                                <tr>
+                                    <td>db0 chunk source</td>
+                                    <td>e07e58cb51b94d2a3f271fbc1ebd20255663071507bb8f963cdb81dd2948d80f · 3,295,625,160 bytes</td>
+                                </tr>
+                                <tr>
+                                    <td>db0 server manifest</td>
+                                    <td>ff03044065fe8e3c6932608dc60b8b5a3d90095b465c42d5e8f4beddc0d253eb</td>
+                                </tr>
+                            </table>
+                        </div>
                     </section>
 
                     <section>
@@ -734,6 +765,17 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                             <li>The narrow typed <code>[direct_oram]</code> table supplies the exact input hashes, lengths, record counts and lookup layout.</li>
                             <li>The live db0 proof and the AMD-verified, production-pinned runtime both bind that same server-manifest root.</li>
                         </ul>
+                    </section>
+
+                    <section>
+                        <h2>Published minimum artifacts</h2>
+                        <div class="panel">
+                            <p><strong>db0 full snapshot</strong></p>
+                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v4/build-evidence.bin" download>BuildEvidence V4</a></p>
+                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v4/build-evidence.sev-snp-report.bin" download>builder SEV-SNP report</a></p>
+                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v4/root-bundle-payload.bin" download>root bundle payload</a></p>
+                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v4/server-db-MANIFEST.toml" target="_blank" rel="noopener">typed server manifest</a></p>
+                        </div>
                     </section>
 
                     <section>
@@ -820,13 +862,16 @@ BPIR_ORAM_SERVER_BIN="$PWD/target/release/oram_server" \
                     <section>
                         <h2>Published proof artifacts</h2>
                         <p>
-                            DB V4 proof manifests and artifacts will be linked here after
-                            the SEV-SNP DB V4 rebuild and rotation. The schema-independent
-                            BHTM 976083 proof files remain published below:
+                            The production frontend loads the manifest below, verifies each
+                            artifact's SHA-256 and size, then verifies the DB/BHTM chain.
                         </p>
                         <div class="panel">
+                            <p><a class="download-link" href="/proofs/trust-chain/snapshot_976083_v4_db0.json" target="_blank" rel="noopener">trust-chain manifest</a></p>
                             <p><a class="download-link" href="/proofs/trust-chain/snapshot_976083/bhtm/height-976083.leaf-proof.json" target="_blank" rel="noopener">BHTM 976083 leaf proof JSON</a></p>
                             <p><a class="download-link" href="/proofs/trust-chain/snapshot_976083/bhtm/sev-snp-report.bin" download>BHTM SEV-SNP report</a></p>
+                            <p><a class="download-link" href="/proofs/oram-source/mainnet-976083-7680-v4/build-evidence.bin" download>DB build evidence</a></p>
+                            <p><a class="download-link" href="/proofs/oram-source/current.json" target="_blank" rel="noopener">Direct ORAM db0 source-input manifest</a></p>
+                            <p>The ORAM verifier selects the manifest by exact db ID and runs only after receiving that matching live database proof and strict runtime attestation. Every referenced artifact is individually pinned by SHA-256 and size.</p>
                         </div>
                     </section>
                 </section>

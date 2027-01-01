@@ -1,8 +1,13 @@
 use pir_runtime_core::config::ServerConfig;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -152,5 +157,87 @@ fn data_bundle_976083_catalog_and_sums_match_attested_proofs() {
         assert_eq!(hash.len(), 64);
         assert!(bundle_map.insert(path, hash).is_none(), "dup {path}");
     }
-    assert_eq!(bundle_map.len(), 32);
+    assert_eq!(bundle_map.len(), 21);
+
+    let proof_dir = root.join("web/public/proofs/oram-source/mainnet-976083-7680-v4");
+    for (disk_name, rel_dest) in [
+        (
+            "all-artifacts.manifest.sha256",
+            "generations/976083/db0/all-artifacts.manifest.sha256",
+        ),
+        ("ark.pem", "generations/976083/db0/ark.pem"),
+        ("ask.pem", "generations/976083/db0/ask.pem"),
+        (
+            "build-evidence.bin",
+            "generations/976083/db0/build-evidence.bin",
+        ),
+        (
+            "build-evidence.sev-snp-report.bin",
+            "generations/976083/db0/build-evidence.sev-snp-report.bin",
+        ),
+        (
+            "database.manifest.sha256",
+            "generations/976083/db0/database.manifest.sha256",
+        ),
+        (
+            "root-bundle-payload.bin",
+            "generations/976083/db0/root-bundle-payload.bin",
+        ),
+        (
+            "server-db-MANIFEST.toml",
+            "generations/976083/db0/server-db/MANIFEST.toml",
+        ),
+        ("vcek.pem", "generations/976083/db0/vcek.pem"),
+    ] {
+        let actual = sha256_hex(&fs::read(proof_dir.join(disk_name)).unwrap());
+        assert_eq!(
+            bundle_map.get(rel_dest),
+            Some(&actual.as_str()),
+            "{rel_dest}"
+        );
+    }
+
+    let all_arts = fs::read_to_string(proof_dir.join("all-artifacts.manifest.sha256")).unwrap();
+    let mut direct_input_count = 0;
+    for line in all_arts.lines() {
+        let (h, name) = line.split_once("  ").unwrap();
+        if name.starts_with("oram-direct-inputs/") {
+            direct_input_count += 1;
+            let key = format!("generations/976083/db0/{name}");
+            assert_eq!(bundle_map.get(key.as_str()), Some(&h), "{key}");
+        }
+    }
+    assert_eq!(direct_input_count, 4);
+
+    let db_manifest = fs::read_to_string(proof_dir.join("database.manifest.sha256")).unwrap();
+    let db_manifest_map: BTreeMap<&str, &str> = db_manifest
+        .lines()
+        .map(|line| {
+            let (h, name) = line.split_once("  ").unwrap();
+            (name, h)
+        })
+        .collect();
+    let manifest: toml::Value =
+        toml::from_str(&fs::read_to_string(proof_dir.join("server-db-MANIFEST.toml")).unwrap())
+            .unwrap();
+    let files = manifest["files"].as_table().unwrap();
+    assert_eq!(files.len(), 8);
+    let zero_hash = "0".repeat(64);
+    for (fname, expected) in files {
+        let expected_hex = expected.as_str().unwrap();
+        let key = format!("generations/976083/db0/server-db/{fname}");
+        let bundle_hash = bundle_map
+            .get(key.as_str())
+            .copied()
+            .unwrap_or_else(|| panic!("missing {key}"));
+        if expected_hex == zero_hash {
+            assert_eq!(
+                Some(&bundle_hash),
+                db_manifest_map.get(fname.as_str()),
+                "{fname} real hash must match database.manifest.sha256"
+            );
+        } else {
+            assert_eq!(bundle_hash, expected_hex, "{key}");
+        }
+    }
 }

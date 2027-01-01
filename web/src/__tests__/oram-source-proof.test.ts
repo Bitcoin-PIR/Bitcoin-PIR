@@ -6,6 +6,7 @@ const { requireSdkWasm } = vi.hoisted(() => ({
 }));
 
 vi.mock('../sdk-bridge.js', () => ({ requireSdkWasm }));
+import { MAINNET_976083_V4_DB_PROOF_PIN } from '../attest-pin.js';
 import { SEV_SNP_MEASUREMENT_OFFSET, SEV_SNP_REPORT_DATA_OFFSET } from '../bhtm-proof.js';
 import type { DatabaseProofPin, VerifiedDatabaseProof } from '../db-proof.js';
 import { bytesToHex, hexToBytes, sha256 } from '../hash.js';
@@ -579,5 +580,39 @@ index_seed = 9223372036854775807
         ),
       ),
     ).toThrow('exceeds its integer range');
+  });
+
+  it('verifies the published DB V4 ORAM source-proof bundle with real AMD VCEK checks', async () => {
+    const loadPublic = async (path: string) =>
+      new Uint8Array(
+        await readFile(new URL(`../../public/${path.replace(/^\//, '')}`, import.meta.url)),
+      );
+    const liveDatabaseProof: VerifiedDatabaseProof = { ...MAINNET_976083_V4_DB_PROOF_PIN };
+    const manifestRoot = MAINNET_976083_V4_DB_PROOF_PIN.manifestRootHex!;
+    for (const liveManifestRoot of [manifestRoot, oramOnlyManifestRootHex(manifestRoot)]) {
+      const status = await verifyOramSourceProof({
+        manifestPath: DEFAULT_ORAM_SOURCE_PROOF_MANIFEST_PATH,
+        artifactLoader: loadPublic,
+        expectedDbPin: MAINNET_976083_V4_DB_PROOF_PIN,
+        liveDatabaseProof,
+        liveRuntime: {
+          state: 'verified-vcek',
+          sevStatus: 'reportDataMatch',
+          vcekChain: 'pass',
+          pinStatus: 'match',
+          manifestRootHex: liveManifestRoot,
+        },
+      });
+      expect(status.error).toBeUndefined();
+      expect(status.mismatches).toEqual([]);
+      expect(status.state).toBe('verified');
+      expect(status.verified?.directInputs.index_sha256).toBe(
+        '2d5c1ded9e8c69b614714046fd6faa3105404cb21eeea1599c083b1d4eff6409',
+      );
+      expect(status.checks).toContainEqual({
+        name: 'attested-builder SNP signature and certificate chain',
+        state: 'verified',
+      });
+    }
   });
 });

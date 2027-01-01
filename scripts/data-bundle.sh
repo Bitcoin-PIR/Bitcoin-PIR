@@ -52,7 +52,7 @@ catalog_dirs() {
 # so it is refused.
 require_no_proof_dir() {
   if grep -qE '^[[:space:]]*proof_dir[[:space:]]*=' "$1"; then
-    echo "error: $1 sets proof_dir, which is not a catalog key: a bundle holds DB V3 databases, whose proof is proof_v2_dir. Remove proof_dir." >&2
+    echo "error: $1 sets proof_dir, which is not a catalog key: a bundle holds DB V4 databases, whose proof is proof_v2_dir. Remove proof_dir." >&2
     exit 1
   fi
 }

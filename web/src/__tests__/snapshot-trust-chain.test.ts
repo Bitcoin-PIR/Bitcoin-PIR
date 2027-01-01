@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 const { requireSdkWasm } = vi.hoisted(() => ({ requireSdkWasm: vi.fn() }));
 vi.mock('../sdk-bridge.js', () => ({ requireSdkWasm }));
 import {
+  MAINNET_976083_V4_DB_PROOF_PIN,
   PRODUCTION_ONIONPIR_DB_PROOF_PINS,
   PRODUCTION_ORAM_DB_PROOF_V2_PINS,
 } from '../attest-pin.js';
@@ -11,6 +12,7 @@ import { extractSnpMeasurement } from '../bhtm-proof.js';
 import type { DatabaseProofPin } from '../db-proof.js';
 import { bytesToHex, sha256 } from '../hash.js';
 import {
+  DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
   trustChainManifestPathForDatabase,
   verifyProductionTrustChain,
   type TrustChainManifest,
@@ -162,19 +164,51 @@ describe('snapshot Bitcoin anchor (retained real Milan BHTM 976083 proof)', () =
     });
   });
 
-  it('pins the DB V4 976083 snapshot until a DB V4 trust-chain manifest is published', async () => {
-    const { pin } = await buildFixture();
+  it('verifies the published DB V4 976083 trust-chain manifest end to end with real AMD VCEK checks', async () => {
+    const status = await verifyProductionTrustChain({
+      manifestPath: DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
+      artifactLoader: loadPublic,
+      expectedDbPin: MAINNET_976083_V4_DB_PROOF_PIN,
+    });
+    expect(status.error).toBeUndefined();
+    expect(status.mismatches).toEqual([]);
+    expect(status.state).toBe('verified');
+    expect(status.manifestPath).toBe(DEFAULT_TRUST_CHAIN_MANIFEST_PATH);
+    expect(status.verified?.leaf.height).toBe(976083);
+    expect(status.verified?.leaf.coreMuhashDisplayHex).toBe(MAINNET_976083_V4_DB_PROOF_PIN.muhashHex);
+    expect(status.checks).toContainEqual({
+      name: 'BHTM AMD VCEK/report signature verified',
+      state: 'verified',
+    });
     expect(PRODUCTION_ONIONPIR_DB_PROOF_PINS).toHaveLength(1);
     expect(PRODUCTION_ORAM_DB_PROOF_V2_PINS).toHaveLength(1);
-    expect(PRODUCTION_ONIONPIR_DB_PROOF_PINS[0]).toMatchObject({
-      dbId: 0,
-      proofVersion: 4,
-      height: 976083,
-      onionSuperRootHex: 'd2bf6b275c969a3e4ee39704f507e1a37088ee8076e4366ad8918bad19cb8102',
-      manifestRootHex: 'ff03044065fe8e3c6932608dc60b8b5a3d90095b465c42d5e8f4beddc0d253eb',
+    expect(PRODUCTION_ONIONPIR_DB_PROOF_PINS[0]).toEqual(MAINNET_976083_V4_DB_PROOF_PIN);
+    expect(PRODUCTION_ORAM_DB_PROOF_V2_PINS[0]).toEqual(MAINNET_976083_V4_DB_PROOF_PIN);
+    expect(trustChainManifestPathForDatabase(MAINNET_976083_V4_DB_PROOF_PIN)).toBe(
+      DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
+    );
+    expect(trustChainManifestPathForDatabase({ ...MAINNET_976083_V4_DB_PROOF_PIN, proofVersion: 3 })).toBeUndefined();
+    expect(trustChainManifestPathForDatabase({ ...MAINNET_976083_V4_DB_PROOF_PIN, dbId: 1 })).toBeUndefined();
+    expect(trustChainManifestPathForDatabase({ ...MAINNET_976083_V4_DB_PROOF_PIN, buildKind: 'delta' })).toBeUndefined();
+    expect(trustChainManifestPathForDatabase({ ...MAINNET_976083_V4_DB_PROOF_PIN, height: 976084 })).toBeUndefined();
+  });
+
+  it('rejects the published Milan proof when its manifest selects the historical Turin default', async () => {
+    const raw = await loadPublic(DEFAULT_TRUST_CHAIN_MANIFEST_PATH);
+    const manifest = JSON.parse(new TextDecoder().decode(raw)) as TrustChainManifest;
+    delete manifest.bhtmProof.amdProduct;
+    const altered = new TextEncoder().encode(JSON.stringify(manifest));
+    const status = await verifyProductionTrustChain({
+      manifestPath: DEFAULT_TRUST_CHAIN_MANIFEST_PATH,
+      expectedDbPin: MAINNET_976083_V4_DB_PROOF_PIN,
+      artifactLoader: (path) =>
+        path === DEFAULT_TRUST_CHAIN_MANIFEST_PATH ? Promise.resolve(altered) : loadPublic(path),
     });
-    expect(PRODUCTION_ORAM_DB_PROOF_V2_PINS[0]).toEqual(PRODUCTION_ONIONPIR_DB_PROOF_PINS[0]);
-    expect(trustChainManifestPathForDatabase(pin)).toBeUndefined();
+    expect(status.state).toBe('unverified');
+    expect(status.checks).not.toContainEqual({
+      name: 'BHTM AMD VCEK/report signature verified',
+      state: 'verified',
+    });
   });
 
   it('applies a pin to the DB V4 database of its db id only', async () => {
