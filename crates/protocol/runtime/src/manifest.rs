@@ -357,6 +357,10 @@ impl DbManifest {
     }
 
     /// Verify every listed file exists and matches its expected SHA-256.
+    ///
+    /// `*_cuckoo.bin` entries with an all-zero placeholder hash (as emitted by
+    /// `attested-builder`) are presence-checked only; non-zero hashes and all
+    /// non-cuckoo files are verified against file bytes.
     pub fn verify_dir_contents(&self, base_dir: &Path) -> Result<(), ManifestError> {
         for (rel, expected_hex) in &self.files {
             let full = base_dir.join(rel);
@@ -370,6 +374,9 @@ impl DbManifest {
                     path: rel.clone(),
                     value: expected_hex.clone(),
                 });
+            }
+            if rel.ends_with("_cuckoo.bin") && expected_hex.bytes().all(|b| b == b'0') {
+                continue;
             }
             let digest = sha256_file(&full).map_err(|err| ManifestError::Io {
                 path: full.display().to_string(),
