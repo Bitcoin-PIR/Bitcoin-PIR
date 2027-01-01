@@ -115,6 +115,19 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                 }
             };
             unsafe_debug_log!("[{}] Connected (id={})", peer, client_id);
+            struct DisconnectGuard<E: Engines> {
+                server: Arc<E>,
+                client_id: u64,
+            }
+            impl<E: Engines> Drop for DisconnectGuard<E> {
+                fn drop(&mut self) {
+                    self.server.on_client_disconnect(self.client_id);
+                }
+            }
+            let _disconnect_guard = DisconnectGuard {
+                server: Arc::clone(&server),
+                client_id,
+            };
             let (sink, mut ws_stream) = ws.split();
             // Response bytes are counted per request for the gas meter.
             let sink = crate::credit_meter::CountingSink::new(sink);
@@ -360,6 +373,14 @@ pub async fn serve_connections<E: Engines>(args: &CliArgs, role_name: String, se
                     && variant != REQ_ORAM_LOOKUP_V2
                 {
                     let resp = Response::Error("this server serves Direct ORAM only".into());
+                    let _ = send_resp(&mut sink, channel_session.as_mut(), resp.encode()).await;
+                    continue;
+                }
+                // Refuse query-bearing frames while yielding under host memory
+                // pressure — before admission so nothing is charged and credits
+                // cannot bypass it.
+                if front.memory_pressure.is_yielding() && is_query_bearing_variant(variant) {
+                    let resp = Response::Error(crate::memory_pressure::OVERLOADED_MESSAGE.into());
                     let _ = send_resp(&mut sink, channel_session.as_mut(), resp.encode()).await;
                     continue;
                 }

@@ -40,6 +40,10 @@ pub enum Supervisor {
     Launchd,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// One managed server process: its listener, catalog and binary.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ServiceSettings {
@@ -50,6 +54,8 @@ pub struct ServiceSettings {
     pub bind_address: String,
     pub port: u16,
     pub serve_queries: bool,
+    #[serde(default = "default_true")]
+    pub yield_on_memory_pressure: bool,
     pub extra_args: Vec<String>,
     #[serde(default)]
     pub supervisor: Supervisor,
@@ -72,6 +78,7 @@ impl ServiceSettings {
             bind_address: "127.0.0.1".to_owned(),
             port,
             serve_queries: false,
+            yield_on_memory_pressure: true,
             extra_args: Vec::new(),
             supervisor: Supervisor::App,
             launchd_label: None,
@@ -143,6 +150,7 @@ fn parse_settings(raw: &str) -> Result<DesktopSettings, String> {
                 bind_address: old.bind_address,
                 port: old.port,
                 serve_queries: old.serve_queries,
+                yield_on_memory_pressure: true,
                 extra_args: old.extra_args,
                 supervisor: Supervisor::App,
                 launchd_label: None,
@@ -392,6 +400,9 @@ pub fn build_argv(settings: &ServiceSettings) -> Vec<String> {
     }
     if settings.serve_queries {
         argv.push("--serve-queries".to_owned());
+    }
+    if settings.yield_on_memory_pressure {
+        argv.push("--yield-on-memory-pressure".to_owned());
     }
     argv.extend(settings.extra_args.iter().cloned());
     argv

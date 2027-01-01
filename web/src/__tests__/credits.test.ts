@@ -27,7 +27,11 @@ import {
   expectedResponseBytes,
   CreditedChannel,
   FREE_LANE_BUSY_PREFIX,
+  SERVER_OVERLOADED_PREFIX,
+  formatOverloadedNotice,
   isFreeLaneBusy,
+  isServerOverloaded,
+  isServerOverloadedError,
   resolveAccess,
 } from '../credits.js';
 
@@ -381,6 +385,14 @@ describe('access policy', () => {
     expect(isFreeLaneBusy(`${FREE_LANE_BUSY_PREFIX}: onion serves 2 free frame(s) at a time`)).toBe(true);
     expect(isFreeLaneBusy('insufficient gas: this frame needs 25')).toBe(false);
   });
+
+  it('recognises overloaded refusals without confusing them with busy', () => {
+    const msg = `${SERVER_OVERLOADED_PREFIX}: host memory pressure; retry later`;
+    expect(isServerOverloaded(msg)).toBe(true);
+    expect(isServerOverloadedError(new Error(`Server error: ${msg}`))).toBe(true);
+    expect(isServerOverloadedError(new Error(`Server error: ${FREE_LANE_BUSY_PREFIX}: onion`))).toBe(false);
+    expect(formatOverloadedNotice()).toContain('memory pressure');
+  });
 });
 
 describe('credited channel with a best-effort server', () => {
@@ -470,5 +482,37 @@ describe('credited channel with a best-effort server', () => {
     const channel = new CreditedChannel(card, w.provider, server.exchange, { mode: 'free' }, true);
     expect((await channel.roundtrip(keys))[4]).toBe(0x50);
     expect(w.calls).toEqual([]);
+  });
+
+  it('returns overloaded refusals without charging or retrying in best-effort and paid modes', async () => {
+    const card = serverGasCardFromInfo(info)!;
+    const message = new TextEncoder().encode('server overloaded: host memory pressure; retry later');
+    const error = new Uint8Array(5 + message.length);
+    error[0] = 0xff;
+    new DataView(error.buffer).setUint32(1, message.length, true);
+    error.set(message, 5);
+    const framed = new Uint8Array(4 + error.length);
+    new DataView(framed.buffer).setUint32(0, error.length, true);
+    framed.set(error, 4);
+    const sent: number[] = [];
+    const exchange = async (frame: Uint8Array) => {
+      sent.push(frame[4]);
+      return framed;
+    };
+
+    const wBe = wallet(10);
+    const be = new CreditedChannel(card, wBe.provider, exchange, bestEffort, true);
+    expect((await be.roundtrip(keys))[4]).toBe(0xff);
+    expect(wBe.calls).toEqual([]);
+    expect(be.meter.balance).toBe(0);
+    expect(sent).toEqual([0x50]);
+
+    const wPaid = wallet(10);
+    const paid = new CreditedChannel(card, wPaid.provider, exchange, { mode: 'paid' }, true);
+    paid.meter.recordReceipt({ gasAdded: 72_000, gasBalance: 72_000 });
+    expect((await paid.roundtrip(keys))[4]).toBe(0xff);
+    expect(wPaid.calls).toEqual([]);
+    expect(paid.meter.balance).toBe(72_000);
+    expect(sent).toEqual([0x50, 0x50]);
   });
 });

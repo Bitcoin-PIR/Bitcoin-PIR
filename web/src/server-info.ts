@@ -55,6 +55,8 @@ export interface ServerInfoJson {
     access?: unknown;
     free_queue_wait_ms?: number;
   };
+  accepting_queries?: boolean;
+  busy_reason?: string;
 }
 
 export interface PerDatabaseInfoJson {
@@ -134,6 +136,8 @@ export function parseServerInfoJson(jsonStr: string): ServerInfoJson {
     role: raw.role,
   };
   if (raw.gas !== undefined) info.gas = raw.gas;
+  if (typeof raw.accepting_queries === 'boolean') info.accepting_queries = raw.accepting_queries;
+  if (typeof raw.busy_reason === 'string') info.busy_reason = raw.busy_reason;
   if (raw.credits && typeof raw.credits === 'object') {
     info.credits = { enabled: raw.credits.enabled === true, required: raw.credits.required === true };
     if (raw.credits.access !== undefined) info.credits.access = raw.credits.access;

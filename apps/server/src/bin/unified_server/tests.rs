@@ -424,6 +424,7 @@ mod db_v4_info_json_pin {
         UnifiedServerData {
             front,
             onionpir_txs: vec![None],
+            onionpir_release_flags: vec![None],
             onionpir_infos: vec![Some(info)],
             onionpir_merkle: vec![Some(merkle)],
         }
@@ -516,6 +517,7 @@ mod removed_request_tests {
         Arc::new(UnifiedServerData {
             front,
             onionpir_txs: vec![Some(Arc::new(onion_tx))],
+            onionpir_release_flags: vec![None],
             onionpir_infos: vec![None],
             onionpir_merkle: vec![None],
         })
@@ -611,5 +613,10 @@ mod removed_request_tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn usage_lists_yield_on_memory_pressure() {
+        assert!(crate::USAGE_V1.contains("--yield-on-memory-pressure"));
     }
 }

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { DatabaseConfig } from "../ipc";
-import { disabledControls, makeDatabaseDraft, moveDatabase, newService, selectedDatabases } from "../pages/serve";
+import {
+  disabledControls,
+  formatProcessStatus,
+  makeDatabaseDraft,
+  moveDatabase,
+  newService,
+  selectedDatabases,
+} from "../pages/serve";
 
 function database(name: string, height = 100): DatabaseConfig {
   return {
@@ -50,9 +57,29 @@ describe("database catalog editing", () => {
     expect(moveDatabase(reordered, 0, -1)).toEqual(reordered);
   });
 
-  it("creates new services without a legacy role field", () => {
+  it("creates new services without a legacy role field and with memory pressure yield enabled", () => {
     const service = newService({ schema_version: 2, data_dir: "/data", close_to_tray: true, service: [] }, "backup");
     expect("role" in service).toBe(false);
+    expect(service.yield_on_memory_pressure).toBe(true);
     expect(service.port).toBe(8091);
+  });
+
+  it("formats process status including memory-pressure pause", () => {
+    expect(formatProcessStatus("running", "memory_pressure")).toEqual({
+      label: "Paused (memory pressure)",
+      pillClass: "paused",
+    });
+    expect(formatProcessStatus("running", null)).toEqual({
+      label: "running",
+      pillClass: "running",
+    });
+    expect(formatProcessStatus("starting", "memory_pressure")).toEqual({
+      label: "Verifying / starting",
+      pillClass: "starting",
+    });
+    expect(formatProcessStatus("stopped", null)).toEqual({
+      label: "stopped",
+      pillClass: "stopped",
+    });
   });
 });

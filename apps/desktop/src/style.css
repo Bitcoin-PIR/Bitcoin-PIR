@@ -52,7 +52,7 @@ p { color: var(--muted); margin: 0; font-size: 12px; line-height: 1.55; }
 .status-pill { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 999px; background: #1b222d; color: var(--muted); font-size: 12px; text-transform: capitalize; }
 .status-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .status-pill.running { color: var(--green); background: #10291f; }
-.status-pill.starting, .status-pill.stopping { color: #ffc65b; background: #2a210f; }
+.status-pill.paused, .status-pill.starting, .status-pill.stopping { color: #ffc65b; background: #2a210f; }
 .status-pill.failed { color: var(--red); background: #30181c; }
 .page { display: none; max-width: 1080px; margin: 0 auto; }
 .page.active { display: block; }

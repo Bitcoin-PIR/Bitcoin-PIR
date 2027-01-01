@@ -64,6 +64,8 @@ enum Command {
         port: Option<u16>,
         #[arg(long, value_name = "BOOL")]
         serve_queries: Option<bool>,
+        #[arg(long, value_name = "BOOL")]
+        yield_on_memory_pressure: Option<bool>,
         /// unified_server to run; an empty value goes back to the default
         #[arg(long, value_name = "FILE")]
         server_binary: Option<PathBuf>,
@@ -180,6 +182,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             bind_address,
             port,
             serve_queries,
+            yield_on_memory_pressure,
             server_binary,
             extra_args,
         } => {
@@ -197,6 +200,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
                 if let Some(value) = serve_queries {
                     service.serve_queries = value;
+                }
+                if let Some(value) = yield_on_memory_pressure {
+                    service.yield_on_memory_pressure = value;
                 }
                 if let Some(value) = &server_binary {
                     service.server_binary = (!value.as_os_str().is_empty()).then(|| value.clone());
@@ -489,7 +495,14 @@ async fn status(services: Vec<ServiceSettings>) -> Result<ExitCode, String> {
         match probe(endpoint.clone()).await {
             Ok(report) => {
                 let role = report.info["role"].as_str().unwrap_or("?");
-                println!("{}  {endpoint}  answering (role {role})", service.name);
+                if let Some(reason) = report.info.get("busy_reason").and_then(|v| v.as_str()) {
+                    println!(
+                        "{}  {endpoint}  paused ({reason}) (role {role})",
+                        service.name
+                    );
+                } else {
+                    println!("{}  {endpoint}  answering (role {role})", service.name);
+                }
             }
             Err(error) => {
                 println!("{}  {endpoint}  not answering: {error}", service.name);

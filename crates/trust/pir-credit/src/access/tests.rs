@@ -105,3 +105,13 @@ fn busy_refusals_are_recognised_by_prefix() {
     ));
     assert!(!is_free_lane_busy("insufficient gas: this frame needs 25"));
 }
+
+#[test]
+fn overloaded_refusals_are_recognised_by_prefix() {
+    assert!(is_server_overloaded(
+        "server overloaded: host memory pressure; retry later"
+    ));
+    assert!(!is_server_overloaded(
+        "free capacity busy: onion serves 2 free frame(s) at a time"
+    ));
+}

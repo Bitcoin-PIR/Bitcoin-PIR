@@ -117,7 +117,12 @@ where
                         .await;
                     }
                     Ok(Err(reason)) => {
-                        let resp = Response::Error(format!("OnionPIR batch rejected: {reason}"));
+                        let message = if pir_credit::is_server_overloaded(&reason) {
+                            reason
+                        } else {
+                            format!("OnionPIR batch rejected: {reason}")
+                        };
+                        let resp = Response::Error(message);
                         let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
                     }
                     Err(_) => {
@@ -165,7 +170,12 @@ where
                         .await;
                     }
                     Ok(Err(reason)) => {
-                        let resp = Response::Error(format!("OnionPIR batch rejected: {reason}"));
+                        let message = if pir_credit::is_server_overloaded(&reason) {
+                            reason
+                        } else {
+                            format!("OnionPIR batch rejected: {reason}")
+                        };
+                        let resp = Response::Error(message);
                         let _ = send_resp(sink, channel_session.as_mut(), resp.encode()).await;
                     }
                     Err(_) => {

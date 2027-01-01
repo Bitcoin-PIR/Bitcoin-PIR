@@ -193,3 +193,59 @@ async fn a_failure_quotes_the_last_stderr_line() {
         assert!(failed.pid.is_none());
     }
 }
+
+#[tokio::test]
+async fn memory_pressure_log_lines_toggle_paused_reason() {
+    let temporary = tempfile::tempdir().unwrap();
+    let script = temporary.path().join("pressure server.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         echo 'Listening on ws://127.0.0.1:8091'\n\
+         sleep 0.1\n\
+         echo '[memory-pressure] host memory pressure (Warn): pausing queries and releasing memory'\n\
+         sleep 0.2\n\
+         echo '[memory-pressure] host memory pressure cleared: resuming queries'\n\
+         while true; do sleep 1; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let catalog = temporary.path().join("databases.toml");
+    std::fs::write(&catalog, "").unwrap();
+    let mut settings = ServiceSettings::new("node", 8091);
+    settings.server_binary = Some(script);
+    settings.active_catalog = Some(catalog);
+
+    let manager = Arc::new(ProcessManager::new(
+        Arc::new(NoEvents),
+        Vec::new(),
+        &settings,
+    ));
+    start_retrying(&manager, settings).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let snap = manager.snapshot().await.unwrap();
+            if snap.status == ProcessStatus::Running
+                && snap.paused_reason.as_deref() == Some("memory_pressure")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let snap = manager.snapshot().await.unwrap();
+            if snap.status == ProcessStatus::Running && snap.paused_reason.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stopped = manager.stop().await.unwrap();
+    assert_eq!(stopped.paused_reason, None);
+}

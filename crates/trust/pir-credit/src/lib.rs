@@ -20,7 +20,8 @@ pub mod meter;
 pub mod params;
 
 pub use access::{
-    is_free_lane_busy, Access, AccessPolicy, Backend, PublishedAccess, FREE_LANE_BUSY_PREFIX,
+    is_free_lane_busy, is_server_overloaded, Access, AccessPolicy, Backend, PublishedAccess,
+    FREE_LANE_BUSY_PREFIX, SERVER_OVERLOADED_PREFIX,
 };
 pub use gas::{
     Calibration, DatabaseGeometry, GasTable, MeteredOp, OnionGeometry, OramGeometry, GAS_UNIT,

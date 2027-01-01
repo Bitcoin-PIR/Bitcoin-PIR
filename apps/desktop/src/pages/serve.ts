@@ -49,6 +49,19 @@ export function selectedDatabases(draft: DatabaseConfig[], selected: Set<string>
   return { database: draft.filter((database) => selected.has(databaseKey(database))) };
 }
 
+export function formatProcessStatus(
+  status: ProcessStatus,
+  pausedReason?: string | null,
+): { label: string; pillClass: string } {
+  if (status === "running" && pausedReason === "memory_pressure") {
+    return { label: "Paused (memory pressure)", pillClass: "paused" };
+  }
+  if (status === "starting") {
+    return { label: "Verifying / starting", pillClass: "starting" };
+  }
+  return { label: status, pillClass: status };
+}
+
 /** A service with the defaults of a fresh one, on the first port above every existing one. */
 export function newService(settings: DesktopSettings, name: string): ServiceSettings {
   return {
@@ -58,6 +71,7 @@ export function newService(settings: DesktopSettings, name: string): ServiceSett
     bind_address: "127.0.0.1",
     port: Math.max(8090, ...settings.service.map((service) => service.port)) + 1,
     serve_queries: false,
+    yield_on_memory_pressure: true,
     extra_args: [],
     supervisor: "app",
     launchd_label: null,

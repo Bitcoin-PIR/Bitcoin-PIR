@@ -1068,7 +1068,7 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
     </section>
 
     <script type="module">
-        import { OnionPirWebClient, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeys, pinsForCatalog, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONIONPIR_DB_PROOF_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1 } from './src/index.ts';
+        import { OnionPirWebClient, OramPirClientAdapter, hexToBytes, bytesToHex, scriptKeys, pinsForCatalog, scriptPubKeyToAddress, addressToScriptPubKey, decompileScript, decodeDeltaData, mergeDeltaIntoSnapshot, SyncController, describeStep, initSdkWasm, isSdkWasmReady, AMD_TURIN_ARK_FINGERPRINT, PRODUCTION_ONIONPIR_DB_PROOF_PINS, PRODUCTION_ORAM_DB_PROOF_V2_PINS, databaseProofAnchorLabel, databaseProofAnchorPoints, mempoolSpaceBlockUrl, verifyProductionTrustChain, trustChainManifestPathForDatabase, oramSourceProofManifestPathForDbId, verifyOramSourceProof, renderSecurityBadgeTextRowsV1, isServerOverloadedError, formatOverloadedNotice } from './src/index.ts';
         import { ORAM_PAUSED_MESSAGE, ORAM_PROVIDER, PIR1_PROVIDER, PRODUCTION_DIRECTORY, PRODUCTION_ORAM_BATCH_PLANNER } from './src/production-providers.js';
         import { deploymentBoundV1 } from './src/index.ts';
         import { DIRECTORY_SLOTS_V1, describeDirectoryCatalogV1, describeDirectoryTrustV1, directoryBindingMismatchV1, directoryProviderChoicesV1, fetchLiveServerInfoV1, refreshNostrDirectoryV1 } from './src/index.ts';
@@ -2541,6 +2541,14 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
         let opClient = null;
         const opDatabaseProofs = new Map();
 
+        function renderOverloadedNotice(container, message) {
+            if (!container) return;
+            const notice = document.createElement('div');
+            notice.style.cssText = 'padding: 10px 14px; background: #fff3cd; border: 1px solid #ffeeba; border-radius: 6px; margin-bottom: 10px; font-size: 14px; color: #856404;';
+            notice.textContent = message;
+            container.replaceChildren(notice);
+        }
+
         function opSetDataIntegrity(state, title = '') {
             const el = document.getElementById('onionVerification');
             if (!el) return;
@@ -2906,8 +2914,14 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 document.getElementById('op-syncPlanBox').style.display = 'none';
                 opPendingSync = null;
             } catch (error) {
-                log(`OnionPIR sync error: ${error.message || error}`, 'error');
-                opSetDataIntegrity('no', error.message || String(error));
+                if (isServerOverloadedError(error)) {
+                    const notice = formatOverloadedNotice(error);
+                    log(`OnionPIR sync unavailable: ${notice}`, 'error');
+                    renderOverloadedNotice(resultsContainer, notice);
+                } else {
+                    log(`OnionPIR sync error: ${error.message || error}`, 'error');
+                    opSetDataIntegrity('no', error.message || String(error));
+                }
                 opSetProgress(0, '');
                 opHideProgress();
             } finally {
@@ -2995,8 +3009,14 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 setTimeout(opHideProgress, 2000);
                 log(`OnionPIR batch complete: ${found}/${N} found`, 'success');
             } catch (error) {
-                log(`OnionPIR error: ${error.message}`, 'error');
-                opSetDataIntegrity('no', error.message);
+                if (isServerOverloadedError(error)) {
+                    const notice = formatOverloadedNotice(error);
+                    log(`OnionPIR unavailable: ${notice}`, 'error');
+                    renderOverloadedNotice(resultsContainer, notice);
+                } else {
+                    log(`OnionPIR error: ${error.message}`, 'error');
+                    opSetDataIntegrity('no', error.message);
+                }
                 opSetProgress(0, '');
                 opHideProgress();
                 throw error;
@@ -3290,7 +3310,13 @@ bc1q2292d7mz8txc7462hjy4prs2gtx727ut8mcanr</textarea>
                 setTimeout(oramHideProgress, 2000);
                 log(`ORAM batch complete: ${found}/${N} ${verb}`, 'success');
             } catch (error) {
-                log(`ORAM query error: ${error.message}`, 'error');
+                if (isServerOverloadedError(error)) {
+                    const notice = formatOverloadedNotice(error);
+                    log(`ORAM unavailable: ${notice}`, 'error');
+                    renderOverloadedNotice(resultsContainer, notice);
+                } else {
+                    log(`ORAM query error: ${error.message}`, 'error');
+                }
                 oramSetProgress(0, '');
                 oramHideProgress();
                 throw error;

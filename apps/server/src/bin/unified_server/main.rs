@@ -45,8 +45,8 @@ usage: unified_server [FLAGS]           production flags come from the reviewed 
        unified_server --version | -V    print crate version, git revision, binary sha256
 
 listener:      --bind-address ADDR  --port N  --role primary|secondary  --serve-queries
-               --max-connections N  --connection-idle-timeout-ms MS
-               --websocket-handshake-timeout-ms MS
+               --yield-on-memory-pressure  --max-connections N
+               --connection-idle-timeout-ms MS  --websocket-handshake-timeout-ms MS
 databases:     --config databases.toml | --data-dir DIR
 onionpir:      --onion-derived-dir DIR  (tables onion_prepare derived from the --data-dir
                database; default DIR.onion-derived; with --config: onion_derived_dir per
@@ -321,9 +321,17 @@ async fn main() {
         fatal_cli("Direct ORAM is served by the oram_server binary, not unified_server");
     }
 
-    let (onionpir_txs, onionpir_infos, onionpir_merkle_per_db) =
-        crate::onion::setup_onionpir_workers(&args, &db_paths, &all_databases)
-            .unwrap_or_else(|e| fatal_cli(e));
+    let memory_pressure = pir_server_common::memory_pressure::MemoryPressureGate::from_flag(
+        args.yield_on_memory_pressure,
+    );
+    let (onionpir_txs, onionpir_release_flags, onionpir_infos, onionpir_merkle_per_db) =
+        crate::onion::setup_onionpir_workers(
+            &args,
+            &db_paths,
+            &all_databases,
+            Arc::clone(&memory_pressure),
+        )
+        .unwrap_or_else(|e| fatal_cli(e));
 
     // ── Build server state ──────────────────────────────────────────────
     // (OnionPIR per-bin Merkle info was built per-DB inside the loading
@@ -343,7 +351,7 @@ async fn main() {
     );
 
     // Credits, access policy, API keys and the gas table.
-    let front = {
+    let mut front = {
         let onion: Vec<_> = onionpir_infos
             .iter()
             .map(|info| info.as_ref().map(OnionPirInfo::geometry))
@@ -359,15 +367,18 @@ async fn main() {
         )
         .await
     };
+    front.memory_pressure = memory_pressure;
 
     let server = Arc::new(UnifiedServerData {
         front,
         onionpir_txs,
+        onionpir_release_flags,
         onionpir_infos,
         onionpir_merkle: onionpir_merkle_per_db,
     });
 
     front::spawn_meter_reports(Arc::clone(&server));
+    front::spawn_memory_pressure_monitor(Arc::clone(&server));
 
     serve::serve_connections(&args, role_name.to_string(), server).await;
 }

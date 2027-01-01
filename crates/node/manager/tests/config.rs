@@ -198,6 +198,12 @@ close_to_tray = false
     assert!(build_argv(&settings.services[0])
         .windows(2)
         .any(|pair| pair == ["--role", "primary"]));
+    assert!(settings.services[0].yield_on_memory_pressure);
+    assert!(build_argv(&settings.services[0]).contains(&"--yield-on-memory-pressure".to_owned()));
+
+    let mut disabled = settings.services[0].clone();
+    disabled.yield_on_memory_pressure = false;
+    assert!(!build_argv(&disabled).contains(&"--yield-on-memory-pressure".to_owned()));
 
     settings.services.push(ServiceSettings::new("hints", 9001));
     store.save_settings(settings.clone()).unwrap();
@@ -263,6 +269,8 @@ fn hand_copied_pir2_settings_reuse_the_current_binary_catalog_and_identity() {
     let argv = build_argv(&service);
     assert!(argv.contains(&catalog.to_string_lossy().into_owned()));
     assert!(argv.windows(2).any(|pair| pair == ["--role", "primary"]));
+    assert!(service.yield_on_memory_pressure);
+    assert!(argv.contains(&"--yield-on-memory-pressure".to_owned()));
     assert!(argv
         .windows(2)
         .any(|pair| pair == ["--identity-server-id", "pir2-macbook-v1"]));

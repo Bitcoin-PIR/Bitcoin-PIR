@@ -272,3 +272,17 @@ fn new_variants_format_properly() {
     };
     assert_eq!(e.to_string(), "protocol skew: expected v2, got v1");
 }
+
+#[test]
+fn detects_server_overloaded_errors() {
+    assert!(
+        PirError::ServerError("server overloaded: host memory pressure; retry later".into())
+            .is_server_overloaded()
+    );
+    assert!(
+        PirError::ServerError("query: server overloaded: host memory pressure".into())
+            .is_server_overloaded()
+    );
+    assert!(!PirError::ServerError("free capacity busy: onion".into()).is_server_overloaded());
+    assert!(!PirError::Timeout("t".into()).is_server_overloaded());
+}
