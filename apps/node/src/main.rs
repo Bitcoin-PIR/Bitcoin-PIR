@@ -7,13 +7,16 @@
 
 mod bundles;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
+use pir_node_manager::bundle::{Job, Phase, Task};
 use pir_node_manager::config::{
-    build_argv, local_endpoint, ConfigStore, NodeDirs, NodeRole, ServiceSettings, Supervisor,
+    build_argv, local_endpoint, ConfigStore, NodeDirs, ServiceSettings, Supervisor, DEFAULT_SERVICE,
 };
 use pir_node_manager::health::probe;
+use pir_node_manager::prepare::{is_catalog_path_ready, load_catalog, prepare_catalog};
 use pir_node_manager::process::{
-    Events, LogLine, ProcessManager, ProcessSnapshot, ProcessStatus, SERVER_BINARY,
+    resolve_server_binary, Events, LogLine, ProcessManager, ProcessSnapshot, ProcessStatus,
+    SERVER_BINARY,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -59,8 +62,6 @@ enum Command {
         bind_address: Option<String>,
         #[arg(long)]
         port: Option<u16>,
-        #[arg(long, value_enum)]
-        role: Option<Role>,
         #[arg(long, value_name = "BOOL")]
         serve_queries: Option<bool>,
         /// unified_server to run; an empty value goes back to the default
@@ -95,7 +96,7 @@ enum Command {
         #[arg(long, value_name = "SERVICE")]
         import: Option<String>,
     },
-    /// Hash a downloaded bundle against the hashes in this build; fails when a file is missing or different
+    /// Verify a downloaded bundle against the hashes in this build; fails when a file is missing or different
     Verify {
         generation: String,
         /// Folder holding the bundle [default: <data>/bundles/<generation>]
@@ -105,6 +106,14 @@ enum Command {
         #[arg(long = "part", value_name = "PART")]
         parts: Vec<String>,
     },
+    /// Derive host-local NTT-form OnionPIR tables for a service or bundle directory
+    Prepare {
+        /// Service whose active catalog (and server_binary) to prepare [default: node]
+        service: Option<String>,
+        /// Prepare the bundle in DIR instead of the service's active catalog
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
     /// Run services in the foreground until interrupted
     ///
     /// Without names, every service. A service that exits is started again
@@ -113,12 +122,6 @@ enum Command {
     Run { services: Vec<String> },
     /// Ask services for GET_INFO_JSON; fails when one does not answer
     Status { services: Vec<String> },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Role {
-    Primary,
-    Secondary,
 }
 
 fn main() -> ExitCode {
@@ -176,7 +179,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             name,
             bind_address,
             port,
-            role,
             serve_queries,
             server_binary,
             extra_args,
@@ -192,12 +194,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
                 if let Some(value) = port {
                     service.port = value;
-                }
-                if let Some(value) = role {
-                    service.role = match value {
-                        Role::Primary => NodeRole::Primary,
-                        Role::Secondary => NodeRole::Secondary,
-                    };
                 }
                 if let Some(value) = serve_queries {
                     service.serve_queries = value;
@@ -234,6 +230,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             dir,
             parts,
         } => runtime()?.block_on(bundles::verify(&store, &generation, dir, parts)),
+        Command::Prepare { service, dir } => {
+            let service_name = service.unwrap_or_else(|| DEFAULT_SERVICE.to_owned());
+            runtime()?.block_on(prepare(&store, &service_name, dir))
+        }
         Command::Run { services } => {
             let services = select(&store, &services)?;
             runtime()?.block_on(supervise(services))
@@ -276,7 +276,17 @@ fn show_service(service: &ServiceSettings) {
     println!("{}", service.name);
     println!("  endpoint  {}", local_endpoint(service));
     match &service.active_catalog {
-        Some(path) => println!("  catalog   {}", path.display()),
+        Some(path) => {
+            println!("  catalog   {}", path.display());
+            if is_catalog_path_ready(path) {
+                println!("  onion     ready");
+            } else {
+                println!(
+                    "  onion     not prepared: bpir-node prepare {}",
+                    service.name
+                );
+            }
+        }
         None => println!(
             "  catalog   none: bpir-node import {} <bundle>",
             service.name
@@ -422,6 +432,53 @@ pub(crate) async fn interrupted() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn prepare(
+    store: &ConfigStore,
+    service_name: &str,
+    dir: Option<PathBuf>,
+) -> Result<ExitCode, String> {
+    let settings = store.service(service_name)?;
+    let (catalog_path, catalog) = match dir {
+        Some(dir) => {
+            let dir =
+                std::path::absolute(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            let path = if dir.is_dir() {
+                dir.join("databases.toml")
+            } else {
+                dir
+            };
+            let catalog = load_catalog(&path, true)?;
+            (path, catalog)
+        }
+        None => {
+            let path = settings
+                .active_catalog
+                .clone()
+                .ok_or_else(|| format!("`{service_name}` has no catalog: pass --dir or run bpir-node import {service_name} <bundle>"))?;
+            let catalog = load_catalog(&path, false)?;
+            (path, catalog)
+        }
+    };
+    let binary = resolve_server_binary(&settings, &server_binaries());
+    let events = Arc::new(bundles::TerminalProgress::new());
+    let job = Job::new_custom(events.clone(), Task::Prepare, service_name, &catalog_path);
+    let progress = bundles::until_done(&job, prepare_catalog(&catalog, &binary, &job)).await;
+    events.clear();
+    match progress.phase {
+        Phase::Done => {
+            println!("OnionPIR tables ready. Next: bpir-node run {service_name}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Phase::Cancelled => {
+            eprintln!("bpir-node: preparation cancelled");
+            Ok(ExitCode::from(130))
+        }
+        _ => Err(progress
+            .error
+            .unwrap_or_else(|| "preparation failed".to_owned())),
     }
 }
 

@@ -12,7 +12,9 @@ on:
     branches: [main]
     paths:
       - 'apps/desktop/**'
+      - 'apps/server/**'
       - 'crates/node/**'
+      - 'crates/protocol/runtime/**'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.github/workflows/windows-desktop.yml'
@@ -20,7 +22,9 @@ on:
     branches: [main]
     paths:
       - 'apps/desktop/**'
+      - 'apps/server/**'
       - 'crates/node/**'
+      - 'crates/protocol/runtime/**'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.github/workflows/windows-desktop.yml'
@@ -77,6 +81,12 @@ jobs:
       - name: MSI bundle (MSVC shell, MinGW sidecar)
         working-directory: apps/desktop
         run: npx tauri build --config src-tauri/tauri.bundle.json --bundles msi
+      - name: Upload MSI installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bitcoinpir-node-windows-msi
+          path: target/release/bundle/msi/*.msi
+          if-no-files-found: error
       - name: Report sccache compiler-cache statistics
         if: always()
         run: |

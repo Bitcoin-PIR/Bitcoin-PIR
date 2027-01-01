@@ -53,11 +53,20 @@ export function optionalParts(bundle: Bundle, sizes: number[] | null): Part[] {
 }
 
 /** What a folder holds of a download with `parts`. */
-export function folderLabel(bundle: Bundle, states: FileState[] | null, parts: Set<string>): string {
+export function folderLabel(
+  bundle: Bundle,
+  states: FileState[] | null,
+  parts: Set<string>,
+  prepared?: boolean,
+): string {
   if (!states) return "";
   const selected = selectedFiles(bundle, parts);
   const present = selected.filter((index) => states[index] === "present").length;
-  if (present === selected.length) return "Downloaded";
+  if (present === selected.length) {
+    if (prepared === true) return "Ready";
+    if (prepared === false) return "Needs preparation";
+    return "Downloaded";
+  }
   if (present === 0 && selected.every((index) => states[index] === "absent")) return "Not downloaded";
   return `${present} of ${selected.length} files`;
 }
@@ -66,13 +75,19 @@ export function isRunning(progress: BundleProgress | null): boolean {
   return progress !== null && !["done", "failed", "cancelled"].includes(progress.phase);
 }
 
-/** Which of Download, Verify and Cancel are greyed out. */
+/** Which of Download, Verify, Prepare and Cancel are greyed out. */
 export function disabledJobControls(
   progress: BundleProgress | null,
   hasFolder: boolean,
-): { download: boolean; verify: boolean; cancel: boolean } {
+  canPrepare = false,
+): { download: boolean; verify: boolean; prepare: boolean; cancel: boolean } {
   const running = isRunning(progress);
-  return { download: running || !hasFolder, verify: running || !hasFolder, cancel: !running };
+  return {
+    download: running || !hasFolder,
+    verify: running || !hasFolder,
+    prepare: running || !hasFolder || !canPrepare,
+    cancel: !running,
+  };
 }
 
 /** How far a job is, from 0 to 1. */
@@ -108,6 +123,21 @@ export function bytesPerSecond(samples: Sample[]): number | null {
 }
 
 export function describeProgress(progress: BundleProgress, rate: number | null): string {
+  if (progress.task === "prepare") {
+    const pct = progress.files_total > 0 ? ` (${Math.floor((progress.files_done * 100) / progress.files_total)}%)` : "";
+    switch (progress.phase) {
+      case "preparing":
+      case "checking":
+      case "downloading":
+        return `${progress.file ?? "Preparing OnionPIR tables…"}${pct}`;
+      case "done":
+        return "OnionPIR tables ready.";
+      case "failed":
+        return progress.error ?? "Preparation failed.";
+      case "cancelled":
+        return "Preparation cancelled.";
+    }
+  }
   const amount = `${formatBytes(progress.bytes_done)} of ${formatBytes(progress.bytes_total)}`;
   switch (progress.phase) {
     case "preparing":

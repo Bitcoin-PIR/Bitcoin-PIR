@@ -45,9 +45,12 @@
             <div class="panel-heading"><div><h2>Node controls</h2><p>Configuration changes are applied when you restart.</p></div></div>
             <div class="button-row">
               <button id="start-node" class="primary">Start node</button>
+              <button id="prepare-node" class="hidden">Prepare tables</button>
               <button id="stop-node">Stop</button>
               <button id="restart-node">Restart</button>
             </div>
+            <progress id="overview-prepare-progress" class="hidden" max="1" value="0"></progress>
+            <div id="overview-prepare-status" class="bundle-status hidden"></div>
             <div id="process-error" class="inline-error hidden"></div>
           </article>
 
@@ -83,6 +86,7 @@
             <div class="button-row">
               <button id="download-bundle" class="primary">Download</button>
               <button id="verify-bundle">Verify</button>
+              <button id="prepare-bundle">Prepare</button>
               <button id="cancel-bundle">Cancel</button>
             </div>
             <progress id="bundle-progress" class="hidden" max="1" value="0"></progress>
@@ -95,7 +99,6 @@
           <article class="panel">
             <div class="panel-heading"><div><h2>Server configuration</h2><p>Maps directly to unified_server flags.</p></div></div>
             <div class="form-grid">
-              <label>Role<select id="serve-role"><option value="primary">Primary — load OnionPIR</option><option value="secondary">Secondary — no OnionPIR</option></select></label>
               <label>Bind address<input id="serve-bind" type="text" spellcheck="false" /></label>
               <label>Port<input id="serve-port" type="number" min="1" max="65535" /></label>
               <div class="checkbox-stack"><label><input id="serve-queries" type="checkbox" /> Serve PIR queries</label></div>

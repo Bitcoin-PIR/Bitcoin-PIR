@@ -35,7 +35,13 @@ use rayon::prelude::*;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
+
+fn emit_progress(stage: &str, done: usize, total: usize) {
+    println!("progress {stage} {done}/{total}");
+    let _ = std::io::stdout().flush();
+}
 
 const INDEX_META_MAGIC: u64 = 0xBA7C_0010_0000_0002;
 const INDEX_META_HEADER_BYTES: usize = 44;
@@ -155,7 +161,8 @@ fn prepare_shared_store_tiled(
     file.set_len(bytes).map_err(failed)?;
 
     let mut tile = vec![0u64; levels * store_tile.min(entries)];
-    for first in (0..entries).step_by(store_tile) {
+    let total_tiles = entries.div_ceil(store_tile).max(1);
+    for (tile_index, first) in (0..entries).step_by(store_tile).enumerate() {
         let count = store_tile.min(entries - first);
         // `[level][entry of this tile]`: every element is written below.
         let tile = &mut tile[..levels * count];
@@ -202,6 +209,7 @@ fn prepare_shared_store_tiled(
             .map_err(failed)?;
             file.write_all(run).map_err(failed)?;
         }
+        emit_progress("shared_ntt", tile_index + 1, total_tiles);
     }
     file.sync_all().map_err(failed)?;
     Ok((entries as u64, bytes))
@@ -326,13 +334,17 @@ fn prepare_index_all(
     output[16..24].copy_from_slice(&(blob_len as u64).to_le_bytes());
     let tables_end = INDEX_ALL_HEADER_BYTES + meta.k * blob_len;
     output[tables_end..].copy_from_slice(&meta.anchor);
+    let completed = AtomicUsize::new(0);
     output[INDEX_ALL_HEADER_BYTES..tables_end]
         .par_chunks_mut(blob_len)
         .enumerate()
         .try_for_each(|(group, table)| {
             let raw = &input[group * group_bytes..(group + 1) * group_bytes];
             write_group_table(raw, meta.bins, entry_size, table)
-                .map_err(|e| format!("INDEX group {group}: {e}"))
+                .map_err(|e| format!("INDEX group {group}: {e}"))?;
+            let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+            emit_progress("index_all", done, meta.k);
+            Ok::<(), String>(())
         })?;
     output
         .flush()
@@ -461,6 +473,12 @@ fn verify(db_dir: &Path, derived_dir: &Path, entry_size: usize) -> Result<usize,
     Ok(queries)
 }
 
+/// Fast check that `derived_dir` matches `db_dir` and this binary's FHE
+/// parameters without re-hashing the derived tables.
+pub fn check(db_dir: &Path, derived_dir: &Path) -> Result<(), String> {
+    OnionDerived::load_and_check(db_dir, derived_dir, &onionpir::params_id(), false).map(|_| ())
+}
+
 /// Derive the tables of `db_dir` into `derived_dir`, which must not exist
 /// or must be empty. With `verify`, a few queries are answered from the
 /// result and compared with the raw bytes before `DERIVED.toml` is written,
@@ -503,8 +521,10 @@ pub fn prepare(db_dir: &Path, derived_dir: &Path, verify_queries: bool) -> Resul
     step(INDEX_ALL_FILENAME, started, index_all_bytes);
 
     let verified_queries = if verify_queries {
+        emit_progress("verify", 0, 1);
         let started = Instant::now();
         let count = verify(db_dir, derived_dir, entry_size)?;
+        emit_progress("verify", 1, 1);
         println!(
             "verified {count} queries in {:.1} s",
             started.elapsed().as_secs_f64()
@@ -514,6 +534,7 @@ pub fn prepare(db_dir: &Path, derived_dir: &Path, verify_queries: bool) -> Resul
         0
     };
 
+    emit_progress("hash", 0, 1);
     let started = Instant::now();
     let sidecar = OnionDerived::describe(db_dir, derived_dir, &onionpir::params_id())?;
     let tmp_sidecar = derived_dir.join(format!(".{DERIVED_FILENAME}.tmp"));
@@ -527,6 +548,7 @@ pub fn prepare(db_dir: &Path, derived_dir: &Path, verify_queries: bool) -> Resul
     }
     std::fs::rename(&tmp_sidecar, &final_sidecar)
         .map_err(|e| format!("cannot publish {DERIVED_FILENAME}: {e}"))?;
+    emit_progress("hash", 1, 1);
     println!(
         "{DERIVED_FILENAME}: hashed in {:.1} s",
         started.elapsed().as_secs_f64()

@@ -98,7 +98,7 @@ pub async fn list(sizes: bool) -> Result<ExitCode, String> {
 
 /// Job progress as a terminal shows it: a line per file on stderr, and on a
 /// terminal a line that is rewritten with bytes, rate and time left.
-struct TerminalProgress {
+pub struct TerminalProgress {
     live: bool,
     state: Mutex<Shown>,
 }
@@ -114,7 +114,7 @@ struct Shown {
 }
 
 impl TerminalProgress {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             live: std::io::stderr().is_terminal(),
             state: Mutex::new(Shown::default()),
@@ -122,7 +122,7 @@ impl TerminalProgress {
     }
 
     /// Remove the rewritten line before something else is printed.
-    fn clear(&self) {
+    pub fn clear(&self) {
         let mut shown = self.state.lock().expect("progress mutex");
         if std::mem::take(&mut shown.live_line) {
             eprint!("\r\x1b[K");
@@ -151,6 +151,30 @@ impl BundleEvents for TerminalProgress {
         }
 
         let current = (progress.phase, progress.file.clone());
+        if progress.task == Task::Prepare {
+            if progress.phase != Phase::Preparing {
+                return;
+            }
+            if shown.last.as_ref() != Some(&current) {
+                if std::mem::take(&mut shown.live_line) {
+                    eprint!("\r\x1b[K");
+                }
+                let pct = if progress.files_total > 0 {
+                    format!(" ({}%)", progress.files_done * 100 / progress.files_total)
+                } else {
+                    String::new()
+                };
+                eprintln!(
+                    "{}{pct}",
+                    progress
+                        .file
+                        .as_deref()
+                        .unwrap_or("Preparing OnionPIR tables")
+                );
+                shown.last = Some(current);
+            }
+            return;
+        }
         let verb = match progress.phase {
             Phase::Checking => "checking",
             Phase::Downloading => "downloading",
@@ -213,7 +237,7 @@ fn target(
 }
 
 /// Run `work` to its end; Ctrl-C asks it to stop and waits for it.
-async fn until_done(
+pub async fn until_done(
     job: &Job,
     work: impl std::future::Future<Output = Result<(), Stop>>,
 ) -> Progress {
@@ -255,7 +279,16 @@ pub async fn download(
             match import {
                 Some(service) => {
                     store.import_bundle(&service, dir)?;
-                    println!("`{service}` serves it. Next: bpir-node run {service}");
+                    let ready = store
+                        .service(&service)
+                        .ok()
+                        .and_then(|s| s.active_catalog)
+                        .is_some_and(|p| pir_node_manager::prepare::is_catalog_path_ready(&p));
+                    if ready {
+                        println!("`{service}` serves it. Next: bpir-node run {service}");
+                    } else {
+                        println!("`{service}` serves it. Next: bpir-node prepare {service} && bpir-node run {service}");
+                    }
                 }
                 None => println!("Next: bpir-node import <service> {}", quoted(&dir)),
             }

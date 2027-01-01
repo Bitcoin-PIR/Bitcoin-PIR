@@ -50,6 +50,7 @@ mod cli_informational_tests {
     fn help_and_version_are_answered_only_as_the_sole_argument() {
         let help = informational(&argv(&["--help"])).expect("--help");
         assert!(help.contains("--serve-queries"));
+        assert!(help.contains("prepare-onion"));
         assert_eq!(informational(&argv(&["-h"])), Some(USAGE_V1.to_owned()));
         let version = informational(&argv(&["--version"])).expect("--version");
         assert!(version.starts_with("unified_server "));
@@ -61,6 +62,46 @@ mod cli_informational_tests {
         assert_eq!(informational(&argv(&[])), None);
         assert_eq!(informational(&argv(&["--port", "8091"])), None);
         assert_eq!(informational(&argv(&["--help", "--port"])), None);
+    }
+
+    #[test]
+    fn prepare_onion_args_are_parsed_strictly() {
+        let s = |items: &[&str]| items.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_prepare_onion_args(&s(&["--help"])).unwrap(),
+            PrepareOnionCommand::Help
+        );
+        assert_eq!(
+            parse_prepare_onion_args(&s(&["/tmp/db"])).unwrap(),
+            PrepareOnionCommand::Run {
+                db_dir: PathBuf::from("/tmp/db"),
+                derived_dir: PathBuf::from("/tmp/db.onion-derived"),
+                check: false,
+                verify: true,
+                threads: None,
+            }
+        );
+        assert_eq!(
+            parse_prepare_onion_args(&s(&[
+                "/tmp/db",
+                "/tmp/out",
+                "--check",
+                "--no-verify",
+                "--threads",
+                "4",
+            ]))
+            .unwrap(),
+            PrepareOnionCommand::Run {
+                db_dir: PathBuf::from("/tmp/db"),
+                derived_dir: PathBuf::from("/tmp/out"),
+                check: true,
+                verify: false,
+                threads: Some(4),
+            }
+        );
+        assert!(parse_prepare_onion_args(&s(&[])).is_err());
+        assert!(parse_prepare_onion_args(&s(&["/tmp/db", "--threads", "0"])).is_err());
+        assert!(parse_prepare_onion_args(&s(&["/tmp/db", "--unknown"])).is_err());
     }
 }
 

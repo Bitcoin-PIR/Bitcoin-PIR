@@ -40,6 +40,9 @@ pub fn run() {
             ipc::inspect_bundle,
             ipc::start_bundle_download,
             ipc::start_bundle_verify,
+            ipc::is_bundle_prepared,
+            ipc::start_bundle_prepare,
+            ipc::start_service_prepare,
             ipc::cancel_bundle_job,
             ipc::get_bundle_job,
         ])

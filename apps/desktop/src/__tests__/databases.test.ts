@@ -89,21 +89,24 @@ describe("what a download covers", () => {
     expect(folderLabel(bundle, states("present", "absent", "partial", "absent"), new Set())).toBe("1 of 2 files");
     expect(folderLabel(bundle, states("absent", "absent", "partial", "absent"), new Set())).toBe("0 of 2 files");
     expect(folderLabel(bundle, states("present", "absent", "present", "absent"), new Set())).toBe("Downloaded");
+    expect(folderLabel(bundle, states("present", "absent", "present", "absent"), new Set(), false)).toBe("Needs preparation");
+    expect(folderLabel(bundle, states("present", "absent", "present", "absent"), new Set(), true)).toBe("Ready");
     expect(folderLabel(bundle, states("present", "absent", "present", "absent"), new Set(["extra"]))).toBe("2 of 4 files");
   });
 });
 
 describe("a running job", () => {
-  it("offers Cancel only while it runs, and Download and Verify only with a folder", () => {
-    expect(disabledJobControls(null, true)).toEqual({ download: false, verify: false, cancel: true });
-    expect(disabledJobControls(null, false)).toEqual({ download: true, verify: true, cancel: true });
+  it("offers Cancel only while it runs, and Download, Verify and Prepare only when eligible", () => {
+    expect(disabledJobControls(null, true)).toEqual({ download: false, verify: false, prepare: true, cancel: true });
+    expect(disabledJobControls(null, true, true)).toEqual({ download: false, verify: false, prepare: false, cancel: true });
+    expect(disabledJobControls(null, false, true)).toEqual({ download: true, verify: true, prepare: true, cancel: true });
     for (const phase of ["preparing", "checking", "downloading"] as const) {
       expect(isRunning(progress({ phase }))).toBe(true);
-      expect(disabledJobControls(progress({ phase }), true)).toEqual({ download: true, verify: true, cancel: false });
+      expect(disabledJobControls(progress({ phase }), true, true)).toEqual({ download: true, verify: true, prepare: true, cancel: false });
     }
     for (const phase of ["done", "failed", "cancelled"] as const) {
       expect(isRunning(progress({ phase }))).toBe(false);
-      expect(disabledJobControls(progress({ phase }), true)).toEqual({ download: false, verify: false, cancel: true });
+      expect(disabledJobControls(progress({ phase }), true, true)).toEqual({ download: false, verify: false, prepare: false, cancel: true });
     }
   });
 
@@ -169,5 +172,23 @@ describe("a running job", () => {
       "missing   gen/db0/proof.bin",
       "different gen/db0/server-db/table.bin",
     ]);
+  });
+
+  it("describes OnionPIR preparation progress and outcomes", () => {
+    expect(
+      describeProgress(
+        progress({
+          task: "prepare",
+          phase: "preparing",
+          file: "Preparing main: onion_shared_ntt.bin (1/2)",
+          files_done: 225,
+          files_total: 1000,
+        }),
+        null,
+      ),
+    ).toBe("Preparing main: onion_shared_ntt.bin (1/2) (22%)");
+    expect(describeProgress(progress({ task: "prepare", phase: "done" }), null)).toBe("OnionPIR tables ready.");
+    expect(describeProgress(progress({ task: "prepare", phase: "cancelled" }), null)).toBe("Preparation cancelled.");
+    expect(describeProgress(progress({ task: "prepare", phase: "failed", error: "disk full" }), null)).toBe("disk full");
   });
 });

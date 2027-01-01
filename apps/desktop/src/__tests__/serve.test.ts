@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DatabaseConfig } from "../ipc";
-import { disabledControls, makeDatabaseDraft, moveDatabase, selectedDatabases } from "../pages/serve";
+import { disabledControls, makeDatabaseDraft, moveDatabase, newService, selectedDatabases } from "../pages/serve";
 
 function database(name: string, height = 100): DatabaseConfig {
   return {
@@ -48,5 +48,11 @@ describe("database catalog editing", () => {
     const reordered = moveDatabase([main, delta], 1, -1);
     expect(selectedDatabases(reordered, selected).database.map((entry) => entry.name)).toEqual(["delta", "main"]);
     expect(moveDatabase(reordered, 0, -1)).toEqual(reordered);
+  });
+
+  it("creates new services without a legacy role field", () => {
+    const service = newService({ schema_version: 2, data_dir: "/data", close_to_tray: true, service: [] }, "backup");
+    expect("role" in service).toBe(false);
+    expect(service.port).toBe(8091);
   });
 });

@@ -20,7 +20,6 @@ export interface ServiceSettings {
   server_binary: string | null;
   bind_address: string;
   port: number;
-  role: "primary" | "secondary";
   serve_queries: boolean;
   extra_args: string[];
   supervisor: "app" | "launchd";
@@ -44,6 +43,7 @@ export interface ConfigSnapshot {
   catalog: ServerConfig | null;
   available_catalog: ServerConfig | null;
   raw_catalog: string;
+  derived_ready: boolean;
   argv: string[];
 }
 
@@ -97,7 +97,7 @@ export interface BundleProblem {
 export interface BundleProgress {
   generation: string;
   dir: string;
-  task: "download" | "verify";
+  task: "download" | "verify" | "prepare";
   phase: "preparing" | "checking" | "downloading" | "done" | "failed" | "cancelled";
   file: string | null;
   files_done: number;
@@ -144,5 +144,11 @@ export const startBundleDownload = (service: string, generation: string, dir: st
   call<BundleProgress>("start_bundle_download", { service, generation, dir, parts });
 export const startBundleVerify = (generation: string, dir: string, parts: string[]) =>
   call<BundleProgress>("start_bundle_verify", { generation, dir, parts });
+export const isBundlePrepared = (generation: string, dir: string) =>
+  call<boolean>("is_bundle_prepared", { generation, dir });
+export const startBundlePrepare = (service: string, generation: string, dir: string) =>
+  call<BundleProgress>("start_bundle_prepare", { service, generation, dir });
+export const startServicePrepare = (service: string) =>
+  call<BundleProgress>("start_service_prepare", { service });
 export const cancelBundleJob = () => call<void>("cancel_bundle_job");
 export const getBundleJob = () => call<BundleProgress | null>("get_bundle_job");

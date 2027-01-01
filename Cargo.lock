@@ -710,6 +710,7 @@ dependencies = [
  "pir-core",
  "pir-runtime-core",
  "rayon",
+ "runtime",
  "tempfile",
  "txoutset",
 ]
