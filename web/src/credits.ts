@@ -553,6 +553,22 @@ export function isFreeLaneBusy(message: string): boolean {
   return message.startsWith(FREE_LANE_BUSY_PREFIX);
 }
 
+/** Prefix of a server's refusal when host resource pressure pauses queries. */
+export const SERVER_OVERLOADED_PREFIX = 'server overloaded';
+
+export function isServerOverloaded(message: string): boolean {
+  return message.startsWith(SERVER_OVERLOADED_PREFIX);
+}
+
+export function isServerOverloadedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return message.startsWith(SERVER_OVERLOADED_PREFIX) || message.includes(`: ${SERVER_OVERLOADED_PREFIX}`);
+}
+
+export function formatOverloadedNotice(_error?: unknown): string {
+  return 'This server is temporarily unavailable due to host memory pressure. Please retry later or switch to another server.';
+}
+
 function parseAccessMode(value: unknown): AccessMode | null {
   if (!value || typeof value !== 'object') return null;
   const v = value as Record<string, unknown>;
@@ -658,6 +674,10 @@ export class CreditedChannel {
       const covered = this.meter.balance >= gas;
       if (covered) this.meter.recordFrame(gas);
       const response = await this.exchange(frame);
+      if (response[4] === 0xff && isServerOverloaded(errorMessage(response.subarray(4)))) {
+        if (covered) this.meter.recordFrame(-gas);
+        return response;
+      }
       if (!(response[4] === 0xff && isFreeLaneBusy(errorMessage(response.subarray(4))))) {
         if (covered) this.recordPaidResponse(classified.op, response);
         return response;
@@ -676,12 +696,20 @@ export class CreditedChannel {
     }
     this.meter.recordFrame(gas);
     let response = await this.exchange(frame);
+    if (response[4] === 0xff && isServerOverloaded(errorMessage(response.subarray(4)))) {
+      this.meter.recordFrame(-gas);
+      return response;
+    }
     const refusal = response[4] === 0xff ? parseInsufficientGas(errorMessage(response.subarray(4))) : null;
     if (refusal) {
       this.meter.recordRefusal(errorMessage(response.subarray(4)));
       await this.topUp(refusal.needed + this.reserve(classified.op));
       this.meter.recordFrame(refusal.needed);
       response = await this.exchange(frame);
+      if (response[4] === 0xff && isServerOverloaded(errorMessage(response.subarray(4)))) {
+        this.meter.recordFrame(-refusal.needed);
+        return response;
+      }
     }
     this.recordPaidResponse(classified.op, response);
     return response;

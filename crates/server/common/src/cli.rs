@@ -75,6 +75,9 @@ pub struct CliArgs {
     /// Whether this server answers PIR query requests (`--serve-queries`):
     /// OnionPIR queries, Merkle tree-tops and Direct ORAM lookups.
     pub serve_queries: bool,
+    /// Monitor host memory pressure, refuse query frames while under pressure,
+    /// and release cached keys and cold mapped pages (`--yield-on-memory-pressure`).
+    pub yield_on_memory_pressure: bool,
     /// Path to the server's long-lived Ed25519 identity key (raw 32-byte
     /// seed). Combined with `--identity-cert-path` to build the
     /// REQ_ANNOUNCE bundle. If either is missing or fails to load,
@@ -236,6 +239,7 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
     let mut websocket_handshake_timeout_ms: u64 = 10_000;
     let mut connection_idle_timeout_ms: u64 = 30_000;
     let mut serve_queries = false;
+    let mut yield_on_memory_pressure = false;
     let mut identity_key_path: Option<PathBuf> = None;
     let mut identity_cert_path: Option<PathBuf> = None;
     let mut identity_server_id: Option<String> = None;
@@ -384,6 +388,9 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
             "--serve-queries" => {
                 serve_queries = true;
             }
+            "--yield-on-memory-pressure" => {
+                yield_on_memory_pressure = true;
+            }
             "--identity-key-path" => {
                 if let Some(p) = args.get(i + 1) {
                     identity_key_path = Some(PathBuf::from(p));
@@ -478,6 +485,7 @@ pub fn parse_args_from(args: Vec<String>) -> CliArgs {
         websocket_handshake_timeout_ms,
         connection_idle_timeout_ms,
         serve_queries,
+        yield_on_memory_pressure,
         identity_key_path,
         identity_cert_path,
         identity_server_id,

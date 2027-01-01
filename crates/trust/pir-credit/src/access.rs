@@ -24,6 +24,17 @@ pub fn is_free_lane_busy(message: &str) -> bool {
     message.starts_with(FREE_LANE_BUSY_PREFIX)
 }
 
+/// Prefix of the `RESP_ERROR` message a server sends when it refuses
+/// queries due to host resource pressure (e.g. OS memory pressure).
+/// Distinct from [`FREE_LANE_BUSY_PREFIX`]: paying credits does not
+/// bypass it and nothing was charged.
+pub const SERVER_OVERLOADED_PREFIX: &str = "server overloaded";
+
+/// Whether a server error message is a host-overload refusal.
+pub fn is_server_overloaded(message: &str) -> bool {
+    message.starts_with(SERVER_OVERLOADED_PREFIX)
+}
+
 /// The backend families a server meters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

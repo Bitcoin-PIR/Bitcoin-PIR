@@ -28,3 +28,9 @@ fn onion_derived_options_are_read() {
     );
     assert!(parsed.onion_skip_table_hashes);
 }
+
+#[test]
+fn yield_on_memory_pressure_defaults_false_and_is_parsed() {
+    assert!(!args(&[]).yield_on_memory_pressure);
+    assert!(args(&["--yield-on-memory-pressure"]).yield_on_memory_pressure);
+}

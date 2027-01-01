@@ -390,3 +390,81 @@ async fn unserved_backends_are_not_funded() {
     let _ = conn.roundtrip(&oram_lookup(0)).await.unwrap();
     assert!(wallet.calls.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn overloaded_refusal_never_charges_or_retries_in_paid_or_best_effort() {
+    let overloaded = error_frame("server overloaded: host memory pressure; retry later");
+
+    struct FixedTransport(Vec<u8>);
+    #[async_trait::async_trait]
+    impl PirTransport for FixedTransport {
+        async fn send(&mut self, _: Vec<u8>) -> PirResult<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> PirResult<Vec<u8>> {
+            let mut framed = (self.0.len() as u32).to_le_bytes().to_vec();
+            framed.extend_from_slice(&self.0);
+            Ok(framed)
+        }
+        async fn roundtrip(&mut self, _: &[u8]) -> PirResult<Vec<u8>> {
+            Ok(self.0.clone())
+        }
+        async fn close(&mut self) -> PirResult<()> {
+            Ok(())
+        }
+        fn url(&self) -> &str {
+            "ws://test"
+        }
+    }
+    let card = ServerGasCard::from_info_json(INFO).unwrap().unwrap();
+    let w_be = Arc::new(Wallet {
+        credits_left: Mutex::new(10),
+        calls: Mutex::new(Vec::new()),
+    });
+    let mut be = CreditedTransport::with_policy(
+        Box::new(FixedTransport(overloaded.clone())),
+        card.clone(),
+        w_be.clone(),
+        AccessPolicy::uniform(Access::BestEffort {
+            free_concurrency: 1,
+            free_gas_per_hour: None,
+        }),
+        true,
+    );
+    let resp = be.roundtrip(&oram_lookup(1)).await.unwrap();
+    assert!(pir_credit::is_server_overloaded(&decode_error_message(
+        &resp
+    )));
+    assert!(w_be.calls.lock().unwrap().is_empty());
+    assert_eq!(be.balance(), 0);
+
+    let w_paid = Arc::new(Wallet {
+        credits_left: Mutex::new(10),
+        calls: Mutex::new(Vec::new()),
+    });
+    let mut paid =
+        CreditedTransport::new(Box::new(FixedTransport(overloaded)), card, w_paid.clone());
+    paid.balance = 72_000;
+    let resp = paid.roundtrip(&oram_lookup(1)).await.unwrap();
+    assert!(pir_credit::is_server_overloaded(&decode_error_message(
+        &resp
+    )));
+    assert_eq!(paid.balance(), 72_000);
+    assert!(w_paid.calls.lock().unwrap().is_empty());
+
+    // Also verify recv() refunds admission gas without charging egress.
+    let mut paid_recv = CreditedTransport::new(
+        Box::new(FixedTransport(error_frame(
+            "server overloaded: host memory pressure; retry later",
+        ))),
+        ServerGasCard::from_info_json(INFO).unwrap().unwrap(),
+        w_paid,
+    );
+    paid_recv.balance = 72_000;
+    paid_recv.send(oram_lookup(1)).await.unwrap();
+    let frame = paid_recv.recv().await.unwrap();
+    assert!(pir_credit::is_server_overloaded(&decode_error_message(
+        &frame[4..]
+    )));
+    assert_eq!(paid_recv.balance(), 72_000);
+}

@@ -21,6 +21,7 @@ export interface ServiceSettings {
   bind_address: string;
   port: number;
   serve_queries: boolean;
+  yield_on_memory_pressure: boolean;
   extra_args: string[];
   supervisor: "app" | "launchd";
   launchd_label: string | null;
@@ -55,6 +56,7 @@ export interface ProcessSnapshot {
   pid: number | null;
   exit_code: number | null;
   last_error: string | null;
+  paused_reason: string | null;
   endpoint: string;
   active_catalog: string | null;
 }

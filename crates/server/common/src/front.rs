@@ -52,6 +52,8 @@ pub struct Front {
     /// Whether this server accepts PIR query opcodes (OnionPIR / Direct ORAM).
     /// Mirrors `CliArgs::serve_queries`.
     pub serve_queries: bool,
+    /// Host memory-pressure gate (`--yield-on-memory-pressure`).
+    pub memory_pressure: Arc<crate::memory_pressure::MemoryPressureGate>,
     /// Direct ORAM only (the `oram_server` binary): the databases carry no
     /// table data, so every other query request is refused.
     pub oram_only: bool,
@@ -117,6 +119,12 @@ pub trait Engines: Send + Sync + 'static {
     fn handle<S>(self: Arc<Self>, frame: Frame<'_, S>) -> impl Future<Output = ()> + Send
     where
         S: Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin + Send;
+
+    /// Called when a client WebSocket connection terminates.
+    fn on_client_disconnect(&self, _client_id: u64) {}
+
+    /// Release reclaimable caches and advise mapped pages cold under memory pressure.
+    fn release_memory(&self) {}
 }
 
 /// The per-database roots this server attests and announces, in db_id
@@ -231,6 +239,9 @@ impl Front {
                 .expect("the access policy serializes"),
             self.access.queue_wait().as_millis()
         ));
+        if self.memory_pressure.is_yielding() {
+            json.push_str(r#","accepting_queries":false,"busy_reason":"memory_pressure""#);
+        }
         json.push_str(&format!(r#","started_at_unix":{}"#, self.started_at_unix));
         json.push('}');
         json
@@ -321,12 +332,56 @@ impl Front {
             access,
             api_keys,
             serve_queries: args.serve_queries,
+            memory_pressure: crate::memory_pressure::MemoryPressureGate::from_flag(
+                args.yield_on_memory_pressure,
+            ),
             oram_only,
             started_at_unix: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs()),
         }
     }
+}
+
+/// Poll OS memory pressure when `--yield-on-memory-pressure` is enabled.
+pub fn spawn_memory_pressure_monitor<E: Engines>(server: Arc<E>) {
+    if !server.front().memory_pressure.is_enabled() {
+        return;
+    }
+    tokio::spawn(async move {
+        let probe = crate::memory_pressure::SystemMemoryProbe::new();
+        let mut tracker = crate::memory_pressure::PressureTracker::new(
+            crate::memory_pressure::DEFAULT_RECOVERY_COOLDOWN,
+        );
+        let mut tick = tokio::time::interval(crate::memory_pressure::POLL_INTERVAL);
+        let gate = Arc::clone(&server.front().memory_pressure);
+        loop {
+            tick.tick().await;
+            let level = probe.sample();
+            match tracker.update(level, Instant::now()) {
+                crate::memory_pressure::Transition::EnteredYielding => {
+                    gate.set_yielding(true);
+                    println!(
+                        "[memory-pressure] host memory pressure ({level:?}): pausing queries and releasing memory"
+                    );
+                    server.release_memory();
+                    crate::memory_pressure::trim_process_working_set();
+                }
+                crate::memory_pressure::Transition::ReRelease => {
+                    println!(
+                        "[memory-pressure] host memory pressure escalated ({level:?}): releasing memory again"
+                    );
+                    server.release_memory();
+                    crate::memory_pressure::trim_process_working_set();
+                }
+                crate::memory_pressure::Transition::ExitedYielding => {
+                    gate.set_yielding(false);
+                    println!("[memory-pressure] host memory pressure cleared: resuming queries");
+                }
+                crate::memory_pressure::Transition::None => {}
+            }
+        }
+    });
 }
 
 /// The attestation half of the server state: the VCEK chain and the

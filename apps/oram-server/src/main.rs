@@ -65,8 +65,8 @@ usage: oram_server [FLAGS]              production flags come from the measured 
        oram_server --version | -V       print crate version, git revision, binary sha256
 
 listener:      --bind-address ADDR  --port N  --role primary|secondary  --serve-queries
-               --max-connections N  --connection-idle-timeout-ms MS
-               --websocket-handshake-timeout-ms MS
+               --yield-on-memory-pressure  --max-connections N
+               --connection-idle-timeout-ms MS  --websocket-handshake-timeout-ms MS
 databases:     --config databases.toml  (each database needs a proof_v2_dir)
 attestation:   --vcek-dir DIR  --identity-key-path FILE  --identity-cert-path FILE
                --identity-server-id ID
@@ -518,6 +518,7 @@ async fn serve() {
 
     let server = Arc::new(OramServerData { front, direct_oram });
     front::spawn_meter_reports(Arc::clone(&server));
+    front::spawn_memory_pressure_monitor(Arc::clone(&server));
 
     serve::serve_connections(&args, role_name.to_string(), server).await;
 }

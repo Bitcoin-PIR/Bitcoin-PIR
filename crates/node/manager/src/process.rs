@@ -38,6 +38,7 @@ pub struct ProcessSnapshot {
     pub pid: Option<u32>,
     pub exit_code: Option<i32>,
     pub last_error: Option<String>,
+    pub paused_reason: Option<String>,
     pub endpoint: String,
     pub active_catalog: Option<PathBuf>,
 }
@@ -50,6 +51,7 @@ impl ProcessSnapshot {
             pid: None,
             exit_code: None,
             last_error: None,
+            paused_reason: None,
             endpoint: local_endpoint(settings),
             active_catalog: settings.active_catalog.clone(),
         }
@@ -171,6 +173,7 @@ impl ProcessManager {
             pid,
             exit_code: None,
             last_error: None,
+            paused_reason: None,
             endpoint: local_endpoint(&settings),
             active_catalog: settings.active_catalog.clone(),
         };
@@ -208,6 +211,7 @@ impl ProcessManager {
             None => inner.snapshot.exit_code = None,
         }
         inner.snapshot.last_error = None;
+        inner.snapshot.paused_reason = None;
         inner.failed_exit = None;
         inner.snapshot.status = ProcessStatus::Stopped;
         inner.snapshot.pid = None;
@@ -242,34 +246,53 @@ impl ProcessManager {
 
     async fn append_log(&self, label: &str, line: String, run: u64) {
         let listening = line.contains("Listening on");
+        let pressure_pause = label == "stdout"
+            && line.contains("[memory-pressure]")
+            && line.contains("pausing queries");
+        let pressure_resume = label == "stdout"
+            && line.contains("[memory-pressure]")
+            && line.contains("resuming queries");
         let cause = label == "stderr" && is_error_cause(&line);
         let entry = format!("[{label}] {line}");
-        let (snapshot, failure_updated) = {
+        let (snapshot, status_changed) = {
             let mut inner = self.inner.lock().await;
             inner.logs.push_back(entry.clone());
             while inner.logs.len() > MAX_LOG_LINES {
                 inner.logs.pop_front();
             }
+            let mut status_changed = false;
             if listening && inner.child.is_some() {
                 inner.snapshot.status = ProcessStatus::Running;
+                inner.snapshot.paused_reason = None;
+                status_changed = true;
             }
-            let mut failure_updated = false;
+            if run == inner.run {
+                if pressure_pause
+                    && inner.snapshot.paused_reason.as_deref() != Some("memory_pressure")
+                {
+                    inner.snapshot.paused_reason = Some("memory_pressure".to_owned());
+                    status_changed = true;
+                } else if pressure_resume && inner.snapshot.paused_reason.is_some() {
+                    inner.snapshot.paused_reason = None;
+                    status_changed = true;
+                }
+            }
             if cause && run == inner.run {
                 inner.last_stderr = Some(line.trim().chars().take(MAX_ERROR_LINE_CHARS).collect());
                 // The child can be seen exiting before its last stderr
                 // lines are read; the failure then quotes them as they come.
                 if let Some(status) = inner.failed_exit.clone() {
                     inner.snapshot.last_error = Some(inner.failure_message(&status));
-                    failure_updated = true;
+                    status_changed = true;
                 }
             }
-            (inner.snapshot.clone(), failure_updated)
+            (inner.snapshot.clone(), status_changed)
         };
         self.events.log(&LogLine {
             service: snapshot.service.clone(),
             line: entry,
         });
-        if listening || failure_updated {
+        if status_changed {
             self.emit_status(&snapshot);
         }
     }
@@ -287,6 +310,7 @@ fn refresh_exit(inner: &mut ProcessInner) {
         Ok(Some(status)) => {
             inner.child = None;
             inner.snapshot.pid = None;
+            inner.snapshot.paused_reason = None;
             inner.snapshot.exit_code = status.code();
             inner.snapshot.status = if status.success() {
                 ProcessStatus::Stopped
@@ -303,6 +327,7 @@ fn refresh_exit(inner: &mut ProcessInner) {
         Err(error) => {
             inner.child = None;
             inner.snapshot.pid = None;
+            inner.snapshot.paused_reason = None;
             inner.snapshot.status = ProcessStatus::Failed;
             inner.snapshot.last_error = Some(format!("Failed to read child status: {error}"));
         }

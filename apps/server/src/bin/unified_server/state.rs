@@ -2,6 +2,7 @@ use crate::cli::ServerRole;
 use crate::front::{Engines, Frame, Front};
 use crate::onion::{OnionPirInfo, OnionPirMerkleInfo, PirCommand};
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -15,6 +16,8 @@ pub(crate) struct UnifiedServerData {
     /// Each entry is `None` if that DB has no OnionPIR data (or if secondary role).
     /// Length matches `state.databases.len()`.
     pub(crate) onionpir_txs: Vec<Option<Arc<mpsc::Sender<PirCommand>>>>,
+    /// Per-DB flag set before enqueueing `PirCommand::ReleaseMemory`.
+    pub(crate) onionpir_release_flags: Vec<Option<Arc<AtomicBool>>>,
     /// Per-DB OnionPIR parameters (None if that DB has no OnionPIR data).
     /// Length matches `state.databases.len()`.
     pub(crate) onionpir_infos: Vec<Option<OnionPirInfo>>,
@@ -42,16 +45,26 @@ impl Engines for UnifiedServerData {
     }
 
     fn listening_lines(&self) -> Vec<String> {
-        vec![format!(
-            "OnionPIR: {}",
-            if self.has_any_onionpir() {
-                "enabled"
-            } else if self.role == ServerRole::Secondary {
-                "disabled (secondary role never loads OnionPIR)"
-            } else {
-                "disabled (no database has OnionPIR tables and tables derived from them)"
-            }
-        )]
+        vec![
+            format!(
+                "OnionPIR: {}",
+                if self.has_any_onionpir() {
+                    "enabled"
+                } else if self.role == ServerRole::Secondary {
+                    "disabled (secondary role never loads OnionPIR)"
+                } else {
+                    "disabled (no database has OnionPIR tables and tables derived from them)"
+                }
+            ),
+            format!(
+                "Memory pressure yield: {}",
+                if self.memory_pressure.is_enabled() {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            ),
+        ]
     }
 
     fn handle<S>(self: Arc<Self>, frame: Frame<'_, S>) -> impl Future<Output = ()> + Send
@@ -61,6 +74,21 @@ impl Engines for UnifiedServerData {
             + Send,
     {
         crate::dispatch::handle_variant(self, frame)
+    }
+
+    fn on_client_disconnect(&self, client_id: u64) {
+        for tx in self.onionpir_txs.iter().flatten() {
+            let _ = tx.try_send(PirCommand::RemoveClient { client_id });
+        }
+    }
+
+    fn release_memory(&self) {
+        for flag in self.onionpir_release_flags.iter().flatten() {
+            flag.store(true, Ordering::Release);
+        }
+        for tx in self.onionpir_txs.iter().flatten() {
+            let _ = tx.try_send(PirCommand::ReleaseMemory);
+        }
     }
 }
 

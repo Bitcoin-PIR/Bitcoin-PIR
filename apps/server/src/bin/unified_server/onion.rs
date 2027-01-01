@@ -7,6 +7,8 @@ use runtime::table::{
     MappedDatabase, ONION_CHUNK_CUCKOO_FILE, ONION_CHUNK_HEADER_BYTES, ONION_CHUNK_MAGIC,
     ONION_INDEX_META_FILE, ONION_INDEX_META_MAGIC,
 };
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
@@ -21,6 +23,10 @@ pub(crate) enum PirCommand {
         /// `false` if a blob was malformed; nothing is registered then.
         reply: oneshot::Sender<bool>,
     },
+    RemoveClient {
+        client_id: u64,
+    },
+    ReleaseMemory,
     AnswerBatch {
         client_id: u64,
         level: u8,
@@ -235,9 +241,11 @@ pub(crate) fn setup_onionpir_workers(
     args: &crate::cli::CliArgs,
     db_paths: &[(u8, String, std::path::PathBuf, std::path::PathBuf)],
     databases: &[MappedDatabase],
+    memory_pressure: Arc<pir_server_common::memory_pressure::MemoryPressureGate>,
 ) -> Result<
     (
         Vec<Option<Arc<mpsc::Sender<PirCommand>>>>,
+        Vec<Option<Arc<AtomicBool>>>,
         Vec<Option<OnionPirInfo>>,
         Vec<Option<OnionPirMerkleInfo>>,
     ),
@@ -255,6 +263,7 @@ pub(crate) fn setup_onionpir_workers(
 
     let num_total_dbs = db_paths.len();
     let mut onionpir_txs: Vec<Option<Arc<mpsc::Sender<PirCommand>>>> = vec![None; num_total_dbs];
+    let mut onionpir_release_flags: Vec<Option<Arc<AtomicBool>>> = vec![None; num_total_dbs];
     let mut onionpir_infos: Vec<Option<OnionPirInfo>> = (0..num_total_dbs).map(|_| None).collect();
     let mut onionpir_merkle_per_db: Vec<Option<OnionPirMerkleInfo>> =
         (0..num_total_dbs).map(|_| None).collect();
@@ -520,7 +529,11 @@ pub(crate) fn setup_onionpir_workers(
             let worker_label = db_label.clone();
 
             let (tx, mut pir_rx) = mpsc::channel::<PirCommand>(64);
+            let release_requested = Arc::new(AtomicBool::new(false));
+            let worker_release_flag = Arc::clone(&release_requested);
+            let worker_memory_pressure = Arc::clone(&memory_pressure);
             onionpir_txs[*db_id as usize] = Some(Arc::new(tx));
+            onionpir_release_flags[*db_id as usize] = Some(release_requested);
 
             // Spawn PIR worker thread (one per DB)
             std::thread::spawn(move || {
@@ -633,6 +646,26 @@ pub(crate) fn setup_onionpir_workers(
                 );
 
                 // Event loop
+                let mut registered_clients: HashSet<u64> = HashSet::new();
+                let mapped_bytes = ntt_mmap.len().saturating_add(index_all_mmap.len());
+                let release_now = |clients: &mut HashSet<u64>| {
+                    let cleared = clients.len();
+                    for id in clients.drain() {
+                        key_store.remove(id);
+                    }
+                    pir_server_common::memory_pressure::advise_dontneed(
+                        ntt_mmap.as_ptr(),
+                        ntt_mmap.len(),
+                    );
+                    pir_server_common::memory_pressure::advise_dontneed(
+                        index_all_mmap.as_ptr(),
+                        index_all_mmap.len(),
+                    );
+                    println!(
+                        "  [OnionPIR:{worker_label}] released memory (cleared {cleared} client key(s), advised {:.2} GB mapped tables)",
+                        mapped_bytes as f64 / 1e9
+                    );
+                };
                 while let Some(cmd) = pir_rx.blocking_recv() {
                     match cmd {
                         PirCommand::RegisterKeys {
@@ -646,8 +679,11 @@ pub(crate) fn setup_onionpir_workers(
                             // would fail every query.
                             let accepted = key_store.set_galois_keys(client_id, &galois_keys)
                                 && key_store.set_gsw_key(client_id, &gsw_keys);
-                            if !accepted {
+                            if accepted {
+                                registered_clients.insert(client_id);
+                            } else {
                                 key_store.remove(client_id);
+                                registered_clients.remove(&client_id);
                             }
                             unsafe_debug_log!(
                                 "  [OnionPIR:{}] client {} keys {} in {:.2?}",
@@ -658,6 +694,15 @@ pub(crate) fn setup_onionpir_workers(
                             );
                             let _ = reply.send(accepted);
                         }
+                        PirCommand::RemoveClient { client_id } => {
+                            if registered_clients.remove(&client_id) {
+                                key_store.remove(client_id);
+                            }
+                        }
+                        PirCommand::ReleaseMemory => {
+                            worker_release_flag.store(false, Ordering::Release);
+                            release_now(&mut registered_clients);
+                        }
                         PirCommand::AnswerBatch {
                             client_id,
                             level,
@@ -665,6 +710,16 @@ pub(crate) fn setup_onionpir_workers(
                             queries,
                             reply,
                         } => {
+                            if worker_memory_pressure.is_yielding() {
+                                if worker_release_flag.swap(false, Ordering::AcqRel) {
+                                    release_now(&mut registered_clients);
+                                }
+                                let _ = reply.send(Err(
+                                    pir_server_common::memory_pressure::OVERLOADED_MESSAGE
+                                        .to_owned(),
+                                ));
+                                continue;
+                            }
                             let t = Instant::now();
                             // OnionPIRv2 port (2402b16): rayon-parallel `answer_query`
                             // across the per-group PirServer Vec. Safe after upstream
@@ -779,6 +834,9 @@ pub(crate) fn setup_onionpir_workers(
                                 empty_count, results.len(), nonempty_bytes, first_resp_len, client_id,
                             );
                             let _ = reply.send(Ok(results));
+                            if worker_release_flag.swap(false, Ordering::AcqRel) {
+                                release_now(&mut registered_clients);
+                            }
                         }
                     }
                 }
@@ -786,7 +844,12 @@ pub(crate) fn setup_onionpir_workers(
         }
     }
 
-    Ok((onionpir_txs, onionpir_infos, onionpir_merkle_per_db))
+    Ok((
+        onionpir_txs,
+        onionpir_release_flags,
+        onionpir_infos,
+        onionpir_merkle_per_db,
+    ))
 }
 
 #[cfg(test)]

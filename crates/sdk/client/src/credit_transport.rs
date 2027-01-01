@@ -173,8 +173,12 @@ async fn read_info(conn: &mut dyn PirTransport) -> PirResult<InfoEnvelope> {
 /// One frame the server has not answered yet, as the wrapper priced it.
 #[derive(Clone, Copy, Debug)]
 enum Outstanding {
-    /// A metered frame, with its kind for attributing the response.
-    Metered { op: MeteredOp, frames_seen: u32 },
+    /// A metered frame, with its kind and pre-charged admission gas.
+    Metered {
+        op: MeteredOp,
+        admission: u64,
+        frames_seen: u32,
+    },
     /// A best-effort frame sent unpaid: served free, or refused as busy.
     FreeLane { frames_seen: u32 },
     /// A frame the server does not charge.
@@ -372,7 +376,11 @@ impl CreditedTransport {
                 // Credits already on the connection cover it: the server
                 // charges it and serves it first.
                 self.balance -= admission_signed;
-                Ok(Outstanding::Metered { op, frames_seen: 0 })
+                Ok(Outstanding::Metered {
+                    op,
+                    admission,
+                    frames_seen: 0,
+                })
             }
             Access::Paid => {
                 let needed = i128::from(admission) + i128::from(self.egress_reserve(op));
@@ -380,7 +388,11 @@ impl CreditedTransport {
                     self.top_up(needed).await?;
                 }
                 self.balance -= admission_signed;
-                Ok(Outstanding::Metered { op, frames_seen: 0 })
+                Ok(Outstanding::Metered {
+                    op,
+                    admission,
+                    frames_seen: 0,
+                })
             }
         }
     }
@@ -420,7 +432,14 @@ impl CreditedTransport {
         if !self.can_pay || !self.top_up_if_possible(needed).await? {
             return Ok(false);
         }
-        self.book_resend(Outstanding::Metered { op, frames_seen: 0 }, admission);
+        self.book_resend(
+            Outstanding::Metered {
+                op,
+                admission,
+                frames_seen: 0,
+            },
+            admission,
+        );
         Ok(true)
     }
 
@@ -441,11 +460,26 @@ impl CreditedTransport {
             && pir_credit::is_free_lane_busy(&decode_error_message(response))
     }
 
+    /// Whether `response` is a host-overload refusal (nothing charged, do not pay).
+    fn is_overloaded(response: &[u8]) -> bool {
+        response.first() == Some(&RESP_ERROR)
+            && pir_credit::is_server_overloaded(&decode_error_message(response))
+    }
+
+    fn refund_entry(&mut self, entry: Option<Outstanding>) {
+        if let Some(Outstanding::Metered { admission, .. }) = entry {
+            self.balance += i64::try_from(admission).unwrap_or(i64::MAX);
+        }
+    }
+
     /// Attribute a received frame to the oldest unanswered request.
     fn after_recv(&mut self, response_len: u64) -> Option<&'static str> {
         let head = self.outstanding.front_mut()?;
         head.note_frame();
-        if let Outstanding::Metered { op, frames_seen } = *head {
+        if let Outstanding::Metered {
+            op, frames_seen, ..
+        } = *head
+        {
             let egress = self.params().egress_gas(response_len);
             self.balance -= i64::try_from(egress).unwrap_or(i64::MAX);
             let family = op_family(op);
@@ -516,6 +550,12 @@ impl PirTransport for CreditedTransport {
 
     async fn recv(&mut self) -> PirResult<Vec<u8>> {
         let frame = self.inner.recv().await?;
+        if frame.len() > 4 && Self::is_overloaded(&frame[4..]) {
+            self.busy_retry = None;
+            let entry = self.outstanding.pop_front();
+            self.refund_entry(entry);
+            return Ok(frame);
+        }
         self.after_recv(frame.len() as u64);
         let busy = frame.len() > 4 && Self::is_busy(&frame[4..]);
         let retry = self.busy_retry.take();
@@ -548,6 +588,11 @@ impl PirTransport for CreditedTransport {
         let entry = self.before_send(request).await?;
         self.outstanding.push_back(entry);
         let response = self.inner.roundtrip(request).await?;
+        if Self::is_overloaded(&response) {
+            let entry = self.outstanding.pop_back();
+            self.refund_entry(entry);
+            return Ok(response);
+        }
         self.after_recv(response.len() as u64 + 4);
         if Self::is_busy(&response) {
             // Pay for priority if the provider can, otherwise the refusal
@@ -563,11 +608,24 @@ impl PirTransport for CreditedTransport {
             };
             self.top_up(i128::from(needed) + i128::from(reserve))
                 .await?;
-            self.book_resend(entry, needed);
+            let resend_entry = match entry {
+                Outstanding::Metered { op, .. } => Outstanding::Metered {
+                    op,
+                    admission: needed,
+                    frames_seen: 0,
+                },
+                other => other,
+            };
+            self.book_resend(resend_entry, needed);
         } else {
             return Ok(response);
         }
         let response = self.inner.roundtrip(request).await?;
+        if Self::is_overloaded(&response) {
+            let entry = self.outstanding.pop_back();
+            self.refund_entry(entry);
+            return Ok(response);
+        }
         self.after_recv(response.len() as u64 + 4);
         Ok(response)
     }

@@ -51,6 +51,7 @@ import {
 import {
   databaseKey,
   disabledControls,
+  formatProcessStatus,
   makeDatabaseDraft,
   moveDatabase,
   newService,
@@ -82,6 +83,8 @@ let draft: DatabaseConfig[] = [];
 let selected = new Set<string>();
 let logLines: string[] = [];
 let healthDirty = false;
+let probedBusyReason: string | null = null;
+let refreshTick = 0;
 
 // The Databases page: what can be downloaded, and the one job that runs.
 let bundles: Bundle[] = [];
@@ -160,6 +163,7 @@ function renderConfig(): void {
   byId<HTMLInputElement>("serve-bind").value = settings.bind_address;
   byId<HTMLInputElement>("serve-port").value = String(settings.port);
   byId<HTMLInputElement>("serve-queries").checked = settings.serve_queries;
+  byId<HTMLInputElement>("serve-yield-memory").checked = settings.yield_on_memory_pressure;
   byId<HTMLTextAreaElement>("extra-args").value = settings.extra_args.join("\n");
   byId<HTMLInputElement>("settings-data-dir").value = config.settings.data_dir;
   byId<HTMLInputElement>("settings-server-binary").value = settings.server_binary ?? "";
@@ -203,9 +207,13 @@ function renderOverviewPrepare(): void {
 
 function renderProcess(): void {
   const status = processSnapshot?.status ?? "stopped";
-  const label = status === "starting" ? "Verifying / starting" : status;
+  if (status !== "running") probedBusyReason = null;
+  const { label, pillClass } = formatProcessStatus(
+    status,
+    processSnapshot?.paused_reason ?? probedBusyReason,
+  );
   const pill = byId("status-pill");
-  pill.className = `status-pill ${status}`;
+  pill.className = `status-pill ${pillClass}`;
   pill.textContent = label;
   byId("overview-status").textContent = label;
   const exitCode = processSnapshot?.exit_code;
@@ -457,15 +465,34 @@ function settingsFromServeForm(): DesktopSettings {
     bind_address: byId<HTMLInputElement>("serve-bind").value,
     port: Number(byId<HTMLInputElement>("serve-port").value),
     serve_queries: byId<HTMLInputElement>("serve-queries").checked,
+    yield_on_memory_pressure: byId<HTMLInputElement>("serve-yield-memory").checked,
     extra_args: byId<HTMLTextAreaElement>("extra-args").value.split("\n").filter((line) => line.length > 0),
   });
 }
 
 async function refreshProcess(): Promise<void> {
   try {
-    const snapshot = await getProcessState(current);
+    const service = current;
+    const snapshot = await getProcessState(service);
     if (snapshot.service !== current) return;
     processSnapshot = snapshot;
+    refreshTick += 1;
+    if (
+      snapshot.status === "running" &&
+      config &&
+      currentService().supervisor === "launchd" &&
+      refreshTick % 5 === 0
+    ) {
+      try {
+        const report = await probeEndpoint(service, "");
+        if (service === current) {
+          const info = report.info as { busy_reason?: unknown } | null;
+          probedBusyReason = typeof info?.busy_reason === "string" ? info.busy_reason : null;
+        }
+      } catch {
+        // Silent best-effort check for launchd-managed services.
+      }
+    }
     renderProcess();
   } catch (error) {
     notify(error instanceof Error ? error.message : String(error), true);
@@ -486,6 +513,7 @@ async function showService(service: string): Promise<void> {
     readLogs(nextConfig.service),
   ]);
   applyConfig(nextConfig);
+  probedBusyReason = null;
   processSnapshot = nextProcess;
   logLines = nextLogs;
   showLogs();
@@ -609,6 +637,9 @@ byId("probe-health").addEventListener("click", () => perform(async () => {
   const output = byId("health-result");
   output.textContent = "Probing…";
   const report = await probeEndpoint(current, byId<HTMLInputElement>("health-endpoint").value);
+  const info = report.info as { busy_reason?: unknown } | null;
+  probedBusyReason = typeof info?.busy_reason === "string" ? info.busy_reason : null;
+  renderProcess();
   output.textContent = JSON.stringify(report, null, 2);
 }, "Protocol probe completed."));
 byId("health-endpoint").addEventListener("input", () => { healthDirty = true; });

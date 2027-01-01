@@ -242,6 +242,14 @@ pub enum PirError {
     Internal(String),
 }
 
+/// Prefix of a server's refusal when host resource pressure pauses queries.
+pub const SERVER_OVERLOADED_PREFIX: &str = "server overloaded";
+
+/// Whether a server error message reports host resource overload.
+pub fn is_server_overloaded_message(message: &str) -> bool {
+    message.starts_with(SERVER_OVERLOADED_PREFIX) || message.contains(": server overloaded")
+}
+
 impl PirError {
     /// Classify this error into a categorical [`ErrorKind`].
     ///
@@ -375,6 +383,12 @@ impl PirError {
     /// mismatch. Not retryable — one side must be upgraded.
     pub fn is_protocol_skew(&self) -> bool {
         matches!(self.kind(), ErrorKind::ProtocolSkew)
+    }
+
+    /// Returns true if the server refused the request due to host overload
+    /// (e.g. OS memory pressure).
+    pub fn is_server_overloaded(&self) -> bool {
+        matches!(self, PirError::ServerError(msg) if is_server_overloaded_message(msg))
     }
 }
 

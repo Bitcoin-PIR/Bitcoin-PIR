@@ -33,4 +33,5 @@ pub mod credit_issuer;
 pub mod credit_meter;
 pub mod front;
 pub mod io;
+pub mod memory_pressure;
 pub mod serve;
